@@ -307,5 +307,8 @@ export function workbenchContext({ isInMonacoEditor = false, editorPaneId = null
     // editor focused last (src/lib/sendToAgent.js).
     sendSelectionToAgent: () => sendSelectionToAgent(),
     sendFileToAgent: () => sendFileToAgent(),
+    // Open Markdown Preview: the Markdown text tab Save would save, for the
+    // pane the key was pressed in.
+    openMarkdownPreview: () => openMarkdownPreviewActive(opts),
   };
 }

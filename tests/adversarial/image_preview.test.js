@@ -318,7 +318,7 @@ describe('Image tabs: the browser mock of fs_read_image against the backend (AC-
     const fsRs = source('src-tauri/src/commands/fs.rs');
     assert.match(
       fsRs,
-      /#\[tauri::command\(async, rename_all = "snake_case"\)\]\npub fn fs_read_image\(state: State<AppState>, path: String\) -> Result<ImagePreview, String> \{\n/
+      /#\[tauri::command\(rename_all = "snake_case"\)\]\npub async fn fs_read_image\(state: State<'_, AppState>, path: String\) -> Result<ImagePreview, String> \{\n    let workspace = state\.workspace\.clone\(\);\n    tauri::async_runtime::spawn_blocking\(move \|\| image_in\(&workspace, &path\)\)\n/
     );
     // The key the mock reads is that parameter's name.
     assert.match(source('src/lib/ipc.js'), /case 'fs_read_image': \{\n\s*const path = mockStringArg\(command, args, 'path'\);/);

@@ -3,24 +3,26 @@
  * drawn from. Which links go where, which images are read and which are only
  * named, how many and how much, how deep a document may nest, the words for
  * a file past the limit, and a remark plugin that makes the tree safe before
- * react-markdown turns it into elements.
+ * it becomes hast (markdownPipeline.js, in the Markdown worker) and then
+ * elements (MarkdownPreview.jsx).
  *
  * Pure: no React, no stores, no DOM, no IPC — and none of the Markdown
- * library either (react-markdown, remark, unified, micromark, mdast, hast,
- * rehype). The editor store reads MARKDOWN_PREVIEW_MAX_BYTES from here and is
- * in the first chunk, which must not grow (WV-06b, AC-G-3); the plugin is a
- * plain walk over the tree react-markdown hands it.
+ * library either (remark, unified, micromark, mdast, hast, rehype). The
+ * editor store reads MARKDOWN_PREVIEW_MAX_BYTES from here and is in the
+ * first chunk, which must not grow (WV-06b, AC-G-3); the plugin is a plain
+ * walk over the mdast tree remark-parse hands it.
  *
- * WHAT THE PREVIEW (MarkdownPreview.jsx, step P7) DOES WITH THIS
+ * WHAT THE PREVIEW (MarkdownPreview.jsx, step P7) DOES WITH THIS, through
+ * `markdownToHast` (markdownPipeline.js) in the worker
  *
- *   1. `boundMarkdownSource(text).text` is what react-markdown is given: a
+ *   1. `boundMarkdownSource(text).text` is what is parsed: a
  *      line whose container prefix (`>` and list markers, and the white
  *      space around them) is past MARKDOWN_MAX_PREFIX_MARKERS markers or
  *      MARKDOWN_MAX_PREFIX_COLUMNS columns is cut back to them. The parser
  *      itself overflows the stack on a few kilobytes of `>`, before any
  *      plugin runs, and slows down with the square of the depth.
- *   2. `remarkPlugins: [remarkGfm, [remarkMarkdownPreview, { filePath, root,
- *      onImages }]]`, the plugin last. It works on the mdast tree:
+ *   2. remark-gfm, then `remarkMarkdownPreview` with `{ filePath, root,
+ *      onImages }`, the plugin last. It works on the mdast tree:
  *        - nesting past MARKDOWN_MAX_DEPTH is flattened into plain text;
  *        - raw HTML (block and inline `html` nodes) becomes literal text in a
  *          dimmed element, never an element of its own (below);
@@ -32,9 +34,9 @@
  *        - heading text, link text, titles and alt text are cleaned of
  *          control, bidirectional and invisible characters (`displayText`,
  *          the bundle-4 cleaning).
- *   3. `urlTransform: markdownUrlTransform`: no URL reaches the markup but a
- *      same-document `#…`. react-markdown's own default lets `//host` and
- *      `../../outside.md` through.
+ *   3. `markdownUrlTransform`, which `safeHast` asks about every link's
+ *      `href`: no URL reaches the markup but a same-document `#…`. A check
+ *      of the protocol alone lets `//host` and `../../outside.md` through.
  *   4. `components` read what the plugin wrote (the hast properties below,
  *      which reach a component as `data-*` props).
  *
@@ -869,8 +871,9 @@ export function remarkMarkdownPreview(options = {}) {
 const NOT_IN_ANCHOR = /[\s\p{Cc}]/u;
 
 /**
- * react-markdown's `urlTransform` for the preview: the URL an element's
- * `key` attribute keeps — only an `<a>`'s `href` that stays in the document
+ * The preview's URL rule, which `safeHast` (markdownPipeline.js) asks: the
+ * URL an element's `key` attribute keeps — only an `<a>`'s `href` that stays
+ * in the document
  * (`#…`, as the plugin writes for an anchor and GFM for a footnote), and only
  * when the plugin did not call the link something else. Everything else,
  * every image's `src` included, is null: no attribute at all. The preview

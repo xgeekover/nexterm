@@ -288,9 +288,9 @@ source tab, and both stay open side by side. There are three ways to open it:
 - *Open Preview* in the Explorer's right-click menu on a `.md` or `.markdown`
   file. A click on the file in the Explorer still opens its text.
 
-There is no default shortcut. *Open Markdown Preview* is not in Settings ▸
-Keyboard Shortcuts yet either, so no key can be set for it. Opening it again
-shows the preview that is already open.
+There is no default shortcut. You can set a key for *Open Markdown Preview*
+in Settings ▸ Keyboard Shortcuts, and the palette then shows it. Opening it
+again shows the preview that is already open.
 
 **What it draws.** GitHub-flavoured Markdown: headings, paragraphs, emphasis,
 strikethrough, inline code, fenced code (plain monospace, no highlighting),
