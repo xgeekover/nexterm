@@ -190,14 +190,15 @@ export function paletteCommands(bindings = DEFAULT_RESOLVED) {
     },
     // Open Markdown Preview (Orca bundle 5, F-B3-8): listed only while the
     // active editor tab is a Markdown file's text tab (`buildPaletteGroups`'
-    // `markdownPreview`). No chord of its own (the human's decision), so no
-    // hint.
+    // `markdownPreview`). No chord of its own (the human's decision): the
+    // hint is empty until the user binds one in Settings.
     {
       type: 'command',
       id: 'cmd-open-markdown-preview',
       command: 'open_markdown_preview',
       title: 'Open Markdown Preview',
       subtitle: 'Show the Markdown file in the editor rendered, in a tab to the right of it',
+      hint: hint('open-markdown-preview'),
     },
     {
       type: 'command',

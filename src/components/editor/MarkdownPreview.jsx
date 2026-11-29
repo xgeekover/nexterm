@@ -23,7 +23,7 @@ import { createMarkdownRenderer } from '../../lib/markdownRenderClient.js';
  * with a safe hast tree: only the elements and properties the preview draws,
  * raw HTML already turned into literal text, no `src` on any image and no
  * `href` but `#…` on any link. That tree is drawn here with
- * hast-util-to-jsx-runtime, as react-markdown's own component draws it —
+ * hast-util-to-jsx-runtime (`drawMarkdownHast`) —
  * never a tree past MARKDOWN_MAX_ELEMENTS, which the worker refuses to build
  * and which is counted again here before it is drawn (`drawableResult`) —
  * with two elements of our own:
@@ -241,14 +241,14 @@ async function readImageUri(path) {
  * changed (`forgetChangedImages`): what was read of them stays until the
  * answer says otherwise (`learnSizes`). Only the paths of the document
  * drawn last are kept (`keepImagesOf`), and of those only the pictures its
- * last plan reads (`keepPlanned`), so it never holds more than the images
- * one document draws. `capped` holds the paths that plan left out for the
- * caps, with the reason. `reads` are its reads in flight
- * (`createImageReads`, with `read`), shared by every round: a round that
- * stops leaves its reads to the next one.
+ * last full plan reads (`keepPlanned`), so it never holds more than the
+ * images one document draws. `planReads` holds the paths that plan reads,
+ * and `capped` the paths it left out for the caps, with the reason.
+ * `reads` are its reads in flight (`createImageReads`, with `read`), shared
+ * by every round: a round that stops leaves its reads to the next one.
  */
 export function newImageCache(read = readImageUri) {
-  return { sizes: new Map(), uris: new Map(), failed: new Set(), recheck: new Set(), capped: new Map(), reads: createImageReads(read) };
+  return { sizes: new Map(), uris: new Map(), failed: new Set(), recheck: new Set(), capped: new Map(), planReads: new Set(), reads: createImageReads(read) };
 }
 
 /** The distinct local paths the images `list` load, the first MARKDOWN_MAX_IMAGES: the ones whose size is asked. */
@@ -265,6 +265,7 @@ function keepImagesOf(cache, paths) {
   for (const path of [...cache.failed]) if (!kept.has(path)) cache.failed.delete(path);
   for (const path of [...cache.recheck]) if (!kept.has(path)) cache.recheck.delete(path);
   for (const path of [...cache.capped.keys()]) if (!kept.has(path)) cache.capped.delete(path);
+  for (const path of [...cache.planReads]) if (!kept.has(path)) cache.planReads.delete(path);
 }
 
 /** The plan `planImageLoads` makes for the images `list` from the sizes `cache` knows of `paths`. */
@@ -278,13 +279,14 @@ function planFrom(cache, list, paths) {
  * `plan`, made for the images `list` with every size known, is what the
  * preview draws now: a picture it does not read goes from `cache` — one an
  * earlier image's new size pushed past the caps is a box, and its data: URI
- * is not kept for it (reviewer A2 R1) — and the paths it left out for the
- * caps ('count', 'bytes') are kept in `capped`, with the reason, for
- * `imageViewFrom`.
+ * is not kept for it (reviewer A2 R1) — the paths it reads are kept in
+ * `planReads`, and the paths it left out for the caps ('count', 'bytes')
+ * in `capped`, with the reason, for `imageViewFrom`.
  */
 export function keepPlanned(cache, list, plan) {
   const reads = new Set(plan.reads);
   for (const path of [...cache.uris.keys()]) if (!reads.has(path)) cache.uris.delete(path);
+  cache.planReads = reads;
   cache.capped.clear();
   plan.images.forEach((image, i) => {
     const path = list[i]?.kind === 'load' ? list[i].path : null;
@@ -436,7 +438,8 @@ const COMPONENTS = Object.freeze({ a: MarkdownLink, img: MarkdownImage });
 
 /**
  * The safe hast tree `hast` (markdownPipeline.js, from the worker) as React
- * elements — with the options react-markdown's own `post` step uses.
+ * elements, by hast-util-to-jsx-runtime with the preview's two components.
+ * markdown_preview.test.js draws with the same options, less `components`.
  */
 export function drawMarkdownHast(hast) {
   return toJsxRuntime(hast, { Fragment, jsx, jsxs, components: COMPONENTS, ignoreInvalidStyle: true, passKeys: true, passNode: true });
@@ -668,6 +671,10 @@ export function MarkdownPreview({ tab, text = tab?.text }) {
         if (signal.aborted) return;
         learnSizes(cache, ask, sized);
       }
+      // A size forgotten while the others were asked: a change on disk this round has not stopped for yet. The
+      // next round asks it and plans; nothing is read from a plan short of a size, and `keepPlanned` is only
+      // ever given a full one (review-c2 R1).
+      if (!paths.every((p) => cache.sizes.has(p))) return;
       // Every size is in: the plan, and what it does not read goes.
       const plan = planFrom(cache, list, paths);
       keepPlanned(cache, list, plan);
@@ -685,17 +692,24 @@ export function MarkdownPreview({ tab, text = tab?.text }) {
         const planned = cache.sizes.get(path);
         if (!Number.isFinite(planned) || cache.recheck.has(path)) return;
         const read = answer.status === 'fulfilled' ? answer.value : null;
+        const full = paths.every((p) => cache.sizes.has(p));
         if (typeof read?.uri === 'string' && read.uri) {
           // More than its size said: the file grew after it was asked. Planned again with what was read, the
-          // picture is drawn only if it still fits, and an image after it that no longer does is a box.
-          if (read.bytes > planned) cache.sizes.set(path, read.bytes);
-          cache.uris.set(path, read.uri);
+          // picture is drawn only if it still fits, and an image after it that no longer does is a box. With a
+          // size still to come no plan can say whether it fits, so a picture is kept only if it is no bigger than
+          // its size and the last full plan still reads it (`planReads`); otherwise only a grown size is kept, and
+          // the round the change on disk started reads it again once every size is in (review-c4 R1, review-c2
+          // R1). So `uris` holds only pictures the last full plan reads, none bigger than the size that plan
+          // counted for it: never more than MARKDOWN_MAX_IMAGE_BYTES.
+          const grown = read.bytes > planned;
+          if (grown) cache.sizes.set(path, read.bytes);
+          if (full || (!grown && cache.planReads.has(path))) cache.uris.set(path, read.uri);
         } else cache.failed.add(path);
         // Planned again only with every size known: a plan short of one skips past it and could leave out a
         // picture the full plan keeps. An image the new plan lets in that has no picture, no failed read and no
         // read out — one a grown read made room for — is read now, in this round (reviewer C3 R2).
         let more = [];
-        if (paths.every((p) => cache.sizes.has(p))) {
+        if (full) {
           const next = planFrom(cache, list, paths);
           keepPlanned(cache, list, next);
           more = next.reads.filter((p) => !out.has(p) && !cache.uris.has(p) && !cache.failed.has(p));

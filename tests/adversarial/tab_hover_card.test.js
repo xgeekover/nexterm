@@ -785,6 +785,41 @@ describe('The tab hover card, mounted (B12 review)', () => {
     });
   });
 
+  test('HC-65: the row drawn again while a card waits to open — the same chip elements, the terminal store changed — keeps the wait: the card opens 600 ms after the pointer came, not later and not never (bundle 4 review-c3 R1)', async () => {
+    const ui = await loadCard();
+    const seen = { current: null };
+    const Strip = stripOf(ui, seen);
+    let draws = 0;
+    // The row as a pane draws it: again with every change of the terminal store's notifications.
+    function Row({ ids }) {
+      useTerminalStore((s) => s.notifications);
+      draws += 1;
+      return h(Strip, { ids });
+    }
+    await withTabs([tab({ id: 'a' }), tab({ id: 'b', sessionId: 'sess-2' })], async (p) => {
+      p.render(h(Row, { ids: ['a', 'b'] }));
+      await letItRun();
+      const chip = p.document.querySelector('[data-tab-chip="b"]');
+      const start = performance.now();
+      await pointTo(p, 'b');
+      await letItRun(300);
+      // About 300 ms on: the row drawn again with the same ids (a new array) and epoch, and terminal b notified.
+      const before = draws;
+      p.render(h(Row, { ids: ['a', 'b'] }));
+      useTerminalStore.setState({ notifications: [{ id: 'n1', tabId: 'b', title: 'build', read: false, at: 1 }] });
+      await letItRun();
+      assert.ok(draws >= before + 2, `setup: the row was drawn again for the render and for the store (${draws - before})`);
+      assert.equal(p.document.querySelector('[data-tab-chip="b"]'), chip, 'setup: the same chip element');
+      // Not open yet: looked at only while the clock is short of 600 ms, so a slow machine does not fail it.
+      if (performance.now() - start < HOVER_CARD_OPEN_MS - 50) assert.equal(p.document.querySelector('[data-hover-card]'), null, 'the redraw opened the card early');
+      // 600 ms after the pointer came, and a margin: a redraw that restarted the wait opens it near 900 ms, one that dropped it never.
+      await letItRun(Math.max(0, start + HOVER_CARD_OPEN_MS + 50 - performance.now()));
+      assert.equal(cardOn(p, 'b'), true, 'the card was not open 600 ms after the pointer came');
+      assert.equal(seen.current.shownId, 'b');
+      p.unmount();
+    });
+  });
+
   test('HC-63: a chip element replaced while it had keyboard focus (it hears no blur): the new chip\'s card, opened by the pointer, goes when the pointer leaves', async () => {
     const ui = await loadCard();
     const seen = { current: null };

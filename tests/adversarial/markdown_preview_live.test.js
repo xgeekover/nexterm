@@ -25,9 +25,11 @@
  *            one whose size changed (ML-14) (reviewer B R3).
  *   AC-B3-10 Open Markdown Preview is listed only while the editor shows a
  *            Markdown file's text tab — not its preview, an image, another
- *            file or nothing — and has no chord (ML-08, ML-09, ML-10). The
- *            breadcrumb button is RN-263 (tests/render/runner.js), the
- *            Explorer's item EXO-07 (explorer_open_actions.test.js).
+ *            file or nothing — and has no default chord (ML-08, ML-09,
+ *            ML-10); a user may bind one in Settings, and the palette then
+ *            shows it (ML-20). The breadcrumb button is RN-263
+ *            (tests/render/runner.js), the Explorer's item EXO-07
+ *            (explorer_open_actions.test.js).
  *
  * Node cannot import a .jsx file, so EditorPane.jsx and MarkdownPreview.jsx
  * are bundled with esbuild and imported from a data: URL, as
@@ -57,9 +59,9 @@ import {
 import { useTerminalStore } from '../../src/stores/terminalStore.js';
 import { invoke, mockBridge } from '../../src/lib/ipc.js';
 import { answerMarkdownRequest } from '../../src/lib/markdownWorker.js';
-import { DEFAULT_RESOLVED } from '../../src/lib/keybindings.js';
+import { COMMANDS, DEFAULT_RESOLVED, configurableCommands, keysFor, menuIdOf, resolveKeybindings, shortcutLabel } from '../../src/lib/keybindings.js';
 import { buildPaletteGroups, paletteCommands } from '../../src/lib/paletteItems.js';
-import { markdownPreviewTarget, openMarkdownPreviewActive } from '../../src/lib/workbenchCommands.js';
+import { markdownPreviewTarget, openMarkdownPreviewActive, workbenchContext } from '../../src/lib/workbenchCommands.js';
 
 const h = React.createElement;
 const E = useEditorStore;
@@ -1004,6 +1006,188 @@ describe('Markdown preview: what is read and kept stays within 50 MB (reviewer A
       p.unmount();
     });
   });
+
+  test('ML-19: a grown read answering while another image\u{2019}s size is to come keeps only its size, not its picture: read again once every size is in, so what is kept never passes 50 MB (review-c4 R1)', async () => {
+    const ui = await loadPreview();
+    await onPage(async (p) => {
+      // 10 + 2 + 20 + 18 = 50 MB: all four drawn.
+      const D = '/w/img/d.png';
+      const text = `${THREE_DOC} ![delta](img/d.png)`;
+      const sizes = new Map([[A, 10 * MB], [B, 2 * MB], [C, 20 * MB], [D, 18 * MB]]);
+      const state = await heldReads(ui, p, text, sizes, () => pictures(p).length === 4);
+      assert.deepEqual(pictures(p), ['alpha', 'beta', 'gamma', 'delta'], 'setup: 50 MB drawn');
+      // From now on a.png's read brings 20 MB, whatever its size said; b.png's size can be held; and the reads out are counted.
+      const answer = ui.bridge.answer;
+      const sizeHeld = [];
+      let holdSize = false;
+      const out = new Map();
+      let most = 0;
+      let twice = 0;
+      ui.bridge.answer = (command, args) => {
+        if (command === 'fs_file_size' && args.path === B && holdSize) return new Promise((resolve) => sizeHeld.push(() => resolve(answer(command, args))));
+        if (command !== 'fs_read_image') return answer(command, args);
+        out.set(args.path, (out.get(args.path) ?? 0) + 1);
+        if (out.get(args.path) > 1) twice += 1;
+        most = Math.max(most, [...out.values()].reduce((a, b) => a + b, 0));
+        return answer(command, args).then((read) => {
+          out.set(args.path, out.get(args.path) - 1);
+          return args.path === A ? { ...read, bytes: 20 * MB } : read;
+        });
+      };
+      const from = ui.calls.length;
+      const readsSince = () => ui.calls.slice(from).filter(([c]) => c === 'fs_read_image').map(([, args]) => args.path).sort();
+
+      // a.png is rewritten: its round plans 10 MB, its read is held. b.png changes, its size held, and a.png's
+      // 20 MB answer comes in the same tick, before React stops the round: a plan short of b.png's size.
+      state.hold.add(A);
+      ui.emit({ path: A, kind: 'modify' });
+      await until(() => state.held.length === 1, 'a.png read out');
+      state.hold.clear();
+      holdSize = true;
+      ui.emit({ path: B, kind: 'modify' });
+      state.held[0]();
+      await until(() => sizeHeld.length === 1, 'the size of b.png asked');
+      await letItRun(20);
+      assert.deepEqual(readsSince(), [A], 'setup: only a.png read so far');
+
+      // b.png's size in: 20 + 2 + 20 = 42 MB, and delta's 18 would make 60. a.png, whose picture was not kept,
+      // is read again, with b.png; delta is a box.
+      holdSize = false;
+      sizeHeld[0]();
+      await until(
+        () => pictures(p).length === 3 && !boxStates(p).some((box) => /loading$/.test(box)),
+        `alpha, beta and gamma drawn, no box loading (${boxStates(p).join(' | ')})`
+      );
+      await letItRun(20);
+      assert.deepEqual(readsSince(), [A, A, B], 'a.png read twice after its change: its grown answer on a partial plan was not kept');
+      assert.ok(most <= 4, `${most} reads out at once`);
+      assert.equal(twice, 0, 'two reads of one path were out at once');
+      assert.deepEqual(pictures(p), ['alpha', 'beta', 'gamma'], 'drawn: 20 + 2 + 20 MB');
+      assert.deepEqual(boxStates(p), ['Image not shown: delta, img/d.png: bytes'], 'delta would take the document past 50 MB');
+      p.unmount();
+    });
+  });
+
+  test('ML-21: an answer the last full plan no longer reads is not kept while another image\u{2019}s size is to come: the image is read again once a plan lets it back in, never drawn from a picture kept past 50 MB (review-c2 R1)', async () => {
+    const ui = await loadPreview();
+    await onPage(async (p) => {
+      // 10 + 2 + 20 + 18 = 50 MB: all four drawn.
+      const D = '/w/img/d.png';
+      const text = `${THREE_DOC} ![delta](img/d.png)`;
+      const sizes = new Map([[A, 10 * MB], [B, 2 * MB], [C, 20 * MB], [D, 18 * MB]]);
+      const state = await heldReads(ui, p, text, sizes, () => pictures(p).length === 4);
+      assert.deepEqual(pictures(p), ['alpha', 'beta', 'gamma', 'delta'], 'setup: 50 MB drawn');
+      // From now on a.png's read brings `aBrings`; b.png's size can be held; the held reads and the reads out are counted.
+      const answer = ui.bridge.answer;
+      const heldFor = [];
+      const sizeHeld = [];
+      let holdSize = false;
+      let aBrings = 20 * MB;
+      const out = new Map();
+      let most = 0;
+      let twice = 0;
+      ui.bridge.answer = (command, args) => {
+        if (command === 'fs_file_size' && args.path === B && holdSize) return new Promise((resolve) => sizeHeld.push(() => resolve(answer(command, args))));
+        if (command !== 'fs_read_image') return answer(command, args);
+        if (state.hold.has(args.path)) heldFor.push(args.path);
+        out.set(args.path, (out.get(args.path) ?? 0) + 1);
+        if (out.get(args.path) > 1) twice += 1;
+        most = Math.max(most, [...out.values()].reduce((x, y) => x + y, 0));
+        return answer(command, args).then((read) => {
+          out.set(args.path, out.get(args.path) - 1);
+          return args.path === A ? { ...read, bytes: aBrings } : read;
+        });
+      };
+      const readsSince = (from) => ui.calls.slice(from).filter(([c]) => c === 'fs_read_image').map(([, args]) => args.path).sort();
+      const release = (path) => state.held[heldFor.indexOf(path)]();
+
+      // a.png and d.png change together: one round sizes and reads both, the reads held.
+      const from = ui.calls.length;
+      state.hold.add(A);
+      state.hold.add(D);
+      ui.emit({ path: A, kind: 'modify' });
+      ui.emit({ path: D, kind: 'modify' });
+      await until(() => state.held.length === 2, 'a.png and d.png read out');
+      state.hold.clear();
+
+      // a.png's read brings 20 MB with every size known: kept, and planned again. 20 + 2 + 20 = 42 MB, and
+      // delta's 18 would make 60: the full plan leaves it out while its read is still out.
+      release(A);
+      await until(
+        () => pictures(p).join() === 'alpha,beta,gamma' && boxStates(p).join() === 'Image not shown: delta, img/d.png: bytes',
+        `delta left out while its read is out (${boxStates(p).join(' | ')})`
+      );
+
+      // b.png changes, its size held: the plan is short of it. d.png's 18 MB answer, no more than its size said,
+      // comes in the same tick, before React stops the round. Kept, it would make 20 + 20 + 18 = 58 MB.
+      holdSize = true;
+      ui.emit({ path: B, kind: 'modify' });
+      release(D);
+      await until(() => sizeHeld.length === 1, 'the size of b.png asked');
+      await letItRun(20);
+      assert.deepEqual(readsSince(from), [A, D], 'setup: a.png and d.png read once each');
+
+      // a.png is rewritten back to 10 MB while b.png's size is still held: the next round knows every size,
+      // 10 + 2 + 20 + 18 = 50 MB, and draws delta again. A picture of it kept past the full plan would be
+      // drawn as it is; not kept, it is read again.
+      const again = ui.calls.length;
+      aBrings = 10 * MB;
+      holdSize = false;
+      ui.emit({ path: A, kind: 'modify' });
+      await until(
+        () => pictures(p).length === 4 && !boxStates(p).some((box) => /loading$/.test(box)),
+        `all four drawn, no box loading (${boxStates(p).join(' | ')})`
+      );
+      sizeHeld[0]();
+      await letItRun(20);
+      assert.deepEqual(readsSince(again), [A, B, D].sort(), 'd.png read again: its answer after the full plan left it out was not kept');
+      assert.ok(most <= 4, `${most} reads out at once`);
+      assert.equal(twice, 0, 'two reads of one path were out at once');
+      assert.deepEqual(pictures(p), ['alpha', 'beta', 'gamma', 'delta'], 'drawn: 10 + 2 + 20 + 18 MB');
+      p.unmount();
+    });
+  });
+
+  test('ML-22: a size forgotten while a round asks the others stops that round before it plans: nothing is read from a plan short of a size, so an image the full plan leaves out is never read (review-c2 R1)', async () => {
+    const ui = await loadPreview();
+    await onPage(async (p) => {
+      // 10 + 2 + 20 + 18 = 50 MB: all four drawn.
+      const D = '/w/img/d.png';
+      const text = `${THREE_DOC} ![delta](img/d.png)`;
+      const sizes = new Map([[A, 10 * MB], [B, 2 * MB], [C, 20 * MB], [D, 18 * MB]]);
+      await heldReads(ui, p, text, sizes, () => pictures(p).length === 4);
+      const answer = ui.bridge.answer;
+      const sizeHeld = [];
+      let holdSizes = true;
+      ui.bridge.answer = (command, args) =>
+        command === 'fs_file_size' && holdSizes && (args.path === B || args.path === D)
+          ? new Promise((resolve) => sizeHeld.push(() => resolve(answer(command, args))))
+          : answer(command, args);
+      const from = ui.calls.length;
+      const readsSince = () => ui.calls.slice(from).filter(([c]) => c === 'fs_read_image').map(([, args]) => args.path).sort();
+
+      // b.png and d.png change: their round asks their sizes, held.
+      ui.emit({ path: B, kind: 'modify' });
+      ui.emit({ path: D, kind: 'modify' });
+      await until(() => sizeHeld.length === 2, 'the sizes of b.png and d.png asked');
+
+      // a.png is rewritten to 20 MB, and both sizes answer in the same tick, before React stops the round. A
+      // plan short of a.png's size would read b.png and d.png (2 + 20 + 18 = 40 MB); the full one leaves delta out.
+      holdSizes = false;
+      sizes.set(A, 20 * MB);
+      ui.emit({ path: A, kind: 'modify' });
+      for (const answerSize of sizeHeld) answerSize();
+      await until(
+        () => pictures(p).length === 3 && !boxStates(p).some((box) => /loading$/.test(box)),
+        `alpha, beta and gamma drawn, no box loading (${boxStates(p).join(' | ')})`
+      );
+      await letItRun(20);
+      assert.deepEqual(readsSince(), [A, B], 'only a.png and b.png read: d.png was read from a plan short of a.png\u{2019}s size');
+      assert.deepEqual(pictures(p), ['alpha', 'beta', 'gamma'], 'drawn: 20 + 2 + 20 MB');
+      assert.deepEqual(boxStates(p), ['Image not shown: delta, img/d.png: bytes'], 'delta would take the document past 50 MB');
+      p.unmount();
+    });
+  });
 });
 
 // ---- Open Markdown Preview in the palette (AC-B3-10) -----------------------------
@@ -1030,8 +1214,9 @@ describe('Open Markdown Preview in the palette (AC-B3-10)', () => {
     assert.equal(listed(''), false);
     assert.equal(listed(undefined), true);
     const entry = paletteCommands(DEFAULT_RESOLVED).find((c) => c.command === 'open_markdown_preview');
-    assert.deepEqual([entry?.id, entry?.title, entry?.hint], ['cmd-open-markdown-preview', 'Open Markdown Preview', undefined]);
-    assert.ok(!Object.keys(DEFAULT_RESOLVED).some((k) => /markdown/i.test(k)), 'a default binding');
+    assert.deepEqual([entry?.id, entry?.title, entry?.hint], ['cmd-open-markdown-preview', 'Open Markdown Preview', '']);
+    assert.deepEqual(keysFor('open-markdown-preview'), [], 'a default chord');
+    assert.deepEqual(DEFAULT_RESOLVED.filter((b) => /markdown/i.test(b.command)), [], 'a default binding');
     // Found by its words.
     const found = buildPaletteGroups({ fileTree: [], rootPath: '/workspace', query: 'markdown preview', mode: 'commands', markdownPreview: '/workspace/a.md' });
     assert.equal(found.find((g) => g.label === 'commands')?.items[0]?.command, 'open_markdown_preview');
@@ -1078,5 +1263,43 @@ describe('Open Markdown Preview in the palette (AC-B3-10)', () => {
     const palette = read('../../src/components/command/CommandPalette.jsx');
     assert.match(palette, /markdownPreview: markdownPreviewTarget\(\)\?\.filePath \?\? null,/);
     assert.match(palette, /case 'open_markdown_preview':\s*\/\/[^\n]*\n(?:\s*\/\/[^\n]*\n)*\s*await openMarkdownPreviewActive\(\);/);
+  });
+
+  test('ML-20: Open Markdown Preview is a rebindable command with no default chord: Settings lists it, a user chord binds it, it opens the active Markdown text tab\u{2019}s preview, and the palette shows the chord bound', async () => {
+    const id = 'open-markdown-preview';
+    assert.ok(COMMANDS[id], `${id} exists`);
+    assert.equal(COMMANDS[id].title, 'Open Markdown Preview');
+    assert.deepEqual(keysFor(id), [], 'no default chord');
+    assert.equal(menuIdOf(id), null, 'no native menu entry');
+    assert.notEqual(COMMANDS[id].overTerminal, true, 'never claimed from a terminal');
+    assert.ok(configurableCommands().some((c) => c.id === id && c.title === 'Open Markdown Preview'), 'not in Settings \u{25b8} Keyboard Shortcuts');
+    const { bindings, problems } = resolveKeybindings({ [id]: 'mod+alt+shift+m' });
+    assert.deepEqual(problems, [], 'a user chord is accepted');
+    assert.deepEqual(keysFor(id, bindings), ['mod+alt+shift+m']);
+    const ran = [];
+    COMMANDS[id].run({ openMarkdownPreview: () => ran.push('preview'), sendFileToAgent: () => ran.push('file') });
+    assert.deepEqual(ran, ['preview']);
+
+    // The key press: the Markdown text tab Save would save, previewed; nothing for another file.
+    E.setState({ tabs: [textTab('t1', '/workspace/README.md', '# R'), textTab('t3', '/workspace/notes.txt', 'plain')], activeTabId: 't1' });
+    const asked = [];
+    const real = E.getState().openMarkdownPreview;
+    E.setState({ openMarkdownPreview: async (path) => (asked.push(path), { id: 'new' }) });
+    try {
+      assert.equal(typeof workbenchContext().openMarkdownPreview, 'function');
+      assert.deepEqual(await workbenchContext().openMarkdownPreview(), { id: 'new' });
+      E.setState({ activeTabId: 't3' });
+      assert.equal(await workbenchContext().openMarkdownPreview(), null, 'a .txt file previewed');
+    } finally {
+      E.setState({ openMarkdownPreview: real });
+    }
+    assert.deepEqual(asked, ['/workspace/README.md']);
+
+    // The palette's hint: empty unbound, the chord once one is bound.
+    const hintOf = (b) => paletteCommands(b).find((c) => c.id === 'cmd-open-markdown-preview')?.hint;
+    assert.equal(hintOf(DEFAULT_RESOLVED), '', 'unbound: no hint');
+    const bound = hintOf(bindings);
+    assert.ok(bound, 'a bound chord shows as its hint');
+    assert.ok([true, false].some((isMac) => shortcutLabel(id, bindings, { isMac }) === bound), `the hint is the bound chord (${bound})`);
   });
 });

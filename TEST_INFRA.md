@@ -237,7 +237,16 @@ checked at five levels, each covering what the one before it cannot:
   preview's round stops, and checks that the answer is not kept: the image
   is sized again, read again and drawn new; it also checks that a plan short
   of a forgotten size prunes no picture. ML-18 checks that an image a grown
-  read lets back under 50 MB is read and drawn in the same round. MP-15
+  read lets back under 50 MB is read and drawn in the same round. ML-19
+  answers a grown read while another image's size is still to come and
+  checks that only its size is kept, not its picture: it is read again once
+  every size is in. ML-21 answers, in that window, the read of an image the
+  last full plan left out, and checks that its picture is not kept: it is
+  read again once a plan lets it back in. ML-22 checks that a round whose
+  size answers come after a change on disk forgot another size plans and
+  reads nothing. The rule they check: a picture is kept only while the last
+  full plan reads it, none bigger than the size that plan counted, so what
+  is kept never passes 50 MB. MP-15
   checks that whoever asked before a read was marked stale gets
   `{ status: 'stale' }`, never its answer. The render suite (RN-247 and later) draws every element and
   state with `renderToStaticMarkup`; RN-264 checks that only an SVG's image

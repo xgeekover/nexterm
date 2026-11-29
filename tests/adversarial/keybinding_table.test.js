@@ -342,6 +342,9 @@ describe('Keybinding table: the menu and the keyboard cannot drift apart', () =>
       'go-to-unread-notification',
       'mark-notifications-read',
       'next-tab',
+      // Open Markdown Preview (Orca bundle 5): a palette command, as Send File
+      // to Agent is, with no default chord; menu.rs has no entry for it.
+      'open-markdown-preview',
       // The project commands (stage 5): palette commands, as the split
       // polish pair are; menu.rs has no entry for them.
       'open-project-commands-file',
