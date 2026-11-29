@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { invoke } from '../lib/ipc.js';
 import { loadState, saveState } from '../lib/persistence.js';
 import { defaultRightClick } from '../lib/terminalRightClick.js';
 import { sanitizeCustomThemes } from '../lib/themeImport.js';
@@ -243,8 +244,27 @@ export const SETTINGS_DEFAULTS = {
    * Its own setting rather than Notify After's: turning finished commands off
    * must not silence the agent, nor the reverse. Ten seconds for Notify
    * After's reason: below it, you are most likely still watching.
+   *
+   * It also turns the blocked note on and off (Q4b): while Claude Code reports
+   * its status (OSC 7501, `terminalProgramStatus`), a turn that is blocked —
+   * it needs your approval, an answer or a sign-in — is told the moment it
+   * asks, once per turn and kind (`agentBlocked` in terminalStore.js). That
+   * note has no time threshold: any value above 0 turns it on, 0 turns it
+   * off along with the done note.
    */
   terminalAgentDoneAfterSeconds: 10,
+  /**
+   * Let Claude Code say outright what it is doing (OSC 7501, the Program
+   * Status channel): NexTerm answers the question Claude Code asks as it
+   * starts (src-tauri/src/pty/program_status.rs), and then reads its Working,
+   * Blocked — it needs your approval, an answer or a sign-in — and the end of
+   * its turn from what it reports rather than from the glyph in its title
+   * (src/lib/programStatus.js). On by default (Q1). Off: no answer and no
+   * report read — exactly as before the channel existed, the title read as
+   * it always was. Sent to the backend at launch and whenever it changes
+   * (`pushProgramStatusSetting`).
+   */
+  terminalProgramStatus: true,
   /**
    * Show what a program in a terminal asks to tell you — OpenCode's "Session
    * done" or "Permission needs input", Claude Code waiting for you — in the
@@ -690,5 +710,34 @@ export const useSettingsStore = create((set, get) => ({
     persistSettings(get());
   },
 }));
+
+/** Whether `settings` let NexTerm answer and read OSC 7501 (`terminalProgramStatus`): on unless turned off. */
+export function programStatusEnabled(settings) {
+  return settings?.terminalProgramStatus !== false;
+}
+
+/**
+ * Tell the backend whether to answer Claude Code's OSC 7501 probe and send
+ * its reports on (`pty_set_program_status`), as `settings` say. Never
+ * rejects: a backend that cannot be told keeps its own default, which is on,
+ * and the page still ignores every report while the setting is off.
+ */
+export async function pushProgramStatusSetting(settings = useSettingsStore.getState()) {
+  try {
+    await invoke('pty_set_program_status', { enabled: programStatusEnabled(settings) });
+    return true;
+  } catch (err) {
+    console.error('[settings] could not set OSC 7501 program status:', err);
+    return false;
+  }
+}
+
+// At launch — before any terminal is spawned, which waits on the terminal
+// store's start — and on every change, so the backend's answer to the
+// probe follows the setting (F9). Only a change of this one setting.
+useSettingsStore.subscribe((settings, prev) => {
+  if (programStatusEnabled(settings) !== programStatusEnabled(prev)) pushProgramStatusSetting(settings);
+});
+pushProgramStatusSetting();
 
 export default useSettingsStore;

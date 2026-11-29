@@ -66,6 +66,8 @@ const SETTINGS_KEYS = [
   'terminalEqualizeOnSplit',
   'terminalNotifyAfterSeconds',
   'terminalAgentDoneAfterSeconds',
+  // Bundle 6, B1: answer and read Claude Code's OSC 7501 status reports (on).
+  'terminalProgramStatus',
   'terminalProgramNotifications',
   'terminalAttentionFlashFocused',
   'terminalBellAttention',
@@ -161,6 +163,7 @@ describe('Settings store: setSetting / resetSettings contract', () => {
       terminalKittyKeyboard: false,
       terminalOsc52Write: true,
       terminalProgramNotifications: false,
+      terminalProgramStatus: false,
       terminalAttentionFlashFocused: true,
       terminalBellAttention: false,
       terminalProgress: false,

@@ -15,6 +15,9 @@ pub mod resources;
 pub mod flow_gate;
 pub mod osc;
 pub mod output_batch;
+// OSC 7501, the Program Status protocol: its grammar, the probe's answer and
+// the events it becomes.
+pub mod program_status;
 pub mod shell_integration;
 pub mod shells;
 pub mod startup_query;

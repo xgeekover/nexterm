@@ -6,8 +6,12 @@
 //! never reads a screen.
 //!
 //! The row's `status` is the side bar's state (src/lib/terminalStatus.js);
-//! `activity` is Claude Code's own `working` or `idle`, or null — and an
-//! older NexTerm sends no `activity` at all, which counts as null.
+//! `activity` is Claude Code's own `working`, `idle` or `blocked`, or null —
+//! and an older NexTerm sends no `activity` at all, which counts as null.
+//! `blocked` comes from Claude Code's own status report (OSC 7501), with
+//! `activity_kind`: what it waits for, `permission`, `question` or `auth`,
+//! or null. Blocked is exit 7, the code that already meant "blocked on a
+//! person"; it now says which kind as well.
 
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
@@ -76,12 +80,39 @@ pub struct Spec<'a> {
 pub struct Row {
     pub status: Option<String>,
     pub activity: Option<String>,
+    /// With `activity` `blocked`: what it waits for (OSC 7501's kind).
+    pub activity_kind: Option<String>,
 }
 
 impl Row {
     fn of(v: &Value) -> Row {
         let text = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
-        Row { status: text("status"), activity: text("activity") }
+        Row { status: text("status"), activity: text("activity"), activity_kind: text("activity_kind") }
+    }
+
+    /// The kind a blocked agent waits for, as this CLI knows them; None for
+    /// one not blocked, no kind, or a kind a later NexTerm added.
+    pub fn blocked_kind(&self) -> Option<&'static str> {
+        if self.activity.as_deref() != Some("blocked") {
+            return None;
+        }
+        match self.activity_kind.as_deref() {
+            Some("permission") => Some("permission"),
+            Some("question") => Some("question"),
+            Some("auth") => Some("auth"),
+            _ => None,
+        }
+    }
+}
+
+/// Why a blocked wait ended, in words: what the agent's report says it waits
+/// for, or "waiting for input" for no kind (and an unread notification).
+pub fn blocked_reason(kind: Option<&str>) -> &'static str {
+    match kind {
+        Some("permission") => "needs approval",
+        Some("question") => "asks a question",
+        Some("auth") => "sign-in needed",
+        _ => "waiting for input",
     }
 }
 
@@ -147,6 +178,10 @@ pub fn judge(row: Option<&Row>, until: Until, at: Duration, before: Memory) -> (
     if until == Until::Exit {
         return (Verdict::KeepWaiting, m);
     }
+    // Claude Code said it is blocked (OSC 7501): on a person, at once.
+    if row.activity.as_deref() == Some("blocked") {
+        return (Verdict::Blocked(blocked_reason(row.blocked_kind())), m);
+    }
     let agent_idle = row.activity.as_deref() == Some("idle");
     if status == "waiting" && !agent_idle {
         return (Verdict::Blocked("waiting for input"), m);
@@ -176,6 +211,9 @@ pub struct Finish {
     pub waited: Duration,
     /// Why it is blocked.
     pub reason: Option<&'static str>,
+    /// What a blocked agent waits for (`Row::blocked_kind`): only ever with
+    /// Blocked, and None there when its report named none or there was none.
+    pub kind: Option<&'static str>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -258,7 +296,7 @@ pub fn wait(spec: &Spec, token: &str, address: &Address, link: &dyn Link, clock:
         // starts after it. One at the deadline itself still does.
         if deadline.is_some_and(|deadline| polled_at > deadline) {
             let waited = polled_at - start;
-            return End::Finished(Finish { outcome: Outcome::TimedOut, code: exit::TIMED_OUT, status, waited, reason: None });
+            return End::Finished(Finish { outcome: Outcome::TimedOut, code: exit::TIMED_OUT, status, waited, reason: None, kind: None });
         }
         match poll(link, address, line.as_bytes()) {
             Poll::Stop(end) => return end,
@@ -286,14 +324,17 @@ pub fn wait(spec: &Spec, token: &str, address: &Address, link: &dyn Link, clock:
                 }
                 let (verdict, m) = judge(row.as_ref(), spec.until, at, memory);
                 memory = m;
-                let finish = |outcome, code, reason| {
-                    End::Finished(Finish { outcome, code, status: status.clone(), waited: at - start, reason })
+                let finish = |outcome, code, reason, kind| {
+                    End::Finished(Finish { outcome, code, status: status.clone(), waited: at - start, reason, kind })
                 };
                 match verdict {
                     Verdict::KeepWaiting => {}
-                    Verdict::Done(o) => return finish(o, exit::OK, None),
-                    Verdict::Blocked(why) => return finish(Outcome::Blocked, exit::BLOCKED, Some(why)),
-                    Verdict::Ended(o) => return finish(o, exit::ENDED, None),
+                    Verdict::Done(o) => return finish(o, exit::OK, None, None),
+                    Verdict::Blocked(why) => {
+                        let kind = row.as_ref().and_then(Row::blocked_kind);
+                        return finish(Outcome::Blocked, exit::BLOCKED, Some(why), kind);
+                    }
+                    Verdict::Ended(o) => return finish(o, exit::ENDED, None, None),
                 }
             }
         }
@@ -305,7 +346,7 @@ pub fn wait(spec: &Spec, token: &str, address: &Address, link: &dyn Link, clock:
                     clock.sleep(deadline - now);
                 }
                 let waited = clock.now() - start;
-                return End::Finished(Finish { outcome: Outcome::TimedOut, code: exit::TIMED_OUT, status, waited, reason: None });
+                return End::Finished(Finish { outcome: Outcome::TimedOut, code: exit::TIMED_OUT, status, waited, reason: None, kind: None });
             }
         }
     }
@@ -485,7 +526,7 @@ mod tests {
 
     #[test]
     fn judge_settled_busy_and_blocked() {
-        let r = |status: &str, activity: Option<&str>| Row { status: Some(status.into()), activity: activity.map(Into::into) };
+        let r = |status: &str, activity: Option<&str>| Row { status: Some(status.into()), activity: activity.map(Into::into), activity_kind: None };
         let fresh = Memory::default();
         // Busy states are remembered and end a settled run.
         for busy in ["working", "running", "progress", "error"] {
@@ -825,7 +866,7 @@ mod tests {
     }
 
     fn fin(outcome: Outcome, code: u8, status: Option<&str>, waited: f64, reason: Option<&'static str>) -> Finish {
-        Finish { outcome, code, status: status.map(Into::into), waited: secs(waited), reason }
+        Finish { outcome, code, status: status.map(Into::into), waited: secs(waited), reason, kind: None }
     }
 
     #[test]
@@ -885,7 +926,11 @@ mod tests {
             (fin(Outcome::Exited, 8, Some("exited"), 1.0, None), json!({"target": "child:tab-term-7", "outcome": "exited", "status": "exited", "waited_ms": 1000})),
             (
                 fin(Outcome::Blocked, 7, Some("waiting"), 12.0, Some("waiting for input")),
-                json!({"target": "child:tab-term-7", "outcome": "blocked", "status": "waiting", "waited_ms": 12_000}),
+                json!({"target": "child:tab-term-7", "outcome": "blocked", "status": "waiting", "waited_ms": 12_000, "kind": null}),
+            ),
+            (
+                Finish { kind: Some("permission"), ..fin(Outcome::Blocked, 7, Some("waiting"), 2.0, Some("needs approval")) },
+                json!({"target": "child:tab-term-7", "outcome": "blocked", "status": "waiting", "waited_ms": 2000, "kind": "permission"}),
             ),
             (fin(Outcome::TimedOut, 6, None, 600.0, None), json!({"target": "child:tab-term-7", "outcome": "timed_out", "status": null, "waited_ms": 600_000})),
         ];
@@ -905,6 +950,80 @@ mod tests {
         assert_eq!(report(&spec("x", IDLE, None), end, true, &mut out, &mut err), 4);
         assert!(out.is_empty());
         assert_eq!(String::from_utf8(err).unwrap(), "nexterm-cli: no terminal x (see 'nexterm-cli list')\n");
+    }
+
+    /// The target's row as a NexTerm with OSC 7501 lists a blocked Claude Code.
+    fn blocked(kind: Value) -> Say {
+        let me = json!({"id": "tab-term-1", "status": "working", "activity": "working", "self": true, "child": false});
+        let mut r = row("tab-term-7", "waiting", Some(json!("blocked")));
+        r["activity_kind"] = kind;
+        rows(json!([me, r]))
+    }
+
+    #[test]
+    fn judge_ends_on_a_reported_block_with_its_kind_as_exit_7() {
+        let r = |status: &str, kind: Option<&str>| Row {
+            status: Some(status.into()),
+            activity: Some("blocked".into()),
+            activity_kind: kind.map(Into::into),
+        };
+        let fresh = Memory::default();
+        for (kind, why) in [
+            (Some("permission"), "needs approval"),
+            (Some("question"), "asks a question"),
+            (Some("auth"), "sign-in needed"),
+            (None, "waiting for input"),
+            (Some("something-new"), "waiting for input"),
+        ] {
+            // Blocked at once — whatever the status says, never busy or settled.
+            for status in ["waiting", "working", "idle", "none"] {
+                let (v, m) = judge(Some(&r(status, kind)), IDLE, secs(0.0), fresh);
+                assert_eq!((v, m), (Verdict::Blocked(why), fresh), "{status} {kind:?}");
+            }
+            let known = kind.filter(|k| ["permission", "question", "auth"].contains(k));
+            assert_eq!(r("waiting", kind).blocked_kind(), known, "{kind:?}");
+            // --for exit waits through it; exited still ends the wait.
+            assert_eq!(judge(Some(&r("waiting", kind)), EXIT, secs(9.0), fresh).0, Verdict::KeepWaiting, "{kind:?}");
+            assert_eq!(judge(Some(&r("exited", kind)), IDLE, secs(1.0), fresh).0, Verdict::Ended(Outcome::Exited), "{kind:?}");
+        }
+        // A kind with no block is no kind; Claude Code idle with a note is not blocked.
+        let idle = Row { status: Some("waiting".into()), activity: Some("idle".into()), activity_kind: Some("question".into()) };
+        assert_eq!(idle.blocked_kind(), None);
+        assert_eq!(judge(Some(&idle), IDLE, secs(0.0), fresh).0, Verdict::KeepWaiting);
+        assert_eq!(blocked_reason(Some("auth")), "sign-in needed");
+    }
+
+    #[test]
+    fn a_blocked_list_row_ends_the_wait_with_7_the_kind_and_the_words() {
+        for (kind, want, why) in [
+            (json!("permission"), Some("permission"), "needs approval"),
+            (json!("question"), Some("question"), "asks a question"),
+            (json!("auth"), Some("auth"), "sign-in needed"),
+            (Value::Null, None, "waiting for input"),
+        ] {
+            let clock = FakeClock::new();
+            let s = spec("child:tab-term-7", IDLE, Some(600.0));
+            let (end, link) = go(&clock, vec![st("working"), blocked(kind.clone())], &s);
+            let f = finished(end);
+            assert_eq!((f.outcome, f.code, f.kind, f.reason, f.status.as_deref()), (Outcome::Blocked, 7, want, Some(why), Some("waiting")), "{kind}");
+            assert_eq!(link.times(), at(&[0.0, 1.0]), "at the first blocked row");
+            let (code, out, err) = report_of("child:tab-term-7", f, false);
+            assert_eq!((code, out.as_str()), (7, ""));
+            assert_eq!(err, format!("nexterm-cli: child:tab-term-7 is blocked after 1s: {why}\n"));
+            let clock = FakeClock::new();
+            let (end, _) = go(&clock, vec![blocked(kind.clone())], &s);
+            let (code, out, err) = report_of("child:tab-term-7", finished(end), true);
+            assert_eq!((code, err.as_str()), (7, ""));
+            let printed: Value = serde_json::from_str(out.trim_end()).unwrap();
+            assert_eq!(printed, json!({"target": "child:tab-term-7", "outcome": "blocked", "status": "waiting", "waited_ms": 0, "kind": kind}));
+        }
+        // An older NexTerm's waiting row (no activity_kind) is blocked as before, kind null.
+        let clock = FakeClock::new();
+        let f = finished(go(&clock, vec![target("waiting", Some(json!("working")))], &idle_for("tab-term-7")).0);
+        assert_eq!((f.code, f.kind, f.reason), (7, None, Some("waiting for input")));
+        // Other outcomes print no kind at all.
+        let (_, out, _) = report_of("x", fin(Outcome::Idle, 0, Some("idle"), 1.0, None), true);
+        assert!(!out.contains("kind"), "{out}");
     }
 
     #[test]

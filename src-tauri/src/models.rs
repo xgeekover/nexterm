@@ -55,6 +55,45 @@ pub struct PtyTitlePayload {
     pub title: String,
 }
 
+/// `pty-program-status`: one OSC 7501 report a program in the terminal sent
+/// (src/pty/program_status.rs). Reported from the backend, so a terminal that
+/// has never been shown reports it too, and only while the terminal setting
+/// lets NexTerm take part (`pty_set_program_status`, ON by default).
+///
+/// - `state`: `idle` | `working` | `done` | `blocked` | `error` | `clear`.
+/// - `kind`: `permission` | `question` | `auth`, only with `blocked`; else null.
+/// - `app`: the program's name for itself (`claude-code`), or null.
+/// - `id`: null for the program's own (root) record; a child's path, such as
+///   a subagent's, otherwise.
+/// - `progress`: 0–100, only with `working` or `blocked`; else null.
+/// - `msg`, `title`: decoded UTF-8 with no C0, DEL or C1 control in it, at
+///   most 2048 and 192 bytes; null when absent or empty. The program's own
+///   text: it may still hold bidi overrides or a secret, so it is cleaned
+///   and masked before it is shown, and never typed anywhere.
+///
+/// Any program can print one; whether to believe it is the page's call.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PtyProgramStatusPayload {
+    pub session_id: String,
+    pub state: String,
+    pub kind: Option<String>,
+    pub app: Option<String>,
+    pub id: Option<String>,
+    pub progress: Option<u8>,
+    pub msg: Option<String>,
+    pub title: Option<String>,
+}
+
+/// `pty-program-status-reset`: what a terminal's program reported is over.
+/// `reason` is `prompt` (a new shell prompt, OSC 133 A) or `ris` (a full
+/// reset, `ESC c`). Sent only after a `pty-program-status` since the last
+/// reset, and only while the setting is on.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PtyProgramStatusResetPayload {
+    pub session_id: String,
+    pub reason: String,
+}
+
 /// `pty-echo`: whether the program reading a terminal has its typing hidden —
 /// echo off in canonical mode, a password prompt (src/pty/echo_watch.rs).
 /// Sent only when it changes, and `secret: false` once as a session that

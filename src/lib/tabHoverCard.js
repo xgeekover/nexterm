@@ -15,7 +15,13 @@
  *            the chip cuts at 120px
  *   status   glyph, agent, state and how long it has held, worked out by the
  *            very helpers the TERMINALS row uses (terminalStatus.js), so the
- *            two never disagree; an exited shell's or a failed command's code
+ *            two never disagree; an exited shell's or a failed command's code;
+ *            a blocked agent's kind ("Needs approval", OSC 7501), and an
+ *            ended turn's error mark
+ *   message  what the agent's last status report said (OSC 7501's `msg`):
+ *            cleaned, its secrets masked and cut to 200 characters
+ *            (`programStatusMessage`) — on the card only, never on the
+ *            TERMINALS row (Q3)
  *   folder   the terminal's folder, shortened in the middle
  *   shell    the shell, as the platform names it (`shellLabel`)
  *   usage    what its programs use, 'CPU% · memory' — only with Settings ▸
@@ -62,6 +68,7 @@ import { TYPING_HIDDEN_LABEL } from './secretInput.js';
 import { READ_ONLY_LABEL } from './readOnly.js';
 import { unreadLabel } from './attention.js';
 import { resourceUsageLabel, resourceUsageWords } from './resourceUsage.js';
+import { PROGRAM_STATUS_MESSAGE_MAX, programStatusMessage } from './programStatus.js';
 
 /** How long the pointer or keyboard focus has to stay on a chip before its card shows. */
 export const HOVER_CARD_OPEN_MS = 600;
@@ -139,8 +146,16 @@ export function controlledFlag(mark) {
   return `Controlled by ${by}${cmd ? ` (${cmd})` : ''}`;
 }
 
-/** What the state's word leaves out that the old tooltip said: an exit code. */
-function statusDetail(tab, status) {
+/** What a turn that OSC 7501 said ended in an error adds to Idle. */
+export const CARD_ERROR_DETAIL = '(ended with an error)';
+
+/**
+ * What the state's word leaves out that the old tooltip said: an exit code;
+ * and that an agent's last turn ended in an error (`activity.error`, an OSC
+ * 7501 report), while it is Idle.
+ */
+function statusDetail(tab, status, activity) {
+  if (status.state === 'idle' && activity?.error === true) return CARD_ERROR_DETAIL;
   if (status.state === 'exited') {
     const code = tab?.exited?.code;
     return typeof code === 'number' ? `(code ${code})` : '';
@@ -194,11 +209,17 @@ export function tabHoverCardRows(tab, options = {}) {
   const agent = agentLabel(tab);
   const status = terminalStatus(tab, { unread, progress, activity });
   const since = elapsedSince(tab, status, { activity, agentRow: Boolean(agent) });
-  const state = [statusText(status), statusDetail(tab, status), since !== null ? elapsedWords(now - since) : '']
+  const state = [statusText(status), statusDetail(tab, status, activity), since !== null ? elapsedWords(now - since) : '']
     .filter(Boolean)
     .join(' ');
   const said = [agent, state].filter(Boolean).join(SEPARATOR);
   if (said) rows.push({ key: 'status', text: said, glyph: status.glyph, state: status.state });
+
+  // What the agent's status report said (OSC 7501), under the state it said
+  // it in — only while an agent runs, and only as text: cleaned again here
+  // as everything on the card is, whatever the store kept.
+  const message = agent ? cardMessage(activity) : '';
+  if (message) rows.push({ key: 'message', text: message });
 
   const folder = middleShorten(cleanCardText(tab.cwd, INPUT_MAX), CARD_FOLDER_MAX);
   if (folder) rows.push({ key: 'folder', text: folder });
@@ -231,6 +252,19 @@ export function tabHoverCardRows(tab, options = {}) {
 
   rows.push({ key: 'hint', text: HOVER_CARD_HINT, dim: true });
   return rows;
+}
+
+/**
+ * The message of an agent's status report (`activity.message`, the store's
+ * OSC 7501-owned entry) as the card shows it: `programStatusMessage`'s —
+ * control and bidirectional characters gone, one line, secrets masked, at
+ * most PROGRAM_STATUS_MESSAGE_MAX characters — and then the card's own
+ * cleaning (`cleanCardText`: zero-width and other invisible characters too).
+ * '' for none.
+ */
+export function cardMessage(activity) {
+  const message = programStatusMessage(activity?.message);
+  return message ? cleanCardText(message, PROGRAM_STATUS_MESSAGE_MAX) : '';
 }
 
 // ---- When it is shown --------------------------------------------------------

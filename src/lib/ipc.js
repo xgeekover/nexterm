@@ -1589,6 +1589,10 @@ class BrowserMockBridge {
       case 'pty_ack':
       case 'pty_flow_reset':
         return null;
+      // The OSC 7501 setting (src-tauri/src/pty/program_status.rs): the
+      // mock's shells never probe, so there is nothing to turn on or off.
+      case 'pty_set_program_status':
+        return null;
       case 'pty_input_hidden': {
         const { session_id } = args;
         const session = this.ptySessions.get(session_id);

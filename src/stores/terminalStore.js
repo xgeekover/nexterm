@@ -9,7 +9,7 @@ import { parseSize, restartsShell, sessionIsGone } from '../lib/shellExit.js';
 // over the user's workspace. Reads go through `loadVersionedState` + an explicit
 // version branch; writes still use `saveState` (always the current version).
 import { saveState, loadVersionedState, SCHEMA_VERSION } from '../lib/persistence.js';
-import { isViewShown, useSettingsStore } from './settingsStore.js';
+import { isViewShown, programStatusEnabled, useSettingsStore } from './settingsStore.js';
 import { useSystemStore } from './systemStore.js';
 import { notificationFor, submitsLine } from '../lib/tabActivity.js';
 import { agentRuns } from '../lib/terminalStatus.js';
@@ -47,7 +47,6 @@ import {
   agentFromCommandLine,
   agentLabel,
   claudeActivityOf,
-  claudeTitleOf,
   cleanAgentTitle,
   forkCommand,
   isKnownAgent,
@@ -72,6 +71,18 @@ import {
   settleAgentActivity,
   withAgentSignal,
 } from '../lib/agentActivity.js';
+import {
+  PROGRAM_STATUS_MESSAGE_INTERVAL_MS,
+  conversationTitleOf,
+  ownedActivityEntry,
+  ownedEntryShownChanged,
+  programStatusAccepted,
+  programStatusBlockedBody,
+  programStatusDoneBody,
+  programStatusMessage,
+  programStatusReport,
+  programStatusStep,
+} from '../lib/programStatus.js';
 import { claudeConversationSaved } from '../lib/claudeConversations.js';
 import { stripTrailingSep, toPosix } from '../lib/paths.js';
 import {
@@ -2332,8 +2343,31 @@ export function __setAgentActivityClocks({ now, wall, schedule } = {}) {
 const agentTurns = new Map();
 /** tab id -> what cancels its settle timer: one per terminal at most. */
 const agentSettles = new Map();
-/** tab id -> the last title its Claude Code set, for the conversation's name in a finished turn's entry. */
+/**
+ * tab id -> the conversation title in the last title its Claude Code set
+ * (`conversationTitleOf`, null for none), for the conversation's name in a
+ * finished turn's entry.
+ */
 const agentLastTitles = new Map();
+/**
+ * tab id -> its OSC 7501-owned agent run (src/lib/programStatus.js), from its
+ * first accepted report until `clear`, a reset, the agent's end or a new
+ * record (`dropAgentTurn`): `{ kind, message, error, wroteAt, timer,
+ * period, noted }` — the blocked kind, the cleaned message and the error
+ * mark the store's `agentActivity` entry shows, when that entry was last
+ * written (monotonic) and what cancels the held-back message write; and for
+ * the blocked note (`agentBlocked`, Q4b), which turn it is in (`period`,
+ * moved on each time a turn opens or closes) and the kinds already told in
+ * it (`noted`: `{ period, kinds }`). While a tab is here its title never
+ * moves its state (`noteAgentActivity`).
+ */
+const programStatusRuns = new Map();
+
+/** Let go of `tabId`'s OSC 7501-owned run, and its held-back message write. */
+function dropProgramStatusRun(tabId) {
+  programStatusRuns.get(tabId)?.timer?.();
+  programStatusRuns.delete(tabId);
+}
 /**
  * tab id -> the idle period of a finished turn that listed an entry,
  * `{ from, entryId }`: until the next working title or the agent's or the
@@ -2360,6 +2394,7 @@ function dropAgentTurn(tabId) {
   agentLastTitles.delete(tabId);
   agentDonePeriods.delete(tabId);
   agentPastPeriods.delete(tabId);
+  dropProgramStatusRun(tabId);
 }
 
 /**
@@ -2462,6 +2497,15 @@ let bellCounter = 0;
  * (stage 7). With one each, a program using both had twice the rate.
  */
 const programNoteLimiters = new Map();
+
+/**
+ * tab id -> the rate limit (`createRateLimiter`, stage 1's numbers) of its
+ * agent's blocked notes (`agentBlocked`, Q4b): its own, so that a question
+ * told does not use up the allowance the turn's end is told with
+ * (`allowProgramNote`). Once per turn and kind bounds a real agent; this
+ * bounds a program that reports turn after turn.
+ */
+const agentBlockedLimiters = new Map();
 
 /**
  * Asked before a program's note in terminal `tabId` is shown on the desktop,
@@ -3618,6 +3662,38 @@ export const useTerminalStore = create((set, get, api) => {
   };
 
   /**
+   * Show `tabId`'s OSC 7501-owned state (`ownedActivityEntry`) at `now`
+   * (monotonic): written at once when its state, kind or error mark changes,
+   * not at all when nothing does, and when only its message changed at most
+   * once in PROGRAM_STATUS_MESSAGE_INTERVAL_MS — the latest message held back
+   * until then (non-functional: hover redraws stay cheap).
+   */
+  const writeOwnedActivity = (tabId, now) => {
+    const run = programStatusRuns.get(tabId);
+    const record = agentTurns.get(tabId);
+    if (!run || !record || record.shown === null) return;
+    const next = ownedActivityEntry(record, run);
+    const current = get().agentActivity?.[tabId];
+    if (!ownedEntryShownChanged(current, next)) {
+      if (current.message === next.message) return;
+      const wait = run.wroteAt === null ? 0 : run.wroteAt + PROGRAM_STATUS_MESSAGE_INTERVAL_MS - now;
+      if (wait > 0) {
+        if (!run.timer) {
+          run.timer = agentSchedule(() => {
+            run.timer = null;
+            if (programStatusRuns.get(tabId) === run) writeOwnedActivity(tabId, agentNow());
+          }, wait);
+        }
+        return;
+      }
+    }
+    run.timer?.();
+    run.timer = null;
+    run.wroteAt = now;
+    set((state) => ({ agentActivity: { ...state.agentActivity, [tabId]: next } }));
+  };
+
+  /**
    * The settle time of `tabId`'s idle title is up, with no working title
    * since: Idle, and the turn's end (`agentDone`).
    */
@@ -3646,9 +3722,10 @@ export const useTerminalStore = create((set, get, api) => {
    * allows. Nothing, or no entry, when Claude Code said it itself in the
    * idle period (`agentDoneDecision`). Counted against the terminal's one
    * allowance (`allowProgramNote`), after all of that. Returns what was
-   * shown, or null.
+   * shown, or null. With `message` (an OSC 7501 done or error report's,
+   * Q4), the entry and the desktop say it too (`programStatusDoneBody`).
    */
-  const agentDone = (tabId, done) => {
+  const agentDone = (tabId, done, { error = false, message = null } = {}) => {
     const state = get();
     const tab = state.tabs.find((t) => t.id === tabId);
     if (!tab || tab.agent?.kind !== 'claude' || !agentRuns(tab)) return null;
@@ -3666,7 +3743,7 @@ export const useTerminalStore = create((set, get, api) => {
     if (!decision.list && !decision.desktop && !decision.flash) return null;
     if (!get().allowProgramNote(tabId, agentNow())) return null;
     const tabTitle = tab.title || tab.defaultTitle || 'Terminal';
-    const body = agentDoneBody(done.durationMs, claudeTitleOf(agentLastTitles.get(tabId)));
+    const body = programStatusDoneBody(agentDoneBody(done.durationMs, agentLastTitles.get(tabId) ?? null, { error }), message);
     const at = agentWall();
     let entryId = null;
     const shown = deliverProgramNote(tabId, { inApp: decision.list, desktop: decision.desktop }, {
@@ -3683,6 +3760,7 @@ export const useTerminalStore = create((set, get, api) => {
           title: 'Claude Code',
           body,
           durationMs: done.durationMs,
+          ...(error === true ? { error: true } : {}),
           at,
           read: false,
         };
@@ -3692,6 +3770,65 @@ export const useTerminalStore = create((set, get, api) => {
     });
     if (entryId) agentDonePeriods.set(tabId, { from: done.from, entryId });
     return shown;
+  };
+
+  /**
+   * Claude Code in `tabId` reported it is blocked on you (OSC 7501, Q4b):
+   * it needs your approval, an answer or a sign-in (`run.kind`). Told once
+   * per turn and kind (`run.noted`), the moment it is first reported, and
+   * routed as a finished turn is (`agentDone`): an entry unless this is the
+   * terminal being typed into — which flashes instead, with the setting on
+   * — and a desktop notification while the window is not focused and the
+   * desktop gate allows. Both say the kind's wording and the message
+   * (`programStatusBlockedBody`). Only with Notify When an Agent Is Done on
+   * (not 0), with no threshold — a question waits from its first second —
+   * and within the terminal's own allowance for these
+   * (`agentBlockedLimiters`). Returns what was shown, or null.
+   */
+  const agentBlocked = (tabId, run, record) => {
+    if (record?.shown !== 'blocked') return null;
+    if (!run.noted || run.noted.period !== run.period) run.noted = { period: run.period, kinds: new Set() };
+    const kind = run.kind ?? null;
+    if (run.noted.kinds.has(kind)) return null;
+    run.noted.kinds.add(kind);
+    const state = get();
+    const tab = state.tabs.find((t) => t.id === tabId);
+    if (!tab || tab.agent?.kind !== 'claude' || !agentRuns(tab)) return null;
+    const settings = useSettingsStore.getState();
+    const seconds = settings.terminalAgentDoneAfterSeconds;
+    if (!(typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0)) return null;
+    const route = programRoute(state, tabId, 'always', currentAttention());
+    const flash = !route.inApp && settings.terminalAttentionFlashFocused === true;
+    if (!route.inApp && !route.desktop && !flash) return null;
+    let limiter = agentBlockedLimiters.get(tabId);
+    if (!limiter) {
+      limiter = createRateLimiter();
+      agentBlockedLimiters.set(tabId, limiter);
+    }
+    if (!limiter.allow(agentNow())) return null;
+    const tabTitle = tab.title || tab.defaultTitle || 'Terminal';
+    const body = programStatusBlockedBody(kind, run.message);
+    const at = agentWall();
+    return deliverProgramNote(tabId, route, {
+      makeEntry: () => {
+        programNoteCounter += 1;
+        return {
+          id: `agent-blocked-${tabId}-${at}-${programNoteCounter}`,
+          kind: 'program',
+          origin: 'agent-blocked',
+          agent: 'claude',
+          tabId,
+          tabTitle,
+          title: 'Claude Code',
+          body,
+          blocked: kind,
+          at,
+          read: false,
+        };
+      },
+      flash,
+      desktop: { title: `Claude Code in ${tabTitle}`, body },
+    });
   };
 
   /**
@@ -4632,12 +4769,19 @@ export const useTerminalStore = create((set, get, api) => {
     noteAgentActivity: (tabId, windowTitle) => {
       const tab = get().tabs.find((t) => t.id === tabId);
       if (!tab?.agent || tab.agent.kind !== 'claude' || tab.agentResumeOffered) return;
+      if (programStatusRuns.has(tabId)) {
+        // OSC 7501 owns this run's state (F6): a title, glyph or none, only
+        // names the conversation, and one that names none leaves the last.
+        const named = conversationTitleOf(windowTitle, true);
+        if (named) agentLastTitles.set(tabId, named);
+        return;
+      }
       const kind = claudeActivityOf(windowTitle);
       const prev = agentTurns.get(tabId) ?? NO_AGENT_ACTIVITY;
       const now = agentNow();
       const wall = agentWall();
       const { record, changed, settle, periodEnds } = nextAgentActivity(prev, kind, now, wall);
-      if (kind) agentLastTitles.set(tabId, windowTitle);
+      if (kind) agentLastTitles.set(tabId, conversationTitleOf(windowTitle, false));
       if (periodEnds) endAgentDonePeriod(tabId, wall);
       if (settle) {
         agentSettles.get(tabId)?.();
@@ -4655,6 +4799,79 @@ export const useTerminalStore = create((set, get, api) => {
             ? withoutTabs(state.agentActivity, [tabId])
             : { ...state.agentActivity, [tabId]: Object.freeze({ state: record.shown, since: record.since }) },
       }));
+    },
+
+    /**
+     * An OSC 7501 status report (`pty-program-status`'s payload) arrived for
+     * `tabId`. Applied only through the trust gate (`programStatusAccepted`:
+     * the setting on, the root record, `app` a known agent's — none needed
+     * for a `clear`, which only lets go — that agent's record believed to
+     * run), and then it owns the run's state until
+     * `clear`, a reset, the agent's end or a new record (F4-F6): Working,
+     * Blocked with its kind, or Idle with the turn closed at once — `done`
+     * and `error` are told as a finished turn is (`agentDone`), with no
+     * settle time, its message with it. Blocked is told once per turn and
+     * kind (`agentBlocked`). The entry becomes `{ state, since, kind, message, error }`
+     * (`ownedActivityEntry`); it is written when what it shows changes, and
+     * a message alone at most once a second (`writeOwnedActivity`). Returns
+     * whether the report was applied.
+     */
+    noteProgramStatus: (tabId, payload) => {
+      const report = programStatusReport(payload);
+      const tab = get().tabs.find((t) => t.id === tabId);
+      if (!programStatusAccepted(tab, report, { enabled: programStatusEnabled(useSettingsStore.getState()) })) return false;
+      if (report.state === 'clear') {
+        get().releaseProgramStatus(tabId);
+        return true;
+      }
+      const prev = agentTurns.get(tabId) ?? NO_AGENT_ACTIVITY;
+      const now = agentNow();
+      const wall = agentWall();
+      const step = programStatusStep(prev, report, now, wall);
+      // An idle title the run's title path was waiting out never settles
+      // now: the reports say when the turn ends.
+      agentSettles.get(tabId)?.();
+      agentSettles.delete(tabId);
+      if (step.periodEnds) endAgentDonePeriod(tabId, wall);
+      agentTurns.set(tabId, step.record);
+      const run = programStatusRuns.get(tabId) ?? {
+        kind: null,
+        message: null,
+        error: false,
+        wroteAt: null,
+        timer: null,
+        period: 0,
+        noted: null,
+      };
+      run.kind = step.kind;
+      run.message = programStatusMessage(report.msg);
+      if (step.error !== null) run.error = step.error;
+      // A turn opened or closed: a new one for the blocked note's once per
+      // turn and kind.
+      if (Boolean(prev.turn) !== Boolean(step.record.turn)) run.period += 1;
+      programStatusRuns.set(tabId, run);
+      writeOwnedActivity(tabId, now);
+      if (step.done) agentDone(tabId, step.done, { error: report.state === 'error', message: run.message });
+      agentBlocked(tabId, run, step.record);
+      return true;
+    },
+
+    /**
+     * `tabId`'s run is no longer OSC 7501-owned (`clear`, a prompt, a full
+     * reset, the setting turned off): its reported state is forgotten, and
+     * the next title Claude Code sets is read as it always was. Nothing for a
+     * run that never reported. Returns whether there was one.
+     */
+    releaseProgramStatus: (tabId) => {
+      if (!programStatusRuns.has(tabId)) return false;
+      dropProgramStatusRun(tabId);
+      agentSettles.get(tabId)?.();
+      agentSettles.delete(tabId);
+      agentTurns.delete(tabId);
+      if (get().agentActivity?.[tabId] !== undefined) {
+        set((state) => ({ agentActivity: withoutTabs(state.agentActivity, [tabId]) }));
+      }
+      return true;
     },
 
     /**
@@ -6858,6 +7075,25 @@ export const useTerminalStore = create((set, get, api) => {
         get().noteAgentActivity(tab.id, title);
         get().noteAgentTitle(tab.id, title);
       }));
+      // An OSC 7501 status report (src-tauri/src/pty/program_status.rs),
+      // read by the backend whether or not the terminal has been shown, and
+      // applied only through the trust gate (`noteProgramStatus`).
+      unlisteners.push(await listen('pty-program-status', (payload) => {
+        const { session_id } = payload || {};
+        if (!session_id) return;
+        const tab = get().tabs.find((t) => t.sessionId === session_id);
+        if (!tab?.agent) return;
+        get().noteProgramStatus(tab.id, payload);
+      }));
+      // A shell prompt (OSC 133 A) or a full reset (RIS) after a report:
+      // what was reported is over, and the title path takes over again.
+      unlisteners.push(await listen('pty-program-status-reset', (payload) => {
+        const { session_id } = payload || {};
+        if (!session_id) return;
+        for (const tab of get().tabs) {
+          if (tab.sessionId === session_id) get().releaseProgramStatus(tab.id);
+        }
+      }));
     },
 
     dispose: () => {
@@ -7813,7 +8049,8 @@ export const useTerminalStore = create((set, get, api) => {
         // A `claude` typed by hand with no id would change its entry's key
         // with every title: only the conversation NexTerm knows by its id.
         if (!isSessionIdFor('claude', agent.sessionId)) return;
-        const title = claudeTitleOf(windowTitle);
+        // Without its glyph too while OSC 7501 owns the run (F6).
+        const title = conversationTitleOf(windowTitle, programStatusRuns.has(tabId));
         if (!title || claudeShownTitles.get(tabId) === title) return;
         claudeShownTitles.set(tabId, title);
         agentTitleShown({ tabId, kind: 'claude', sessionId: agent.sessionId, title });
@@ -8441,7 +8678,7 @@ function pruneAttention(state) {
     clearTimeout(timer);
     flashTimers.delete(id);
   }
-  for (const limiters of [bellLimiters, flashLimiters, programNoteLimiters]) {
+  for (const limiters of [bellLimiters, flashLimiters, programNoteLimiters, agentBlockedLimiters]) {
     for (const id of limiters.keys()) if (!live.has(id)) limiters.delete(id);
   }
   for (const [id, fold] of bellFolds) {
@@ -8459,7 +8696,7 @@ function pruneAttention(state) {
     clearTimeout(timer);
     controlledTimers.delete(id);
   }
-  for (const id of new Set([...agentTurns.keys(), ...agentSettles.keys(), ...agentDonePeriods.keys(), ...agentPastPeriods.keys(), ...agentLastTitles.keys()])) {
+  for (const id of new Set([...agentTurns.keys(), ...agentSettles.keys(), ...agentDonePeriods.keys(), ...agentPastPeriods.keys(), ...agentLastTitles.keys(), ...programStatusRuns.keys()])) {
     if (!live.has(id)) dropAgentTurn(id);
   }
   const notifications = state.notifications.some((n) => !live.has(n?.tabId))
@@ -8523,6 +8760,14 @@ useTerminalStore.subscribe((state, prevState) => {
       return notifications === s.notifications ? s : { notifications };
     });
   }
+});
+
+// OSC 7501 off (F9): every run it owned goes back to the title path at
+// once, as if nothing had ever been reported; the backend stops answering
+// and reporting (settingsStore.js `pushProgramStatusSetting`).
+useSettingsStore.subscribe((settings, prevSettings) => {
+  if (programStatusEnabled(settings) || !programStatusEnabled(prevSettings)) return;
+  for (const id of [...programStatusRuns.keys()]) useTerminalStore.getState().releaseProgramStatus(id);
 });
 
 // Progress bars off: every bar goes at once, not only the next report. The

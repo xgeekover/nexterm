@@ -34,6 +34,18 @@
 //! terminal has been shown, and a background tab's agent has a title too.
 //! Sequences may be split across `read()` chunks, so an incomplete escape
 //! tail is held back until the next chunk completes it.
+//!
+//! OSC 7501, the Program Status protocol (program_status.rs), is reported the
+//! same way and for the same reason: a probe as `Marker::ProgramStatusQuery`,
+//! which the reader answers, and a report as `Marker::ProgramStatus`, both
+//! passed on to xterm byte for byte. So is a full reset, `ESC c` (RIS), as
+//! `Marker::FullReset`: with a new prompt (OSC 133 A) it is what ends a
+//! program's status records. All of it is found in the one pass this filter
+//! makes over a read anyway — a read without an ESC is one search for it and
+//! one copy — and a frame is held back no more than any other escape
+//! (MAX_PENDING), so the bytes carried between reads stay bounded.
+
+use super::program_status::{self, Message};
 
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
@@ -56,6 +68,15 @@ pub enum Marker {
     /// it cleared it). Reported, but NOT removed from the output — unlike
     /// every other marker here, this one is the program's, not ours.
     Title(String),
+    /// OSC 7501 `?`: a program asking whether this terminal takes Program
+    /// Status reports. Passed on like a title; answered by the reader.
+    ProgramStatusQuery,
+    /// OSC 7501 with a valid report (program_status.rs). Passed on like a
+    /// title; the marker sits after the sequence.
+    ProgramStatus(program_status::Report),
+    /// `ESC c`, RIS: the program reset the terminal. Passed on (xterm does
+    /// the reset); reported because it ends a program's status records.
+    FullReset,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -185,10 +206,12 @@ impl OscFilter {
         let mut i = 0;
 
         while i < buf.len() {
-            let b = buf[i];
-            if b != ESC {
-                out.push(b);
-                i += 1;
+            if buf[i] != ESC {
+                // Everything up to the next escape goes as it is, in one
+                // copy: a read without one costs a single search.
+                let next = buf[i..].iter().position(|&b| b == ESC).map_or(buf.len(), |n| i + n);
+                out.extend_from_slice(&buf[i..next]);
+                i = next;
                 continue;
             }
 
@@ -198,9 +221,19 @@ impl OscFilter {
                 break;
             }
 
+            if buf[i + 1] == b'c' {
+                // RIS: xterm resets the screen, and the page hears of it,
+                // after the sequence.
+                out.extend_from_slice(&buf[i..i + 2]);
+                markers.push(Marker::FullReset);
+                at.push(out.len());
+                i += 2;
+                continue;
+            }
+
             if buf[i + 1] != b']' {
                 // Not an OSC (CSI etc.) — forward the ESC and keep scanning.
-                out.push(b);
+                out.push(ESC);
                 i += 1;
                 continue;
             }
@@ -242,6 +275,23 @@ impl OscFilter {
             };
 
             let payload = &buf[start..payload_end];
+            if let Some(body) = payload.strip_prefix(program_status::OSC_PREFIX) {
+                // OSC 7501: passed through exactly as it came, as a title is,
+                // and reported after it when it says anything valid. One over
+                // the size cap is passed on and nothing more (parse_body).
+                out.extend_from_slice(&buf[i..resume]);
+                let marker = match program_status::parse_body(body) {
+                    Some(Message::Query) => Some(Marker::ProgramStatusQuery),
+                    Some(Message::Report(report)) => Some(Marker::ProgramStatus(report)),
+                    None => None,
+                };
+                if let Some(marker) = marker {
+                    markers.push(marker);
+                    at.push(out.len());
+                }
+                i = resume;
+                continue;
+            }
             match parse_marker(payload) {
                 Some(Marker::Title(title)) => {
                     // Observed, and passed through exactly as it came; the
@@ -1080,5 +1130,479 @@ mod tests {
                 "cut {cut}"
             );
         }
+    }
+
+    // B1 (bundle 6): OSC 7501, the Program Status protocol, and RIS.
+
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine;
+
+    fn b64(text: &str) -> String {
+        STANDARD.encode(text)
+    }
+
+    /// A permission prompt in the shape Claude Code reports it, with a
+    /// progress and a title added so that every field is decoded, framed
+    /// with `end`.
+    fn blocked_report(end: &str) -> (String, program_status::Report) {
+        let msg = "approve Write: src/main.rs";
+        let title = "리뷰 작업 ✅";
+        let text = format!(
+            "\x1b]7501;state=blocked:app=claude-code:kind=permission:progress=40:title={}:msg={}{end}",
+            b64(title),
+            b64(msg)
+        );
+        let report = program_status::Report {
+            id: None,
+            state: "blocked",
+            kind: Some("permission"),
+            progress: Some(40),
+            app: Some("claude-code".to_string()),
+            title: Some(title.to_string()),
+            msg: Some(msg.to_string()),
+        };
+        (text, report)
+    }
+
+    /// Only the program-status markers of a read.
+    fn status_markers(markers: &[Marker]) -> Vec<Marker> {
+        markers
+            .iter()
+            .filter(|m| matches!(m, Marker::ProgramStatus(_) | Marker::ProgramStatusQuery | Marker::FullReset))
+            .cloned()
+            .collect()
+    }
+
+    #[test]
+    fn a_program_status_query_ended_by_bel_or_st_is_reported_and_passed_on() {
+        for query in ["\x1b]7501;?\x07", "\x1b]7501;?\x1b\\"] {
+            let mut f = OscFilter::new();
+            // As Claude Code sends it: the probe, XTVERSION, then DA1.
+            let text = format!("{query}\x1b[>0q\x1b[c");
+            let r = feed_str(&mut f, &text);
+            assert_eq!(r.output, text, "the query still reaches xterm, byte for byte");
+            assert_eq!(r.markers, vec![Marker::ProgramStatusQuery], "{query:?}");
+            assert_eq!(r.marker_at, vec![query.len()], "after the sequence, before DA1");
+        }
+    }
+
+    #[test]
+    fn a_report_is_decoded_and_its_bytes_still_reach_the_screen() {
+        for end in ["\x07", "\x1b\\"] {
+            let (text, report) = blocked_report(end);
+            let mut f = OscFilter::new();
+            let r = feed_str(&mut f, &format!("before{text}after"));
+            assert_eq!(r.output, format!("before{text}after"), "passed through byte for byte");
+            assert_eq!(r.markers, vec![Marker::ProgramStatus(report)]);
+            assert_eq!(r.marker_at, vec!["before".len() + text.len()]);
+        }
+    }
+
+    #[test]
+    fn a_report_split_at_every_byte_is_reported_once_and_passed_on_whole() {
+        for end in ["\x07", "\x1b\\"] {
+            let (report_text, report) = blocked_report(end);
+            let text = format!("a\x1b]0;✳ T\x07{report_text}\x1b]7501;?{end}z");
+            let bytes = text.as_bytes();
+            let want = vec![Marker::ProgramStatus(report.clone()), Marker::ProgramStatusQuery];
+            // Every cut in two, the ESC of an ST included.
+            for cut in 0..=bytes.len() {
+                let mut f = OscFilter::new();
+                let a = f.feed(&bytes[..cut]);
+                let b = f.feed(&bytes[cut..]);
+                assert_eq!(format!("{}{}", a.output, b.output), text, "cut {cut}, end {end:?}");
+                let markers: Vec<Marker> = a.markers.iter().chain(&b.markers).cloned().collect();
+                assert_eq!(status_markers(&markers), want, "cut {cut}, end {end:?}");
+                assert_eq!(markers.len(), 3, "and the title, once: cut {cut}");
+            }
+            // And one byte at a time.
+            let mut f = OscFilter::new();
+            let mut output = String::new();
+            let mut markers = Vec::new();
+            for b in bytes {
+                let r = f.feed(std::slice::from_ref(b));
+                output.push_str(&r.output);
+                markers.extend(r.markers);
+            }
+            assert_eq!(output, text);
+            assert_eq!(status_markers(&markers), want);
+        }
+    }
+
+    #[test]
+    fn a_body_over_4087_bytes_is_passed_on_unreported_and_scanning_resumes() {
+        let head = "state=working:pad=";
+        let body_of = |len: usize| format!("{head}{}", "A".repeat(len - head.len()));
+        let next = "\x1b]7501;state=done:app=claude-code\x07";
+        for end in ["\x07", "\x1b\\"] {
+            // At the cap: a report, whole sequence 4096 bytes with ST.
+            let at_cap = format!("\x1b]7501;{}{end}", body_of(program_status::MAX_BODY_BYTES));
+            assert!(at_cap.len() <= 4096);
+            // One over, and far over.
+            let one_over = format!("\x1b]7501;{}{end}", body_of(program_status::MAX_BODY_BYTES + 1));
+            let far_over = format!("\x1b]7501;{}{end}", body_of(20_000));
+            for (frame, reported) in [(&at_cap, true), (&one_over, false), (&far_over, false)] {
+                let text = format!("x{frame}y{next}z");
+                // One read, 4 KB reads, 1000-byte reads, and cut right before
+                // the terminator and inside an ST.
+                let term_at = 1 + frame.len() - end.len();
+                let mut plans: Vec<Vec<usize>> = vec![
+                    vec![],
+                    (1..).map(|n| n * 4096).take_while(|&n| n < text.len()).collect(),
+                    (1..).map(|n| n * 1000).take_while(|&n| n < text.len()).collect(),
+                    vec![term_at],
+                ];
+                if end.len() == 2 {
+                    plans.push(vec![term_at + 1]);
+                }
+                for cuts in plans {
+                    let (output, markers) = feed_cut(&text, &cuts);
+                    assert!(output == text, "{} B frame, cuts {cuts:?}: not byte-identical", frame.len());
+                    let states: Vec<&str> = markers
+                        .iter()
+                        .filter_map(|m| match m {
+                            Marker::ProgramStatus(r) => Some(r.state),
+                            _ => None,
+                        })
+                        .collect();
+                    let want = if reported { vec!["working", "done"] } else { vec!["done"] };
+                    assert_eq!(states, want, "{} B frame, end {end:?}, cuts {cuts:?}", frame.len());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_unterminated_frame_never_carries_more_than_4097_bytes() {
+        let mut f = OscFilter::new();
+        let mut output = Vec::new();
+        let opening = b"\x1b]7501;state=working:pad=".to_vec();
+        output.extend_from_slice(f.feed(&opening).output.as_bytes());
+        for _ in 0..200 {
+            output.extend_from_slice(f.feed(&[b'A'; 512]).output.as_bytes());
+            let carried = f.pending.len() + f.utf8_tail.len();
+            assert!(carried <= 4097, "carried {carried} bytes");
+        }
+        // Then the stream goes on, and the next report is read.
+        let r = f.feed(b"\x07\x1b]7501;state=idle\x07");
+        output.extend_from_slice(r.output.as_bytes());
+        assert_eq!(status_markers(&r.markers).len(), 1);
+        assert!(matches!(&r.markers[0], Marker::ProgramStatus(rep) if rep.state == "idle"));
+        assert_eq!(f.pending.len() + f.utf8_tail.len(), 0);
+        let mut want = opening;
+        want.extend(std::iter::repeat_n(b'A', 200 * 512));
+        want.extend_from_slice(b"\x07\x1b]7501;state=idle\x07");
+        assert!(output == want, "every byte passed on");
+    }
+
+    #[test]
+    fn invalid_base64_a_decoded_control_or_an_over_limit_msg_voids_the_report() {
+        let over = b64(&"x".repeat(2049));
+        let control = b64("approve\x1b]0;pwned\x07");
+        for msg in ["A", "Zm9v,", "/w==", control.as_str(), over.as_str()] {
+            let text = format!("\x1b]7501;state=blocked:kind=permission:msg={msg}\x07ok");
+            let mut f = OscFilter::new();
+            let r = feed_str(&mut f, &text);
+            assert!(r.markers.is_empty(), "msg={msg}: {:?}", r.markers);
+            assert_eq!(r.output, text, "still passed on");
+        }
+        // The same report with a good msg is read.
+        let mut f = OscFilter::new();
+        let good = format!("\x1b]7501;state=blocked:kind=permission:msg={}\x07", b64("ok"));
+        assert_eq!(feed_str(&mut f, &good).markers.len(), 1);
+    }
+
+    #[test]
+    fn kind_and_progress_count_only_in_their_states() {
+        let mut f = OscFilter::new();
+        let r = feed_str(
+            &mut f,
+            "\x1b]7501;state=done:kind=permission:progress=50\x07\x1b]7501;state=working:kind=question:progress=50\x07\x1b]7501;state=blocked:kind=question:progress=7\x07\x1b]7501;state=idle:progress=9\x07",
+        );
+        let got: Vec<(&str, Option<&str>, Option<u8>)> = r
+            .markers
+            .iter()
+            .map(|m| match m {
+                Marker::ProgramStatus(rep) => (rep.state, rep.kind, rep.progress),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![("done", None, None), ("working", None, Some(50)), ("blocked", Some("question"), Some(7)), ("idle", None, None)]
+        );
+    }
+
+    #[test]
+    fn a_frame_aborted_by_can_or_sub_is_passed_on_and_not_reported() {
+        for abort in ["\x18", "\x1a"] {
+            let text = format!("\x1b]7501;state=done{abort}\x07after");
+            let mut f = OscFilter::new();
+            let r = feed_str(&mut f, &text);
+            assert!(r.markers.is_empty(), "{abort:?}");
+            assert_eq!(r.output, text);
+        }
+    }
+
+    #[test]
+    fn ris_is_reported_after_it_and_passed_on() {
+        let mut f = OscFilter::new();
+        let r = feed_str(&mut f, "a\x1bcb\x1b]133;A\x07%");
+        assert_eq!(r.output, "a\x1bcb%");
+        assert_eq!(r.markers, vec![Marker::FullReset, Marker::PromptStart]);
+        assert_eq!(r.marker_at, vec![3, 4]);
+        // Split between its ESC and its 'c'.
+        let mut f = OscFilter::new();
+        let a = f.feed(b"x\x1b");
+        assert_eq!((a.output.as_str(), a.markers.len()), ("x", 0));
+        let b = f.feed(b"cy");
+        assert_eq!(b.output, "\x1bcy");
+        assert_eq!(b.markers, vec![Marker::FullReset]);
+    }
+
+    #[test]
+    fn other_escapes_and_a_plain_c_report_nothing_new() {
+        // DA1 (`CSI c`), save/restore cursor, a hyperlink, a 'c' as text, an
+        // OSC that only starts with 7501's digits, an OSC 7501 with no ';'.
+        let text = "c\x1b[c\x1b[>c\x1b7\x1b8\x1b]8;;https://x\x07l\x1b]8;;\x07\x1b]75011;state=done\x07\x1b]7501\x07";
+        let mut f = OscFilter::new();
+        let r = feed_str(&mut f, text);
+        assert_eq!(r.output, text);
+        assert!(r.markers.is_empty(), "{:?}", r.markers);
+    }
+
+    #[test]
+    fn titles_are_read_as_before_beside_program_status() {
+        let mut f = OscFilter::new();
+        let r = feed_str(&mut f, "\x1b]0;✳ Fix it\x07\x1b]7501;state=working:app=claude-code\x07\x1b]2;Fix it\x07");
+        assert_eq!(r.markers.len(), 3);
+        assert_eq!(r.markers[0], Marker::Title("✳ Fix it".to_string()));
+        assert!(matches!(&r.markers[1], Marker::ProgramStatus(rep) if rep.state == "working"));
+        assert_eq!(r.markers[2], Marker::Title("Fix it".to_string()));
+    }
+
+    // ---- What Claude Code 2.1.332 really sent (the H1 capture) -------------
+
+    /// A capture in tests/fixtures (`claude-2.1.332-*.json`): its header and
+    /// its `sequences`, in the order Claude Code wrote them.
+    fn claude_capture(name: &str) -> serde_json::Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("tests")
+            .join("fixtures")
+            .join(name);
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        serde_json::from_str(&text).expect("the capture is JSON")
+    }
+
+    fn captured_sequences(capture: &serde_json::Value) -> &[serde_json::Value] {
+        capture["sequences"].as_array().expect("the capture's sequences")
+    }
+
+    /// One recorded sequence as the bytes Claude Code wrote: `ESC ] <osc> ;`,
+    /// the report's body or the title as sent, and its terminator.
+    fn captured_bytes(seq: &serde_json::Value) -> String {
+        let osc = seq["osc"].as_u64().expect("osc");
+        let text = if seq["kind"] == "title" { &seq["title"] } else { &seq["body"] };
+        let text = text.as_str().expect("the sequence's text");
+        let end = match seq["term"].as_str() {
+            Some("BEL") => "\x07",
+            Some("ST") => "\x1b\\",
+            other => panic!("terminator {other:?}"),
+        };
+        format!("\x1b]{osc};{text}{end}")
+    }
+
+    /// What lies between two of Claude Code's sequences in a real stream: a
+    /// redraw, in synchronized output, with a character split across reads
+    /// as likely as an escape.
+    const REDRAW: &str = "\x1b[?2026h\r\x1b[2K> 입력 ✻\r\n\x1b[?2026l";
+
+    fn captured_stream(seqs: &[serde_json::Value]) -> String {
+        seqs.iter().map(captured_bytes).collect::<Vec<_>>().join(REDRAW)
+    }
+
+    /// That `marker` is what `seq` says Claude Code sent: a title unchanged,
+    /// the probe as the query, and a report with every field the recorder
+    /// split out of it (`fields`) and decoded (`decoded`), nothing more.
+    fn assert_captured(seq: &serde_json::Value, marker: &Marker, at: usize) {
+        let field = |key: &str| seq["fields"][key].as_str();
+        let decoded = |key: &str| seq["decoded"][key].as_str();
+        match (seq["kind"].as_str().expect("kind"), marker) {
+            ("title", Marker::Title(title)) => {
+                assert_eq!(Some(title.as_str()), seq["title"].as_str(), "sequence {at}: the title as sent");
+            }
+            ("probe", Marker::ProgramStatusQuery) => {}
+            ("status", Marker::ProgramStatus(r)) => {
+                assert_eq!(Some(r.state), field("state"), "sequence {at}: state");
+                assert_eq!(r.kind, field("kind"), "sequence {at}: kind");
+                assert_eq!(r.app.as_deref(), field("app"), "sequence {at}: app");
+                assert_eq!(r.id.as_deref(), field("id"), "sequence {at}: id");
+                assert_eq!(r.progress.map(u64::from), field("progress").map(|p| p.parse::<u64>().unwrap()), "sequence {at}");
+                assert_eq!(r.msg.as_deref(), decoded("msg"), "sequence {at}: msg decoded");
+                assert_eq!(r.title.as_deref(), decoded("title"), "sequence {at}: title decoded");
+            }
+            (kind, other) => panic!("sequence {at} ({kind}) read as {other:?}"),
+        }
+    }
+
+    /// The markers of `bytes` fed in two reads, cut at `cut`, and the output.
+    fn fed_in_two(bytes: &[u8], cut: usize) -> (String, Vec<Marker>) {
+        let mut f = OscFilter::new();
+        let a = f.feed(&bytes[..cut]);
+        let b = f.feed(&bytes[cut..]);
+        (format!("{}{}", a.output, b.output), a.markers.into_iter().chain(b.markers).collect())
+    }
+
+    #[test]
+    fn claude_2_1_332_answered_capture_reads_as_it_was_sent() {
+        let capture = claude_capture("claude-2.1.332-osc7501.json");
+        assert_eq!(capture["program"], "Claude Code 2.1.332");
+        assert_eq!(
+            capture["reply"].as_str().map(str::as_bytes),
+            Some(program_status::QUERY_REPLY),
+            "the recorder answered with NexTerm's reply"
+        );
+        let seqs = captured_sequences(&capture);
+        let claude = captured_stream(seqs);
+        // Claude Code exits and the shell's prompt comes back: NexTerm's own
+        // OSC 133 marks, taken out of the output.
+        let text = format!("{claude}\x1b]133;D;0\x07\x1b]133;A\x07$ ");
+        let r = feed_str(&mut OscFilter::new(), &text);
+        assert_eq!(r.output, format!("{claude}$ "), "every byte Claude Code sent reaches xterm unchanged");
+        let (sent_by_claude, shell) = r.markers.split_at(r.markers.len() - 2);
+        assert_eq!(shell, [Marker::CommandFinished(Some(0)), Marker::PromptStart]);
+        assert_eq!(sent_by_claude.len(), seqs.len(), "one marker per sequence: {sent_by_claude:?}");
+        for (at, (seq, marker)) in seqs.iter().zip(sent_by_claude).enumerate() {
+            assert_captured(seq, marker, at);
+        }
+
+        // What the reports said, decoded here and spelled out: the probe
+        // first, the start-up idle, the messages of a turn, child records,
+        // the question, the done reports with none, and /exit.
+        let read: Vec<String> = sent_by_claude
+            .iter()
+            .map(|m| match m {
+                Marker::Title(t) => format!("title {t:?}"),
+                Marker::ProgramStatusQuery => "probe".to_string(),
+                Marker::ProgramStatus(r) => {
+                    let mut s = r.state.to_string();
+                    for (key, value) in [("kind", r.kind.map(str::to_string)), ("id", r.id.clone()), ("msg", r.msg.clone()), ("title", r.title.clone())] {
+                        if let Some(v) = value {
+                            s.push_str(&format!(" {key}={v:?}"));
+                        }
+                    }
+                    s
+                }
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        let question = "answer: 다음 작업에서 결과를 어떤 형식으로 받아 보고 싶으세요? (간단한 요약 · 자세한 설명)";
+        let want = [
+            "title \"✳ Claude Code\"".to_string(),
+            "probe".to_string(),
+            "idle".to_string(),
+            "title \"Claude Code\"".to_string(),
+            "working".to_string(),
+            "title \"sleep 12 실행\"".to_string(),
+            "working msg=\"Waiting 12 seconds\"".to_string(),
+            "working id=\"bqz8la63c\" title=\"Wait 12 seconds\"".to_string(),
+            "working msg=\"1 shell still running\"".to_string(),
+            "working".to_string(),
+            "clear id=\"bqz8la63c\"".to_string(),
+            "done".to_string(),
+            "working".to_string(),
+            format!("blocked kind=\"question\" msg={question:?}"),
+            "working".to_string(),
+            "done".to_string(),
+            "working".to_string(),
+            "working msg=\"Waiting 30 seconds\"".to_string(),
+            "working id=\"b5a3o919n\" title=\"Wait 30 seconds\"".to_string(),
+            "working msg=\"1 shell still running\"".to_string(),
+            "working".to_string(),
+            "clear id=\"b5a3o919n\"".to_string(),
+            "done".to_string(),
+            "working".to_string(),
+            "clear".to_string(),
+            "clear".to_string(),
+            "title \"\"".to_string(),
+        ];
+        assert_eq!(read, want);
+
+        // As the sender turns them into events: every report, child records
+        // and clears included (the page's gate judges them), never the probe
+        // or a title, and the prompt after /exit ends what was reported.
+        let mut events = program_status::Events::default();
+        let sent: Vec<String> = r
+            .markers
+            .iter()
+            .filter_map(|m| events.on_marker(m, true))
+            .map(|e| match e {
+                program_status::Event::Report(rep) => rep.state.to_string(),
+                program_status::Event::Reset(reason) => format!("reset {reason}"),
+            })
+            .collect();
+        let reports = seqs.iter().filter(|s| s["kind"] == "status").count();
+        assert_eq!(sent.len(), reports + 1);
+        assert_eq!(sent.last().map(String::as_str), Some("reset prompt"));
+        let mut off = program_status::Events::default();
+        assert!(r.markers.iter().all(|m| off.on_marker(m, false).is_none()), "the setting off: no event");
+    }
+
+    #[test]
+    fn claude_2_1_332_capture_cut_anywhere_reads_the_same() {
+        let capture = claude_capture("claude-2.1.332-osc7501.json");
+        let seqs = captured_sequences(&capture);
+        // From the first title to the question: a Korean title, base64 with
+        // `+` and `=`, a child record, and the redraws between them.
+        let upto = seqs.iter().position(|s| s["fields"]["state"] == "blocked").expect("the question") + 1;
+        let part = captured_stream(&seqs[..upto]);
+        let whole = feed_str(&mut OscFilter::new(), &part).markers;
+        assert_eq!(whole.len(), upto);
+        let bytes = part.as_bytes();
+        for cut in 0..=bytes.len() {
+            let (output, markers) = fed_in_two(bytes, cut);
+            assert_eq!(output, part, "cut {cut}");
+            assert_eq!(markers, whole, "cut {cut}");
+        }
+        // And the whole capture one byte at a time.
+        let text = captured_stream(seqs);
+        let mut f = OscFilter::new();
+        let (mut output, mut markers) = (String::new(), Vec::new());
+        for b in text.as_bytes() {
+            let r = f.feed(std::slice::from_ref(b));
+            output.push_str(&r.output);
+            markers.extend(r.markers);
+        }
+        assert_eq!(output, text);
+        assert_eq!(markers, feed_str(&mut OscFilter::new(), &text).markers);
+        for (at, (seq, marker)) in seqs.iter().zip(&markers).enumerate() {
+            assert_captured(seq, marker, at);
+        }
+    }
+
+    #[test]
+    fn claude_2_1_332_unanswered_titles_keep_their_glyphs() {
+        let capture = claude_capture("claude-2.1.332-titles-unanswered.json");
+        assert_eq!(capture["answered"], false);
+        let seqs = captured_sequences(&capture);
+        let text = captured_stream(seqs);
+        let r = feed_str(&mut OscFilter::new(), &text);
+        assert_eq!(r.output, text);
+        assert_eq!(r.markers.len(), seqs.len());
+        for (at, (seq, marker)) in seqs.iter().zip(&r.markers).enumerate() {
+            assert_captured(seq, marker, at);
+        }
+        let glyphs: std::collections::BTreeSet<char> = r
+            .markers
+            .iter()
+            .filter_map(|m| match m {
+                Marker::Title(t) => t.chars().next(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(glyphs, std::collections::BTreeSet::from(['✳', '◐', '◑']), "every title but the last starts with its glyph");
+        assert_eq!(r.markers.last(), Some(&Marker::Title(String::new())));
     }
 }

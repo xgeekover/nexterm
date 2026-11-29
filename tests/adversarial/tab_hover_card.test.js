@@ -906,3 +906,48 @@ describe('The tab hover card, mounted (B12 review)', () => {
     }
   });
 });
+
+// ---- Bundle 6 (B1): what an agent's status report says (OSC 7501) -----------
+
+import { tabHoverCardRows as cardRowsOf, cardMessage, CARD_ERROR_DETAIL } from '../../src/lib/tabHoverCard.js';
+import { programStatusMessage as reportMessage, PROGRAM_STATUS_MESSAGE_MAX as REPORT_MAX } from '../../src/lib/programStatus.js';
+
+describe('Tab hover card: the agent\'s status report (bundle 6, B1, AC5)', () => {
+  const TOKEN6 = 'ghp_' + 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8';
+  const HOSTILE6 = `Allow \u{1b}]0;pwned\u{7} Bash(\u{202e}rm -rf build\u{202c}) \u{9b}31m \u{2066}${TOKEN6}\u{2069}\u{200b} ${'y'.repeat(400)}`;
+  const claudeTab = { id: 't6', title: 'Claude', cwd: '/w', sessionId: 's6', agent: { kind: 'claude', sessionId: null }, agentTyped: { sessionId: 's6' }, running: true };
+  const entry = (state, extra = {}) => ({ state, since: 1_000, kind: null, message: HOSTILE6, error: false, ...extra });
+  const rowOf = (rows, key) => rows.find((r) => r.key === key);
+
+  test('HC-B6-1: blocked shows its kind on the status row and the message cleaned, masked and cut to 200 on a row of its own', () => {
+    for (const [kind, label] of [['permission', 'Needs approval'], ['question', 'Question'], ['auth', 'Sign-in needed']]) {
+      const rows = cardRowsOf(claudeTab, { activity: entry('blocked', { kind }), now: 61_000 });
+      const status = rowOf(rows, 'status');
+      assert.ok(status.text.startsWith(`Claude Code \u{00B7} ${label}`), status.text);
+      assert.equal(status.state, 'waiting');
+      assert.ok(!status.text.includes('Allow'), 'the message is not on the status row');
+      const message = rowOf(rows, 'message');
+      assert.ok(message, kind);
+      assert.equal(rows.indexOf(message), rows.indexOf(status) + 1, 'right under the state');
+      assert.ok(message.text.length <= REPORT_MAX && message.text.length > 100, message.text);
+      assert.ok(!/[\u0000-\u001f\u007f-\u009f\u061c\u200b\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(message.text), JSON.stringify(message.text));
+      assert.ok(!message.text.includes(TOKEN6) && !message.text.includes('a1B2c3D4e5F6'), message.text);
+      assert.ok(message.text.startsWith('Allow ]0;pwned Bash(rm -rf build)'), message.text);
+      assert.equal(message.text, reportMessage(HOSTILE6).replace(/\u{200b}/gu, ''));
+    }
+  });
+
+  test('HC-B6-2: working and idle show their message too; none, an empty one, no agent or the title path show no row; an error says so', () => {
+    assert.equal(rowOf(cardRowsOf(claudeTab, { activity: entry('working', { message: 'Running the tests' }) }), 'message').text, 'Running the tests');
+    assert.equal(rowOf(cardRowsOf(claudeTab, { activity: entry('idle', { message: 'All 14 pass' }) }), 'message').text, 'All 14 pass');
+    for (const activity of [entry('blocked', { message: null }), entry('blocked', { message: '\u{7}\u{202e} ' }), { state: 'working', since: 1 }, null]) {
+      assert.ok(!rowOf(cardRowsOf(claudeTab, { activity }), 'message'), JSON.stringify(activity));
+    }
+    const shell = { ...claudeTab, agent: null, agentTyped: null };
+    assert.ok(!rowOf(cardRowsOf(shell, { activity: entry('blocked', { kind: 'question' }) }), 'message'), 'no agent: no message');
+    assert.equal(cardMessage({ message: 42 }), '');
+    const failed = rowOf(cardRowsOf(claudeTab, { activity: entry('idle', { error: true, message: null }) }), 'status');
+    assert.ok(failed.text.includes(`Idle ${CARD_ERROR_DETAIL}`), failed.text);
+    assert.ok(!rowOf(cardRowsOf(claudeTab, { activity: entry('idle', { message: null }) }), 'status').text.includes(CARD_ERROR_DETAIL));
+  });
+});

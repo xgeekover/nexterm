@@ -679,6 +679,31 @@ describe('Keep-awake: the docs (AC21)', () => {
 });
 
 describe('Keep-awake: teardown', () => {
+  test('KA-50: blocked (OSC 7501: it waits for you) is not working — the rule, and through the store: working holds, blocked lets go, working again holds (AC7)', async () => {
+    const t = claudeTab();
+    assert.equal(agentWorks(t, { t1: { state: 'blocked', since: 1, kind: 'permission', message: 'Allow?', error: false } }), false);
+    assert.equal(agentWorks(t, { t1: { state: 'working', since: 1, kind: null, message: null, error: false } }), true);
+    assert.equal(keepAwakeWanted({ tabs: [t], agentActivity: { t1: { state: 'blocked', since: 1 } } }, { [KEEP_AWAKE_SETTING]: true }), false);
+    await withKeepAwake(async ({ claude, fake, settle }) => {
+      const report = (state, kind = null) =>
+        mockBridge.emit('pty-program-status', { session_id: claude.sessionId, state, kind, app: 'claude-code', id: null, progress: null, msg: 'm', title: null });
+      await report('working');
+      await settle();
+      assert.equal(stateOf(claude), 'working');
+      assert.deepEqual(fake.power.slice(-1), [true]);
+      const calls = fake.power.length;
+      for (const kind of ['permission', 'question', 'auth']) {
+        await report('blocked', kind);
+        await settle();
+        assert.equal(stateOf(claude), 'blocked', kind);
+        assert.deepEqual(fake.power.slice(calls), [false], `${kind}: one false, and nothing more`);
+      }
+      await report('working');
+      await settle();
+      assert.deepEqual(fake.power.slice(calls), [false, true]);
+    });
+  });
+
   test('KA-99: the clocks, the attention source, the settings, the store and the mock as the next suite expects', async () => {
     if (saved) {
       __setAgentActivityClocks(saved.clocks);

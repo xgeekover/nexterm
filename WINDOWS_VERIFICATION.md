@@ -2547,6 +2547,62 @@ Before you start, make a folder `C:\v75` and open it in NexTerm, with:
     within about a second, the loop still running. Stop the loop with
     `Ctrl+C`.
 
+### V76 — Claude Code's status reports (OSC 7501) through ConPTY (bundle 6, B1; AC-B1-H2, README H19–H23)
+
+Covered by `cargo test` in src-tauri: pty::program_status (the reply
+constant, the grammar and its limits, base64, control characters, the
+once-a-second answer, the setting, the log giving lengths only), pty::osc
+(a question ended by BEL and by ST, a report split at every byte, the
+4087-byte cap and the carry, the bytes passed on unchanged) and
+pty::manager (one answer per question, written before the rest of that
+read, none within 1 s, none with the setting off). Covered by the JS suites
+against the browser mock: program_status (the trust gate, the mapping, the
+title path as the fallback, the notes and their once per turn and kind,
+the setting), terminal_status, tab_hover_card, keep_awake,
+control_dispatcher, settings_window and the render suite; and by `cargo
+test` in src-tauri/cli: wait.rs (exit 7 with the kind). Those Rust tests
+feed the reader bytes by hand. No suite runs Claude Code, and none sends
+OSC 7501 through Windows' ConPTY, which may hold or drop an OSC it does not
+know, or the answer on its way back; it is checked only here. Write down
+the Windows build (ConPTY is part of it) and Claude Code's version. On a
+release build, with Settings ▸ Terminal ▸ *Read Agent Status from the
+Program (OSC 7501)* on:
+
+1. **V76-1 (the question and the answer):** In a Git Bash terminal, run
+   `printf '\e]7501;?\a'; read -t 1 -rs r; printf '%q\n' "$r"`. NexTerm's
+   answer is
+   `$'\E]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\E\\'`.
+   An empty line means ConPTY held the question or the answer; other bytes
+   are a finding too: write down exactly what came. Then ask twice at once,
+   `printf '\e]7501;?\a\e]7501;?\a'; read -t 1 -rs r; printf '%q\n' "$r"`:
+   the answer comes once, not twice (one answer a second).
+2. **V76-2 (H19 on Windows):** Start Claude Code 2.1.295 or later with *New
+   Claude Code Terminal* in a PowerShell terminal: its title shows no status
+   mark (◐ ✳). Give it a task of 10 s or more and switch to another tab:
+   the TERMINALS row shows *Working*, and the turn's end makes the done
+   entry and, with NexTerm in the background, a desktop notification, both
+   with no message after the time (Claude Code 2.1.332 sends none with
+   done).
+3. **V76-3 (H20 on Windows):** Give it a task that asks for a permission
+   ("create a file named v76.txt") and one that makes it ask you a
+   question. The row shows *Needs approval*, then *Question*, in the waiting
+   group; the hover card shows the message; another terminal gets one entry
+   for each, and a desktop notification while NexTerm is in the background.
+   In another PowerShell terminal, `nexterm-cli list` shows the row's
+   `activity` `blocked` with its `activity_kind`, and `nexterm-cli wait
+   <its id>; $LASTEXITCODE` prints the kind and `7`.
+4. **V76-4:** V76-1 to V76-3 in cmd (V76-1 only in Git Bash, which has
+   `read -t`) and in a WSL terminal, where `claude` runs inside WSL; write
+   down what each did.
+5. **V76-5 (H22 on Windows):** Turn the setting off and start Claude Code
+   again: its title mark is back, the row shows *Working* and *Idle* from
+   the title as in v0.37.0, and V76-1 prints an empty line.
+
+If V76-1 prints an empty line with the setting on, Claude Code most likely
+never hears the answer on Windows, keeps its title mark, and NexTerm reads
+the title as in v0.37.0. Write that down: the README would then have to say
+that the channel does not reach Windows programs through ConPTY.
+
 ## What the first run found
 
 Run on 2026-09-20 against the v0.5.4 portable build, Windows 10 Pro

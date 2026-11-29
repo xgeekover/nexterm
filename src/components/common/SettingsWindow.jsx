@@ -481,7 +481,7 @@ export function buildItems(monoPlaceholder, detectedShells, homeDir, keepAwake =
       settingKey: 'terminal.integrated.agentDoneAfterSeconds',
       title: 'Notify When an Agent Is Done',
       description:
-        'Tell me when Claude Code in a terminal I am not looking at stops working and waits for me, once it has worked at least this many seconds. 0 turns it off. Needs no Claude Code setting.',
+        'Tell me when Claude Code in a terminal I am not looking at stops working and waits for me, once it has worked at least this many seconds. While Claude Code reports its own status (Read Agent Status from the Program), it also tells me the moment Claude Code is blocked — it needs my approval, an answer or a sign-in — however long it has worked. 0 turns both off. Needs no Claude Code setting.',
       control: 'number',
       min: 0,
       max: 600,
@@ -495,6 +495,18 @@ export function buildItems(monoPlaceholder, detectedShells, homeDir, keepAwake =
       title: 'Notifications from Programs',
       description:
         'Shows what a program in a terminal asks to tell you — OpenCode when a session is done or needs your permission, Claude Code when it is waiting for you — in the status bar, and as a desktop notification while NexTerm is in the background. The program has to be set up to send them; the README says how.',
+      control: 'checkbox',
+    },
+    // ---- OSC 7501, the Program Status channel (bundle 6, B1) ----
+    // src-tauri/src/pty/program_status.rs answers; src/lib/programStatus.js reads.
+    {
+      id: 'terminalProgramStatus',
+      section: 'terminal',
+      key: 'terminalProgramStatus',
+      settingKey: 'terminal.integrated.programStatus',
+      title: 'Read Agent Status from the Program (OSC 7501)',
+      description:
+        'Claude Code 2.1.295 and later ask, as they start, whether the terminal reads their status reports (OSC 7501). On, NexTerm answers, and Claude Code then reports itself when it is working, when it is blocked — it needs your approval, an answer or a sign-in — and when its turn is done. While it does, it no longer puts its status mark (◐ ✳) in the window title. A Claude Code that does not ask is read from its title, as before. Any program that asks gets the answer, so a Claude Code on another machine over ssh drops its title mark too. Off, NexTerm does not answer and goes back to reading the title.',
       control: 'checkbox',
     },
     {
@@ -1010,6 +1022,7 @@ export function SettingsWindow() {
   const terminalNotifyAfterSeconds = useSettingsStore((s) => s.terminalNotifyAfterSeconds);
   const terminalAgentDoneAfterSeconds = useSettingsStore((s) => s.terminalAgentDoneAfterSeconds);
   const terminalProgramNotifications = useSettingsStore((s) => s.terminalProgramNotifications);
+  const terminalProgramStatus = useSettingsStore((s) => s.terminalProgramStatus);
   const terminalBellAttention = useSettingsStore((s) => s.terminalBellAttention);
   const terminalAttentionFlashFocused = useSettingsStore((s) => s.terminalAttentionFlashFocused);
   const terminalProgress = useSettingsStore((s) => s.terminalProgress);
@@ -1065,6 +1078,7 @@ export function SettingsWindow() {
     terminalNotifyAfterSeconds,
     terminalAgentDoneAfterSeconds,
     terminalProgramNotifications,
+    terminalProgramStatus,
     terminalBellAttention,
     terminalAttentionFlashFocused,
     terminalProgress,

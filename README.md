@@ -1054,6 +1054,92 @@ have read stays read; a ring there is not listed. Once that entry is gone
 from the bell, such a note shows nothing. The threshold is Settings ▸
 Terminal ▸ *Notify When an Agent Is Done*, and 0 turns it off.
 
+**Claude Code's own status report (OSC 7501).** Claude Code 2.1.295 and
+later ask the terminal, as they start, whether it reads their status
+reports (OSC 7501, the Program Status channel). NexTerm answers, and
+Claude Code then says itself when it is working, when it is blocked and
+when its turn is done or ended with an error. While it does, it no longer
+puts its status mark (◐ ✳) in front of the title, and NexTerm reads the
+title only for the conversation's name. Settings ▸ Terminal ▸ *Read Agent
+Status from the Program (OSC 7501)* is on by default; off, NexTerm does not
+answer, ignores every report and reads the title as described above,
+exactly as v0.37.0 did.
+
+- **Which one counts.** Once the Claude Code you started in a terminal has
+  sent a report, its reports alone decide that terminal's state until it
+  exits, a new one starts, the shell's prompt comes back or the terminal is
+  reset. A done report ends the turn at once, without the one and a half
+  seconds. A Claude Code that never asks (older than 2.1.295), any other
+  agent, and a terminal whose Claude Code has not reported yet are read
+  from the title, as above. A report is believed only from a Claude Code
+  NexTerm knows runs in that terminal, and only its own (not a subagent's);
+  any other is ignored. Claude Code names itself in every report but the
+  *clear* it sends as it quits, so a clear is believed without the name: it
+  only hands the terminal back to the title, as a new prompt does.
+- **Blocked.** When Claude Code reports that it is blocked, its row in the
+  TERMINALS side bar shows why, in the waiting group: *Needs approval*,
+  *Question* or *Sign-in needed* (*Blocked* if it does not say). The tab's
+  hover card shows Claude Code's message under it; the side bar row never
+  does. In a terminal you are not typing into, NexTerm also adds one entry to
+  the bell and, while NexTerm is in the background, a desktop notification:
+  the kind and the message, the moment it asks, with no time threshold, once
+  per turn and kind. *Notify When an Agent Is Done* turns this note on and
+  off with the done note: 0 turns both off. `nexterm-cli list` and `wait`
+  see it too (see [Control NexTerm from a terminal](#control-nexterm-from-a-terminal)).
+- **What a notification says.** A done or error entry, and its desktop
+  notification, end with Claude Code's message when its report carries one;
+  Claude Code 2.1.332 sends its done report with none, so that entry reads
+  as it does from the title. An error reads *Stopped with an error after …*.
+  Every message NexTerm shows is cleaned first: control and bidi characters
+  taken out, kept to one line, anything that looks like a secret masked, and
+  cut at 200 characters. It is shown as text only, never typed into
+  anything, and never logged.
+- **tmux and ssh.** Inside tmux none of this reaches NexTerm: tmux passes
+  on neither Claude Code's question nor, with its default settings, any
+  window title (checked with Claude Code 2.1.332). So NexTerm neither answers
+  nor reads a report there, and sees no title mark either, as in v0.37.0.
+  Over ssh the question and the answer pass through, so a Claude Code on
+  another machine drops its title mark too. NexTerm does not track a Claude
+  Code over ssh, so nothing it shows changes; to keep the mark there, turn
+  the setting off.
+- **Diagnostics.** Start NexTerm with `NEXTERM_DEBUG_PROGRAM_STATUS=1` to
+  log each question (answered, off or too soon after the last), each report,
+  each reset and each title to stderr, with the time, the terminal, the
+  state, the kind and the app. A message or a title is logged only as its
+  length, never as text; a title also gives the code point of its first
+  symbol (`U+2733` for ✳), which tells whether the status mark is there.
+
+What Claude Code 2.1.332 itself sends was recorded once, outside NexTerm,
+and the tests replay it (`tests/fixtures/claude-2.1.332-osc7501.json`):
+once its question is answered it reports idle, then working with a message
+such as *Waiting 12 seconds*, a question to you as blocked, done with no
+message and, as it quits, a clear; while it reports, its titles carry the
+conversation's name with no mark. These checks of NexTerm itself still need
+a person, and none has been made yet:
+
+- **H19** — Claude Code 2.1.332 in a background tab on macOS: a turn of
+  10 s or more ends with the done entry and a desktop notification, with no
+  message after the time, as Claude Code sends none with done; the
+  TERMINALS row shows *Working* during the turn; Claude Code's title shows
+  no status mark; with `NEXTERM_DEBUG_PROGRAM_STATUS=1` the log shows the
+  question answered and the reports (AC-B1-H2).
+- **H20** — a permission prompt and an AskUserQuestion: the row shows
+  *Needs approval* and *Question* in the waiting group; the hover card shows
+  the message, cleaned; a terminal you are not typing into gets one entry
+  each, and a desktop notification while NexTerm is in the background;
+  `nexterm-cli list` shows `activity` `blocked` with its `activity_kind`,
+  and `nexterm-cli wait` exits 7 naming the kind (AC-B1-H2).
+- **H21** — the conversation's title still reaches the hover card and
+  AGENT SESSIONS while Claude Code reports (AC-B1-H2).
+- **H22** — with the setting off and Claude Code started again, its title
+  mark is back and everything behaves as in v0.37.0: *Working* and *Idle*
+  from the title, the done entry after the one and a half seconds, and no
+  answer in the debug log (AC-B1-H2).
+- **H23** — `claude` inside tmux behaves as in v0.37.0, and the debug log
+  shows that no question reached NexTerm; a Claude Code over ssh: write
+  down whether its title mark goes; OpenCode is unchanged (AC-B1-H2;
+  on Windows, [WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V76).
+
 #### Notifications from programs
 
 A program can ask its terminal to tell you something: OpenCode when a session
@@ -1089,10 +1175,13 @@ Neither program does this until you tell it to:
 
   This channel is no longer needed to hear that Claude Code is done: NexTerm
   reads that from its title (*Notify When an Agent Is Done*, above), with no
-  Claude Code setting. It is still how Claude Code says it needs permission
-  in the middle of a turn. With both on, a turn's end makes one entry: what
-  Claude Code sent itself, or NexTerm's own entry taking Claude Code's words
-  when they arrive after it.
+  Claude Code setting. It is still how a Claude Code older than 2.1.295
+  says it needs permission in the middle of a turn; a newer one reports that
+  itself (*Read Agent Status from the Program*, above), with no Claude Code
+  setting. With both on, a turn's end makes one entry: what Claude Code sent
+  itself, or NexTerm's own entry taking Claude Code's words when they arrive
+  after it. A permission prompt is not merged that way: NexTerm's blocked
+  entry and Claude Code's own notification can both be listed.
 
 A desktop notification needs the operating system to allow it — on macOS
 System Settings ▸ Notifications, on Windows Settings ▸ System ▸ Notifications,
@@ -1158,6 +1247,8 @@ launch raises nothing until you first show it, and what it printed before that
 is replayed as history, without bells or progress. Claude Code's *Working* and
 *Idle* and its completion entry are the exception, as they come from the
 terminal's title, which NexTerm reads even before the terminal is first shown;
+so do its status reports (OSC 7501), and NexTerm answers its question there
+too, but never a question in replayed history;
 what Claude Code itself printed while it waited after a turn is still read
 only when you show the terminal, and then goes into that turn's entry instead
 of being listed a second time.
@@ -1170,8 +1261,12 @@ what it is doing right now:
 
 - **The agent and its state.** *Claude Code* or *OpenCode* when one runs in
   the terminal, then a state, always as a symbol and a word: *Waiting* when it
-  has an unread entry in the bell (that is the only thing that means waiting —
-  nothing is guessed), *Error*, *In progress 40%*, *Paused 40%* and *Working*
+  has an unread entry in the bell (that, or Claude Code's own report that it
+  is blocked, is the only thing that means waiting — nothing is guessed),
+  *Needs approval*, *Question* or *Sign-in needed* in the waiting group when
+  Claude Code reports it is blocked on that (OSC 7501, see
+  [Knowing what every terminal is doing](#knowing-what-every-terminal-is-doing);
+  above an unread entry, below *Exited*), *Error*, *In progress 40%*, *Paused 40%* and *Working*
   from the program's progress report, *Running* while a command runs,
   *Failed* when the last one exited with an error, *Exited* when the shell is
   gone. For Claude Code, its own title says more than *Running*: *Working*
@@ -1183,7 +1278,8 @@ what it is doing right now:
   bell is what makes it wait, until you have seen it.
 - **How long, on an agent's row.** When the row names an agent, its state
   says how long it has held: *Working 3m* and *Idle 12m* since Claude Code
-  started working or went idle, *Waiting 12m* since it went idle, and
+  started working or went idle, *Waiting 12m* since it went idle,
+  *Needs approval 2m* since it asked, and
   *Running 4m* since the agent's command started (OpenCode, whose title says
   nothing of its state). In whole minutes — *3m*, *59m*, *1h 0m*, *2h 5m* —
   never in seconds, and nothing under a minute: a state that just began says
@@ -1203,7 +1299,7 @@ what it is doing right now:
 Each group's row counts its terminals that are waiting, running and failed,
 and a group chip says the same when you hover it. A working Claude Code counts
 as running; an idle one is not running and counts nowhere, and sorts with the
-quiet terminals.
+quiet terminals; a blocked one counts as waiting.
 
 The branch is read from the folder's `.git/HEAD` file. No git program runs
 for it, so nothing a repository configures can run, and there is no process
@@ -1813,6 +1909,7 @@ in particular. Where to find each one:
 | --- | --- |
 | start one in a new terminal | type it, or right-click the empty part of a tab strip → *New opencode Terminal* / *New Claude Code Terminal* |
 | hear when it is done or needs you | [Notifications from programs](#notifications-from-programs) — each agent needs one setting turned on |
+| see that Claude Code needs your approval, an answer or a sign-in | Claude Code 2.1.295 or later reports it itself: Settings ▸ Terminal ▸ *Read Agent Status from the Program (OSC 7501)* (on by default) — see [Knowing what every terminal is doing](#knowing-what-every-terminal-is-doing) |
 | see what each one is doing | [The TERMINALS panel as a status board](#the-terminals-panel-as-a-status-board) |
 | type a newline in OpenCode or Claude Code | `Shift+Enter` — see [Keyboard shortcuts](#keyboard-shortcuts); in Claude Code not yet checked by hand |
 | point it at a file, a folder or the lines you selected | *Send to Agent* — see [Send a file or a selection to an agent](#send-a-file-or-a-selection-to-an-agent) |
@@ -2009,8 +2106,11 @@ text, the same in cmd and PowerShell.
   `failed` or `none`. A Claude Code terminal reports `working` or `idle`
   once its title says which, where it used to report `running`. Each row
   also has `activity`: Claude Code's own `working` or `idle`, which stays
-  readable while the row says `waiting`, and null for any other terminal.
-  `wait` reads both.
+  readable while the row says `waiting`, and null for any other terminal —
+  or `blocked` when Claude Code's own status report (OSC 7501) says it waits
+  for you, the row then saying `waiting`; and `activity_kind`: what a
+  `blocked` one waits for, `permission` (your approval), `question` or
+  `auth` (a sign-in), else null. `wait` reads them all.
 - `set-title` names the caller's own terminal: its tab, its TERMINALS row,
   the handle of a hidden tab strip and its `title` in `list`. A name you gave
   the tab yourself (Rename) always wins — the program's title shows only on a
@@ -2052,8 +2152,11 @@ never reads a screen, so like `list` it needs only the first switch below.
   busy (`working`, `running`, `progress` or `error`), or for 3.5 seconds if
   it was never seen busy. It exits 7, *blocked*, when the terminal is
   `waiting` (an unread notification) while its agent is not idle: a question
-  or a permission prompt that only a person can answer. It exits 8 when the
-  terminal exited or was closed first.
+  or a permission prompt that only a person can answer — and at once when
+  Claude Code reports it is blocked (`activity` `blocked`), saying on what:
+  `needs approval`, `asks a question` or `sign-in needed`. That is the same
+  exit 7, which already meant blocked on a person, not a new code. It exits
+  8 when the terminal exited or was closed first.
 - **`--for exit`** exits 0 once the terminal's shell has exited or the
   terminal was closed.
 - **`--timeout`** gives up with exit 6: `90` (seconds), `30s`, `5m` or `1h`,
@@ -2062,7 +2165,8 @@ never reads a screen, so like `list` it needs only the first switch below.
   for 6, 7 and 8 a line on stderr that starts with `nexterm-cli: `. With
   `--json`, one object on stdout for 0, 6, 7 and 8 —
   `{"target", "outcome", "status", "waited_ms"}`, the outcome being `idle`,
-  `exited`, `closed`, `blocked` or `timed_out` — and nothing on stderr.
+  `exited`, `closed`, `blocked` or `timed_out`, and a `blocked` one adding
+  `"kind"` (`permission`, `question`, `auth` or null) — and nothing on stderr.
 - **When it cannot wait.** A busy NexTerm (rate-limited, not answering) is
   asked again, up to 5 seconds apart. NexTerm not running, or its control
   turned off, is exit 5. A refusal (`unauthorized`, `disabled`, `forbidden`,
@@ -2093,7 +2197,10 @@ What it cannot see:
   (exit 0) if Claude Code's title shows idle there, or as busy until the
   timeout (exit 6) if it shows working. For another agent (OpenCode) or a
   plain shell, which report no activity, any unread notification counts as
-  blocked.
+  blocked. All of this is for a Claude Code that does not report its state:
+  one that does (Settings ▸ Terminal ▸ *Read Agent Status from the Program
+  (OSC 7501)*, on by default) is exit 7 the moment it asks, with no
+  notification needed.
 - **A split that has just opened** shows nothing going on until the shell
   reports that its command started (or Claude Code's title says working),
   so wait started right after `new-split` calls it idle if that takes more

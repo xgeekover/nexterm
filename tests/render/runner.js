@@ -7371,6 +7371,31 @@ check('RN-263', 'the breadcrumb row offers Open Preview on a Markdown file\u{201
   expectThat(!buttonsIn(upper).some((b) => b.text === 'Save'), 'a saved file offers Save');
 });
 
+scenario(
+  'RN-265',
+  'the settings window offers Read Agent Status from the Program (OSC 7501) as a checkbox, on by default, right after Notifications from Programs (bundle 6, B1, F9)',
+  () => {
+    reset();
+    useSettingsStore.setState({ isSettingsModalOpen: true });
+  },
+  (html) => {
+    const keys = [...html.matchAll(/font-mono text-ui-sm text-vsc-muted">([^<]+)</g)].map((m) => m[1]);
+    const n = keys.indexOf('terminal.integrated.programNotifications');
+    expectThat(
+      n !== -1 && keys[n + 1] === 'terminal.integrated.programStatus',
+      `not directly after Notifications from Programs: ${keys.slice(Math.max(0, n), n + 2)}`
+    );
+    const at = html.indexOf('terminal.integrated.programStatus');
+    const next = keys[n + 2] ? html.indexOf(keys[n + 2], at + 1) : -1;
+    const row = html.slice(at, next === -1 ? undefined : next);
+    expectText(html, 'Read Agent Status from the Program (OSC 7501)');
+    expectText(row, 'Claude Code 2.1.295 and later ask');
+    const input = /<input\b[^>]*type="checkbox"[^>]*>/.exec(row)?.[0] ?? '';
+    expectThat(/\schecked=""/.test(input), `not a checked checkbox: ${input}`);
+    expectText(row, 'Enabled');
+  }
+);
+
 console.log('====================================================');
 console.log('  NexTerm — Render Suite (does the tree draw?)      ');
 console.log('====================================================\n');
