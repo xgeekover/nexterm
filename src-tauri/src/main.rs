@@ -217,6 +217,7 @@ fn main() {
             commands::pty::pty_resource_usage,
             commands::pty::pty_ack,
             commands::pty::pty_flow_reset,
+            commands::pty::pty_set_program_status,
             commands::fs::fs_get_root,
             commands::fs::fs_dir_exists,
             commands::fs::fs_pick_root,

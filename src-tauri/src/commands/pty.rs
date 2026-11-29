@@ -83,6 +83,16 @@ pub fn pty_flow_reset(state: State<AppState>) {
     state.pty_manager.flow_reset();
 }
 
+/// The terminal setting for OSC 7501, the Program Status protocol
+/// (src/pty/program_status.rs): on, NexTerm answers a program's probe and
+/// reports what it says as `pty-program-status`; off, it does neither. ON
+/// until the page says otherwise, for every terminal, running ones included.
+/// Synchronous: one store.
+#[tauri::command(rename_all = "snake_case")]
+pub fn pty_set_program_status(state: State<AppState>, enabled: bool) {
+    state.pty_manager.set_program_status(enabled);
+}
+
 /// Reap sessions the frontend does not claim — see `PtyManager::retain_only`.
 /// Async because killing a shell waits for the child in 50ms steps and a
 /// reload can leave several behind.

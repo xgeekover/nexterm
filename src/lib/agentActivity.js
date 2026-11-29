@@ -12,9 +12,15 @@
  * Claude Code sends itself inside P is the same moment as the completion,
  * and only one of them is listed (`agentDoneDecision`).
  *
+ * Claude Code that reports its state through OSC 7501 (programStatus.js)
+ * says so outright instead: Working, Blocked (it asks you something — the
+ * turn stays open), and the turn's end at once (`endAgentTurn`), with no
+ * settle time to wait out.
+ *
  * A record, per terminal:
  *
- *   shown    'working', 'idle', or null for unknown — what the side bar shows
+ *   shown    'working', 'idle', 'blocked' (only from OSC 7501), or null for
+ *            unknown — what the side bar shows
  *   since    when `shown` became what it is (wall clock, `Date.now()`)
  *   turn     the open turn, or null: `startedAt` and `lastWorkingAt` on the
  *            monotonic clock (durations), `lastWorkingWall` on the wall clock
@@ -55,9 +61,22 @@ const freeze = (record) =>
  * before it. An idle title while working starts the wait; while unknown it
  * shows Idle at once, with no turn; while idle it does nothing. Any other
  * title forgets all of it, the turn and the wait included.
+ *
+ * 'blocked' never comes from a title, only from an OSC 7501 report
+ * (programStatus.js): Blocked at once, the open turn kept as it is — its
+ * last working time and its signals too — and none opened; no wait.
  */
 export function nextAgentActivity(prev, kind, now, wall) {
   const was = prev ?? NO_AGENT_ACTIVITY;
+  if (kind === 'blocked') {
+    const changed = was.shown !== 'blocked';
+    return {
+      record: freeze({ shown: 'blocked', since: changed ? wall : was.since, turn: was.turn, pending: null }),
+      changed,
+      settle: was.pending ? 'cancel' : null,
+      periodEnds: true,
+    };
+  }
   if (kind === 'working') {
     const turn = was.turn
       ? { ...was.turn, lastWorkingAt: now, lastWorkingWall: wall, signals: [] }
@@ -115,6 +134,34 @@ export function settleAgentActivity(prev) {
 }
 
 /**
+ * The record once Claude Code said outright that its turn is over (OSC 7501
+ * `done` or `error`, or `idle` with `report: false`): Idle at `wall`, at once
+ * — no settle time — the turn closed and nothing left waiting. Returns
+ * `{ record, changed, settle, done }`: `done` as `settleAgentActivity`'s,
+ * measured to `now` (monotonic), for the open turn when `report` — the
+ * completion `agentDoneDecision` judges — else null; `settle` 'cancel' when
+ * an idle title was still waiting. Already idle, `since` stays.
+ */
+export function endAgentTurn(prev, now, wall, { report = true } = {}) {
+  const was = prev ?? NO_AGENT_ACTIVITY;
+  const changed = was.shown !== 'idle';
+  const record = freeze({ shown: 'idle', since: changed ? wall : was.since, turn: null, pending: null });
+  const settle = was.pending ? 'cancel' : null;
+  const turn = was.turn;
+  if (!turn || !report) return { record, changed, settle, done: null };
+  return {
+    record,
+    changed,
+    settle,
+    done: Object.freeze({
+      durationMs: Math.max(0, now - turn.startedAt),
+      from: turn.lastWorkingWall,
+      signals: turn.signals,
+    }),
+  };
+}
+
+/**
  * The record with `signal` — 'note' or 'bell', something Claude Code sent
  * itself — counted in its open turn's idle period. `prev` itself when no
  * turn is open: outside a turn, nothing is folded.
@@ -159,10 +206,11 @@ export function agentDoneDecision({ durationMs, thresholdMs, signals = [], route
  * The text of a finished turn's entry: "Waiting for you after 12s of work",
  * then " — <title>" when Claude Code's last title named the conversation —
  * cleaned and its secrets masked as the history keeps it (`historyTitle`) —
- * all of it cut to a note's length.
+ * all of it cut to a note's length. With `error` (OSC 7501 said the turn
+ * ended in an error): "Stopped with an error after 12s of work".
  */
-export function agentDoneBody(durationMs, conversationTitle) {
-  const head = `Waiting for you after ${durationLabel(durationMs)} of work`;
+export function agentDoneBody(durationMs, conversationTitle, { error = false } = {}) {
+  const head = `${error === true ? 'Stopped with an error' : 'Waiting for you'} after ${durationLabel(durationMs)} of work`;
   const title = typeof conversationTitle === 'string' ? historyTitle(conversationTitle) : null;
   return sanitizeText(title ? `${head} \u{2014} ${title}` : head, BODY_MAX);
 }

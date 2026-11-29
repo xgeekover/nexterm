@@ -1,0 +1,32 @@
+{
+ "about": "The window titles (OSC 0) Claude Code 2.1.332 wrote when its OSC 7501 probe went unanswered, in order: its status glyph in front of the conversation's title, ◐/◑ alternating while it works and ✳ while it waits, then '' as it quits. Captured 2026-11-28 with capture.py --no-answer, the comparison run for claude-2.1.332-osc7501.json; titles only. `t` is seconds since claude started; `term` is how the title ended. The chat was a test script: sleep 12 run, then /exit. Replayed by src-tauri/src/pty/osc.rs (claude_2_1_332_*) and tests/adversarial/program_status.test.js (PS-53).",
+ "program": "Claude Code 2.1.332",
+ "captured": "2026-11-28",
+ "recorder": "capture.py --no-answer",
+ "TERM": "xterm-256color",
+ "tmux": false,
+ "answered": false,
+ "exit": 0,
+ "ended": 218.597,
+ "sequences": [
+  {"t": 0.608, "kind": "title", "osc": 0, "term": "BEL", "title": "✳ Claude Code"},
+  {"t": 64.295, "kind": "title", "osc": 0, "term": "BEL", "title": "◐ Claude Code"},
+  {"t": 65.257, "kind": "title", "osc": 0, "term": "BEL", "title": "◑ Claude Code"},
+  {"t": 65.637, "kind": "title", "osc": 0, "term": "BEL", "title": "◑ Sleep 12초 실행"},
+  {"t": 66.223, "kind": "title", "osc": 0, "term": "BEL", "title": "◐ Sleep 12초 실행"},
+  {"t": 67.194, "kind": "title", "osc": 0, "term": "BEL", "title": "◑ Sleep 12초 실행"},
+  {"t": 68.156, "kind": "title", "osc": 0, "term": "BEL", "title": "◐ Sleep 12초 실행"},
+  {"t": 69.115, "kind": "title", "osc": 0, "term": "BEL", "title": "◑ Sleep 12초 실행"},
+  {"t": 70.079, "kind": "title", "osc": 0, "term": "BEL", "title": "◐ Sleep 12초 실행"},
+  {"t": 71.037, "kind": "title", "osc": 0, "term": "BEL", "title": "◑ Sleep 12초 실행"},
+  {"t": 71.999, "kind": "title", "osc": 0, "term": "BEL", "title": "◐ Sleep 12초 실행"},
+  {"t": 72.96, "kind": "title", "osc": 0, "term": "BEL", "title": "◑ Sleep 12초 실행"},
+  {"t": 73.216, "kind": "title", "osc": 0, "term": "BEL", "title": "✳ Sleep 12초 실행"},
+  {"t": 83.127, "kind": "title", "osc": 0, "term": "BEL", "title": "◑ Sleep 12초 실행"},
+  {"t": 84.088, "kind": "title", "osc": 0, "term": "BEL", "title": "◐ Sleep 12초 실행"},
+  {"t": 85.049, "kind": "title", "osc": 0, "term": "BEL", "title": "◑ Sleep 12초 실행"},
+  {"t": 85.642, "kind": "title", "osc": 0, "term": "BEL", "title": "✳ Sleep 12초 실행"},
+  {"t": 218.053, "kind": "title", "osc": 0, "term": "BEL", "title": "◑ Sleep 12초 실행"},
+  {"t": 218.065, "kind": "title", "osc": 0, "term": "BEL", "title": ""}
+ ]
+}

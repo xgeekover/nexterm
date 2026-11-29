@@ -131,6 +131,8 @@ import './attention.test.js';
 import './terminal_status.test.js';
 // Claude Code's working and idle state and its completion entry; its own teardown (AA-99).
 import './agent_activity.test.js';
+// Claude Code's OSC 7501 status reports (bundle 6, B1, step P2): the mapping, the trust gate, ownership over the title path, the message helper and the setting; its own teardown (PS-99).
+import './program_status.test.js';
 import './branch_store.test.js';
 import './theme_import.test.js';
 import './theme_gallery.test.js';

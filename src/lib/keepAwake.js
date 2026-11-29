@@ -38,7 +38,8 @@ const NOT_SUPPORTED = Object.freeze({ supported: false, method: 'none' });
  * Whether `tab` is a Claude Code terminal that is Working: its agent is
  * Claude Code, believed to run in this shell (`agentRuns`: not a restored
  * offer, not exited, typed into this very session), and its `agentActivity`
- * entry says working. Idle, unknown, another agent or no agent: no.
+ * entry says working. Idle, Blocked (OSC 7501: it asked you something and
+ * waits for the answer), unknown, another agent or no agent: no.
  */
 export function agentWorks(tab, agentActivity) {
   if (!tab || tab.agent?.kind !== 'claude' || !agentRuns(tab)) return false;

@@ -302,11 +302,18 @@ pub fn wait_line(target: &str, f: &Finish) -> String {
     format!("{line}\n")
 }
 
-/// `wait --json`: `{target, outcome, status, waited_ms}`, in that order.
+/// `wait --json`: `{target, outcome, status, waited_ms}`, in that order —
+/// and, for Blocked only, `kind` last: what the agent waits for
+/// (`permission`, `question`, `auth`), or null.
 pub fn wait_json(target: &str, f: &Finish) -> String {
     let status = f.status.as_deref().map_or(Value::Null, Value::from);
+    let kind = if f.outcome == Outcome::Blocked {
+        format!(",\"kind\":{}", f.kind.map_or(Value::Null, Value::from))
+    } else {
+        String::new()
+    };
     json_line(&format!(
-        "{{\"target\":{},\"outcome\":{},\"status\":{status},\"waited_ms\":{}}}",
+        "{{\"target\":{},\"outcome\":{},\"status\":{status},\"waited_ms\":{}{kind}}}",
         Value::from(target),
         Value::from(f.outcome.name()),
         f.waited.as_millis()
@@ -465,6 +472,7 @@ mod tests {
             status: Some(format!("x{}y{}", ch(0x202e), ch(0x9b))),
             waited: Duration::from_millis(1500),
             reason: None,
+            kind: None,
         };
         let line = wait_json(&format!("tab{}", ch(0x2028)), &f);
         assert!(line.is_ascii(), "{line:?}");

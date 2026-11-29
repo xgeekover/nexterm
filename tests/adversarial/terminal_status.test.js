@@ -714,6 +714,42 @@ describe('Terminal status: the settings (S8)', () => {
   });
 });
 
+describe('Terminal status: blocked, from Claude Code\'s own report (OSC 7501, bundle 6)', () => {
+  const claude = (over = {}) => tab({ agent: { kind: 'claude', sessionId: null }, sessionId: 's1', agentTyped: { sessionId: 's1' }, ...over });
+  const blocked = (kind, extra = {}) => ({ state: 'blocked', since: 1_700_000_000_000, kind, message: 'Allow Bash(rm -rf build)? \u{202e}x', error: false, ...extra });
+
+  test('TS-40: blocked is in the waiting group, named by its kind — never its message — and outranks an unread entry and a bar', () => {
+    for (const [kind, word] of [['permission', 'Needs approval'], ['question', 'Question'], ['auth', 'Sign-in needed'], [null, 'Blocked'], ['rm -rf', 'Blocked']]) {
+      const s = terminalStatus(claude(), { activity: blocked(kind) });
+      assert.deepEqual([s.state, s.word, s.glyph, s.blocked, s.kind], ['waiting', word, STATUS_GLYPHS.waiting, true, kind === 'rm -rf' ? null : kind], String(kind));
+      assert.equal(statusText(s), word);
+      assert.ok(!statusText(s).includes('Allow') && !statusText(s).includes('rm -rf build'), 'no message on the row (Q3)');
+      assert.equal(terminalStatus(claude(), { activity: blocked(kind) }), s, 'the same kind is the same object');
+      assert.equal(Object.isFrozen(s), true);
+      assert.equal(terminalStatus(claude(), { activity: blocked(kind), unread: 2, progress: bar('normal', 40) }), s, 'outranks unread and a bar');
+      assert.equal(attentionRank(s), attentionRank(terminalStatus(claude(), { unread: 1 })), 'ranked as waiting');
+    }
+    assert.equal(stateOf(claude({ exited: { code: 0 } }), { activity: blocked('permission') }), 'exited', 'a dead shell outranks it');
+    // Only for Claude Code believed to run here: else what the shell knows.
+    assert.equal(stateOf(claude({ agent: { kind: 'opencode', sessionId: null } }), { activity: blocked('question') }), 'none');
+    assert.equal(stateOf(claude({ agentTyped: { sessionId: 'other' } }), { activity: blocked('question'), unread: 1 }), 'waiting');
+    assert.equal(terminalStatus(claude({ agentTyped: { sessionId: 'other' } }), { activity: blocked('question'), unread: 1 }).blocked, undefined);
+    assert.equal(stateOf(tab({ running: true }), { activity: blocked('question') }), 'running', 'no agent at all');
+    // A group counts it as waiting.
+    const t2 = claude({ id: 't2' });
+    assert.deepEqual(groupStatus([claude(), t2], {}, {}, { t1: blocked('permission'), t2: { state: 'working', since: 5 } }), { waiting: 1, running: 1, failed: 0, progress: null });
+  });
+
+  test('TS-41: its time is the moment it asked (`elapsedSince`), on a row that names the agent', () => {
+    const s = terminalStatus(claude(), { activity: blocked('question') });
+    assert.equal(statusLib.elapsedSince(claude(), s, { activity: blocked('question'), agentRow: true }), 1_700_000_000_000);
+    assert.equal(statusLib.elapsedSince(claude(), s, { activity: blocked('question'), agentRow: false }), null);
+    // A bell's Waiting still has no start the store knows.
+    const bell = terminalStatus(claude(), { unread: 1, activity: { state: 'working', since: 9 } });
+    assert.equal(statusLib.elapsedSince(claude(), bell, { activity: { state: 'working', since: 9 }, agentRow: true }), null);
+  });
+});
+
 describe('Terminal status: teardown', () => {
   test('TS-99: this suite changed no setting — the side bar settings are still at their defaults', () => {
     // Read before anything is put back: what the next suite will see is what

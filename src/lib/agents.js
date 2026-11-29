@@ -488,6 +488,23 @@ export function claudeTitleOf(windowTitle) {
   return title && title !== CLAUDE_DEFAULT_TITLE ? title : null;
 }
 
+/**
+ * The conversation title in a terminal title Claude Code set while it
+ * reports its state through OSC 7501 (src/lib/programStatus.js): what
+ * `claudeTitleOf` reads from a title with a glyph, and otherwise the whole
+ * title, trimmed — Claude Code that has its state reported may set its title
+ * without the glyph. Null for its default `Claude Code`, a blank title, and a
+ * glyph with nothing after it. Not cleaned or masked, as `claudeTitleOf`.
+ * Asked only for a terminal whose Claude Code has reported, never to tell
+ * Claude Code's title from another program's.
+ */
+export function claudeTitleWhileReporting(windowTitle) {
+  if (typeof windowTitle !== 'string') return null;
+  if (/^[\u2733\u25d0-\u25d3]/.test(windowTitle)) return claudeTitleOf(windowTitle);
+  const title = windowTitle.trim();
+  return title && title !== CLAUDE_DEFAULT_TITLE ? title : null;
+}
+
 /** Claude Code's working glyphs, ◐ ◑ ◒ ◓ (U+25D0-U+25D3), and its idle one, ✳ (U+2733). */
 const CLAUDE_IDLE_GLYPH = '\u2733';
 

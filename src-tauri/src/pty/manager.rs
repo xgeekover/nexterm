@@ -1,9 +1,10 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
+use std::time::Instant;
 
 use chrono::Utc;
 use parking_lot::Mutex;
@@ -13,12 +14,14 @@ use tauri::{AppHandle, Emitter};
 use super::osc::{Marker, OscFilter, Piece};
 use super::flow_gate::FlowGate;
 use super::output_batch::{self, Batcher, Outgoing};
+use super::program_status::{self, Probe, ProbeOutcome};
 use super::resources::{self, ResourceUsage, Sampler};
 use super::shell_integration;
 use super::startup_query::StartupCursorQuery;
 use crate::models::PtyCommandDonePayload;
 use crate::models::PtyCommandStartedPayload;
 use crate::models::PtyCwdPayload;
+use crate::models::{PtyProgramStatusPayload, PtyProgramStatusResetPayload};
 use crate::models::PtyTitlePayload;
 
 use crate::models::{PtyExitPayload, PtyOutputPayload, PtySessionInfo};
@@ -129,8 +132,46 @@ fn emit_output(app: &AppHandle, session_id: &str, data: String) {
     crate::perf::note_emit(started, bytes);
 }
 
+/// `pty-program-status` for one report: its fields as they were decoded, and
+/// null for each one it did not carry.
+fn program_status_payload(session_id: &str, report: &program_status::Report) -> PtyProgramStatusPayload {
+    PtyProgramStatusPayload {
+        session_id: session_id.to_string(),
+        state: report.state.to_string(),
+        kind: report.kind.map(str::to_string),
+        app: report.app.clone(),
+        id: report.id.clone(),
+        progress: report.progress,
+        msg: report.msg.clone(),
+        title: report.title.clone(),
+    }
+}
+
 /// A marker the OSC filter found, as the event the frontend listens for.
-fn emit_marker(app: &AppHandle, session_id: &str, marker: Marker) {
+///
+/// `status` is the session's own (program_status.rs, `Events`), and
+/// `status_on` the OSC 7501 setting as it is now: with it off, no
+/// program-status event goes out at all.
+fn emit_marker(app: &AppHandle, session_id: &str, marker: Marker, status: &mut program_status::Events, status_on: bool) {
+    match status.on_marker(&marker, status_on) {
+        Some(program_status::Event::Report(report)) => {
+            program_status::debug(|| program_status::report_line(session_id, report, true));
+            let _ = app.emit("pty-program-status", &program_status_payload(session_id, report));
+        }
+        Some(program_status::Event::Reset(reason)) => {
+            program_status::debug(|| program_status::reset_line(session_id, reason));
+            let payload = PtyProgramStatusResetPayload { session_id: session_id.to_string(), reason: reason.to_string() };
+            let _ = app.emit("pty-program-status-reset", &payload);
+        }
+        None => {
+            if let Marker::ProgramStatus(report) = &marker {
+                program_status::debug(|| program_status::report_line(session_id, report, false));
+            }
+        }
+    }
+    if let Marker::Title(title) = &marker {
+        program_status::debug(|| program_status::title_line(session_id, title));
+    }
     let session_id = session_id.to_string();
     match marker {
         Marker::CommandFinished(exit_code) => {
@@ -153,8 +194,46 @@ fn emit_marker(app: &AppHandle, session_id: &str, marker: Marker) {
             let _ = app.emit("pty-title", &PtyTitlePayload { session_id, title });
         }
         // A is the prompt drawing and B is where the user's typing begins;
-        // neither says anything about work being done.
-        Marker::PromptStart | Marker::CommandStart => {}
+        // neither says anything about work being done. A prompt, like a full
+        // reset, does end a program's status records — `status` above.
+        // The reports went out above too, and a probe never comes this far:
+        // the reader answers it (`pump_output`).
+        Marker::PromptStart
+        | Marker::CommandStart
+        | Marker::FullReset
+        | Marker::ProgramStatus(_)
+        | Marker::ProgramStatusQuery => {}
+    }
+}
+
+/// The answer to OSC 7501 probes, for one session's reader.
+///
+/// Written at once, by the reader thread, the moment it reads a probe in the
+/// PTY's live output — before anything of that read goes on to the page. So
+/// it reaches the program ahead of xterm's answer to the DA1 query Claude
+/// Code sends right after its probe (a DA1 answer that comes first is how
+/// it decides there was none), and a terminal that has never been shown
+/// answers just the same. Restored scrollback never comes through here: the page writes it
+/// straight into xterm (src/lib/scrollbackRestore.js), which has no 7501
+/// handler. `probe` decides: the setting, and one answer a second at most.
+///
+/// `write` hands the bytes to the session's input queue — the same queue the
+/// startup cursor query is answered through (startup_query.rs) and typing
+/// goes through, so this answer, like that one, bypasses the page's
+/// read-only gate on typing: it is the terminal's answer, not input.
+struct ProbeAnswer<W: FnMut(&[u8])> {
+    probe: Probe,
+    session_id: String,
+    write: W,
+}
+
+impl<W: FnMut(&[u8])> ProbeAnswer<W> {
+    fn probe_seen(&mut self, now: Instant) {
+        let outcome = self.probe.decide(now);
+        program_status::debug(|| program_status::probe_line(&self.session_id, outcome));
+        if outcome == ProbeOutcome::Answered {
+            (self.write)(program_status::QUERY_REPLY);
+        }
     }
 }
 
@@ -166,7 +245,8 @@ fn emit_marker(app: &AppHandle, session_id: &str, marker: Marker) {
 /// (flow_gate.rs); on Windows, hold the opening cursor query and answer it
 /// (startup_query.rs); tell the password watch output came (`read_seen`);
 /// strip OSC 133/7 into markers, holding a split escape or UTF-8 character
-/// (osc.rs); queue the read in stream order — the output before each
+/// (osc.rs); answer an OSC 7501 probe in it (`answer`, `ProbeAnswer`), before
+/// any of it goes on; queue the read in stream order — the output before each
 /// marker, the marker, the output after it (A2) — so a prompt mark, the
 /// sticky header and the OSC 133 D kitty reset land on the exact row the
 /// marker was printed at, not where the read ended. At the end of the stream, what was held back as a possible query is output like any
@@ -188,6 +268,7 @@ fn pump_output(
     startup_query: &mut Option<(StartupCursorQuery, std::sync::mpsc::Sender<Vec<u8>>)>,
     mut read_seen: impl FnMut(),
     outgoing: &std::sync::mpsc::Sender<Outgoing>,
+    answer: &mut ProbeAnswer<impl FnMut(&[u8])>,
 ) -> usize {
     let queue = |text: String| {
         flow.sent(text.len() as u64);
@@ -241,9 +322,18 @@ fn pump_output(
                 // in order and sends held output before a marker
                 // (output_batch.rs). The output pieces join to exactly the
                 // bytes the read forwarded before, each counted as queued.
-                for piece in filter.feed(chunk).into_ordered() {
+                let filtered = filter.feed(chunk);
+                // A probe first, before anything of this read is queued
+                // (`ProbeAnswer`); its bytes still go on below, as they came.
+                for marker in &filtered.markers {
+                    if *marker == Marker::ProgramStatusQuery {
+                        answer.probe_seen(Instant::now());
+                    }
+                }
+                for piece in filtered.into_ordered() {
                     match piece {
                         Piece::Output(text) => queue(text),
+                        Piece::Marker(Marker::ProgramStatusQuery) => {}
                         Piece::Marker(marker) => {
                             let _ = outgoing.send(Outgoing::Marker(marker));
                         }
@@ -471,6 +561,13 @@ pub struct PtyManager {
     /// Each terminal's CPU and memory, and its last call to measure CPU
     /// against (resources.rs, `resource_usage`).
     resources: Mutex<Sampler>,
+    /// Whether NexTerm takes part in OSC 7501 (program_status.rs): answers
+    /// the probe and passes reports on as `pty-program-status`. The terminal
+    /// setting, ON by default, which the page pushes through
+    /// `pty_set_program_status`; read afresh at every probe and report, so a
+    /// change reaches running terminals too. Off, NexTerm does neither, as
+    /// before it knew the protocol.
+    program_status: Arc<AtomicBool>,
 }
 
 /// A token issued for a shell that has not started yet: taken back unless
@@ -509,7 +606,13 @@ impl PtyManager {
             away: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             control: None,
             resources: Mutex::new(Sampler::new(Box::new(resources::System::new()))),
+            program_status: Arc::new(AtomicBool::new(true)),
         }
+    }
+
+    /// The OSC 7501 setting (`pty_set_program_status`).
+    pub fn set_program_status(&self, enabled: bool) {
+        self.program_status.store(enabled, Ordering::Relaxed);
     }
 
     /// The processes listed by `list` instead of the system (tests).
@@ -753,15 +856,19 @@ impl PtyManager {
         let emitter = {
             let app = app_handle.clone();
             let id = session_id.clone();
+            let status_on = self.program_status.clone();
             thread::Builder::new()
                 .name(format!("pty-emit-{session_id}"))
                 .spawn(move || {
                     let batcher = Batcher::new(crate::perf::batch_window(), output_batch::DEFAULT_MAX);
+                    let mut status = program_status::Events::default();
                     // Already counted by the reader, when it queued it
                     // (`pump_output`).
                     output_batch::run_emitter(outgoing_rx, batcher, |item| match item {
                         Outgoing::Output(data) => emit_output(&app, &id, data),
-                        Outgoing::Marker(marker) => emit_marker(&app, &id, marker),
+                        Outgoing::Marker(marker) => {
+                            emit_marker(&app, &id, marker, &mut status, status_on.load(Ordering::Relaxed))
+                        }
                     });
                 })
                 .map_err(|e| format!("Failed to spawn PTY output thread: {e}"))
@@ -775,6 +882,21 @@ impl PtyManager {
         };
 
         let reader_flow = session.flow.clone();
+        // Looked up at each answer rather than holding a sender of its own,
+        // so the reader never keeps the input queue alive once `kill` has
+        // closed it (as the startup answer lets its sender go, above).
+        let reply_to = Arc::downgrade(&session);
+        let mut probe_answer = ProbeAnswer {
+            probe: Probe::new(self.program_status.clone()),
+            session_id: session_id.clone(),
+            write: move |bytes: &[u8]| {
+                if let Some(session) = reply_to.upgrade() {
+                    if let Some(input) = session.input.lock().as_ref() {
+                        let _ = input.send(bytes.to_vec());
+                    }
+                }
+            },
+        };
         let reader_thread = thread::Builder::new()
             .name(format!("pty-reader-{session_id}"))
             .spawn(move || {
@@ -782,7 +904,7 @@ impl PtyManager {
                 let read_seen = || echo_watch.output();
                 #[cfg(not(unix))]
                 let read_seen = || {};
-                let _ = pump_output(&mut *reader, &reader_flow, &mut startup_query, read_seen, &outgoing);
+                let _ = pump_output(&mut *reader, &reader_flow, &mut startup_query, read_seen, &outgoing, &mut probe_answer);
 
                 // Everything read is with the sender: let it send what it
                 // still holds, and only then say the shell is gone.
@@ -2748,6 +2870,16 @@ mod output_path_tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
+    /// A reader's OSC 7501 answer for a stream that holds no probe: the
+    /// setting on, and an answer would fail the test.
+    fn unanswered() -> ProbeAnswer<impl FnMut(&[u8])> {
+        ProbeAnswer {
+            probe: Probe::new(Arc::new(AtomicBool::new(true))),
+            session_id: "pty-test".to_string(),
+            write: |bytes: &[u8]| panic!("answered a probe that was never sent: {bytes:?}"),
+        }
+    }
+
     /// FNV-1a, so a failure says "differs" without printing megabytes.
     fn fnv(bytes: &[u8]) -> u64 {
         bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3))
@@ -2832,7 +2964,7 @@ mod output_path_tests {
             let flow = flow.clone();
             thread::spawn(move || {
                 let mut source = std::io::Cursor::new(vec![b'x'; 4 * 1024 * 1024]);
-                pump_output(&mut source, &flow, &mut None, || {}, &outgoing)
+                pump_output(&mut source, &flow, &mut None, || {}, &outgoing, &mut unanswered())
             })
         };
         thread::sleep(Duration::from_millis(300));
@@ -2859,7 +2991,7 @@ mod output_path_tests {
         drop(queued);
         let mut source = std::io::Cursor::new(vec![b'x'; 1024 * 1024]);
         let started = std::time::Instant::now();
-        let held = pump_output(&mut source, &flow, &mut None, || {}, &outgoing);
+        let held = pump_output(&mut source, &flow, &mut None, || {}, &outgoing, &mut unanswered());
         assert!(started.elapsed() < Duration::from_secs(2), "drained in {:?}", started.elapsed());
         assert!(held <= 1, "held {held} times: once at most, before it knew");
     }
@@ -2932,7 +3064,7 @@ mod output_path_tests {
             })
         };
 
-        let held = pump_output(&mut *reader, &flow, &mut startup, || {}, &outgoing);
+        let held = pump_output(&mut *reader, &flow, &mut startup, || {}, &outgoing, &mut unanswered());
         drop(outgoing);
         emitter.join().expect("sender");
         let (output, markers) = page.join().expect("page");
@@ -2971,7 +3103,7 @@ mod output_path_tests {
         let (outgoing, queued) = mpsc::channel::<Outgoing>();
         let read = b"\x1b]133;C\x07hi\r\n\x1b]133;D;0\x07user@host % ".to_vec();
         let mut source = std::io::Cursor::new(read);
-        assert_eq!(pump_output(&mut source, &flow, &mut None, || {}, &outgoing), 0);
+        assert_eq!(pump_output(&mut source, &flow, &mut None, || {}, &outgoing, &mut unanswered()), 0);
         drop(outgoing);
         let got: Vec<String> = queued
             .iter()
@@ -2991,5 +3123,294 @@ mod output_path_tests {
         );
         // Counted against flow control as before: the forwarded bytes, once.
         assert_eq!(flow.unread(), "hi\r\nuser@host % ".len() as u64);
+    }
+}
+
+/// B1 (bundle 6): the OSC 7501 probe answered from the reader, its events,
+/// and the setting. Driven through `pump_output` with reads handed over as
+/// a PTY would, so no page and no shell are needed.
+#[cfg(test)]
+mod program_status_tests {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::path::PathBuf;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    const PROBE_BEL: &[u8] = b"\x1b]7501;?\x07";
+    const PROBE_ST: &[u8] = b"\x1b]7501;?\x1b\\";
+
+    /// One `read` per item, as a PTY hands them over; then the end.
+    struct Reads(VecDeque<Vec<u8>>);
+
+    impl Read for Reads {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let Some(chunk) = self.0.pop_front() else { return Ok(0) };
+            assert!(chunk.len() <= buf.len());
+            buf[..chunk.len()].copy_from_slice(&chunk);
+            Ok(chunk.len())
+        }
+    }
+
+    /// `reads` through the reader's loop as one session's live output, the
+    /// setting `on`: each answer written back to the program, with how many
+    /// items had gone on to the page by then, and everything that went on.
+    fn run(reads: &[&[u8]], on: bool) -> (Vec<(Vec<u8>, usize)>, Vec<Outgoing>) {
+        let flow = FlowGate::new(1 << 20, 1 << 19, Duration::from_secs(30));
+        let (outgoing, queued) = mpsc::channel::<Outgoing>();
+        let mut page = Vec::new();
+        let mut written = Vec::new();
+        {
+            let mut answer = ProbeAnswer {
+                probe: Probe::new(Arc::new(AtomicBool::new(on))),
+                session_id: "pty-test".to_string(),
+                write: |bytes: &[u8]| {
+                    page.extend(queued.try_iter());
+                    written.push((bytes.to_vec(), page.len()));
+                },
+            };
+            let mut source = Reads(reads.iter().map(|r| r.to_vec()).collect());
+            pump_output(&mut source, &flow, &mut None, || {}, &outgoing, &mut answer);
+        }
+        drop(outgoing);
+        page.extend(queued.try_iter());
+        (written, page)
+    }
+
+    /// The page's output, joined.
+    fn output_of(page: &[Outgoing]) -> String {
+        page.iter()
+            .filter_map(|item| match item {
+                Outgoing::Output(text) => Some(text.as_str()),
+                Outgoing::Marker(_) => None,
+            })
+            .collect()
+    }
+
+    fn joined(reads: &[&[u8]]) -> String {
+        String::from_utf8(reads.concat()).unwrap()
+    }
+
+    #[test]
+    fn a_probe_in_live_output_is_answered_once_before_the_read_goes_on() {
+        for probe in [PROBE_BEL, PROBE_ST] {
+            // As Claude Code asks: the probe, XTVERSION, then DA1 — whose
+            // answer from xterm, if it came first, would mean "no".
+            let read = [b"before".as_slice(), probe, b"\x1b[>0q\x1b[c", b"after"].concat();
+            let (written, page) = run(&[&read], true);
+            assert_eq!(written, vec![(program_status::QUERY_REPLY.to_vec(), 0)], "once, and before any of the read went on");
+            assert_eq!(output_of(&page), joined(&[&read]), "the probe's bytes still go on, as they came");
+            assert!(
+                !page.contains(&Outgoing::Marker(Marker::ProgramStatusQuery)),
+                "the probe is the reader's to answer; the page is not told"
+            );
+        }
+    }
+
+    #[test]
+    fn a_probe_split_across_reads_is_answered_once() {
+        let stream = [PROBE_ST, b"\x1b[c%"].concat();
+        for cut in 1..stream.len() {
+            let reads = [&stream[..cut], &stream[cut..]];
+            let (written, page) = run(&reads, true);
+            assert_eq!(written.len(), 1, "cut {cut}");
+            assert_eq!(written[0].0, program_status::QUERY_REPLY, "cut {cut}");
+            assert_eq!(output_of(&page), joined(&reads), "cut {cut}");
+        }
+    }
+
+    #[test]
+    fn a_second_probe_within_a_second_is_not_answered() {
+        // In one read, and in reads of their own with output between.
+        let twice = [PROBE_BEL, PROBE_BEL].concat();
+        let (written, _) = run(&[&twice], true);
+        assert_eq!(written.len(), 1, "two in one read");
+        let (written, page) = run(&[PROBE_BEL, b"x", PROBE_ST, PROBE_BEL], true);
+        assert_eq!(written.len(), 1, "three more within the second");
+        assert_eq!(output_of(&page), joined(&[PROBE_BEL, b"x", PROBE_ST, PROBE_BEL]));
+    }
+
+    #[test]
+    fn with_the_setting_off_no_probe_is_answered_and_the_bytes_go_on_as_before() {
+        let reads: [&[u8]; 3] = [PROBE_BEL, b"\x1b[c", PROBE_ST];
+        let (written, page) = run(&reads, false);
+        assert!(written.is_empty(), "{written:?}");
+        assert_eq!(output_of(&page), joined(&reads));
+    }
+
+    #[test]
+    fn reports_go_on_to_the_sender_in_stream_order_and_a_probe_does_not() {
+        let read = b"\x1b]7501;?\x07a\x1b]7501;state=working:app=claude-code\x07b\x1b]133;A\x07c\x1bc";
+        let (_, page) = run(&[read.as_slice()], true);
+        let shape: Vec<String> = page
+            .iter()
+            .map(|item| match item {
+                Outgoing::Output(text) => format!("out {text:?}"),
+                Outgoing::Marker(Marker::ProgramStatus(r)) => format!("report {}", r.state),
+                Outgoing::Marker(other) => format!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            vec![
+                // Cut where the probe was, which the sender joins again.
+                format!("out {:?}", "\x1b]7501;?\x07"),
+                format!("out {:?}", "a\x1b]7501;state=working:app=claude-code\x07"),
+                "report working".to_string(),
+                format!("out {:?}", "b"),
+                "PromptStart".to_string(),
+                format!("out {:?}", "c\x1bc"),
+                "FullReset".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_event_names_every_field_and_null_for_each_one_absent() {
+        let Some(program_status::Message::Report(report)) =
+            program_status::parse_body(b"state=blocked:app=claude-code:kind=question:msg=UT8=")
+        else {
+            panic!("not a report")
+        };
+        let json = serde_json::to_value(program_status_payload("pty-3", &report)).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "session_id": "pty-3",
+                "state": "blocked",
+                "kind": "question",
+                "app": "claude-code",
+                "id": null,
+                "progress": null,
+                "msg": "Q?",
+                "title": null,
+            })
+        );
+        let reset = serde_json::to_value(PtyProgramStatusResetPayload {
+            session_id: "pty-3".to_string(),
+            reason: "ris".to_string(),
+        })
+        .unwrap();
+        assert_eq!(reset, serde_json::json!({ "session_id": "pty-3", "reason": "ris" }));
+    }
+
+    #[test]
+    fn the_setting_is_on_until_the_page_turns_it_off() {
+        let manager = PtyManager::new();
+        assert!(manager.program_status.load(Ordering::Relaxed), "ON by default (Q1)");
+        manager.set_program_status(false);
+        assert!(!manager.program_status.load(Ordering::Relaxed));
+        manager.set_program_status(true);
+        assert!(manager.program_status.load(Ordering::Relaxed));
+    }
+
+    fn crate_dir() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    }
+
+    fn source(path: &[&str]) -> String {
+        let file = path.iter().fold(crate_dir(), |p, part| p.join(part));
+        std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display())).replace("\r\n", "\n")
+    }
+
+    /// Every file under `dir` with one of `extensions`, with its text.
+    fn sources_under(dir: &Path, extensions: &[&str]) -> Vec<(PathBuf, String)> {
+        fn walk(dir: &Path, extensions: &[&str], found: &mut Vec<(PathBuf, String)>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, extensions, found);
+                } else if path.extension().is_some_and(|e| extensions.iter().any(|x| e == *x)) {
+                    found.push((path.clone(), std::fs::read_to_string(&path).unwrap()));
+                }
+            }
+        }
+        let mut found = Vec::new();
+        walk(dir, extensions, &mut found);
+        found
+    }
+
+    /// The page and its browser mock know the setter, and `spawn` wires the
+    /// setting into both the answer and the events. `spawn` needs an
+    /// AppHandle, which a unit test cannot build, so it is read.
+    #[test]
+    fn the_setter_is_registered_and_spawn_reads_the_setting_for_answers_and_events() {
+        let main = source(&["src", "main.rs"]);
+        let from = main.find("tauri::generate_handler![").expect("no generate_handler!");
+        let handlers = &main[from..main[from..].find("])").unwrap() + from];
+        assert!(handlers.contains("commands::pty::pty_set_program_status,"), "not registered");
+        let mock = source(&["..", "src", "lib", "ipc.js"]);
+        assert!(mock.contains("case 'pty_set_program_status':"), "the browser mock rejects it");
+
+        let src = source(&["src", "pty", "manager.rs"]);
+        let body = &src[src.find("    pub fn spawn(").unwrap()..];
+        let body = &body[..body.find("\n    pub fn write(").unwrap()];
+        assert!(body.contains("probe: Probe::new(self.program_status.clone())"));
+        assert!(body.contains("let status_on = self.program_status.clone();"));
+        assert!(body.contains("emit_marker(&app, &id, marker, &mut status, status_on.load(Ordering::Relaxed))"));
+        assert!(body.contains("&outgoing, &mut probe_answer)"));
+    }
+
+    /// Restored scrollback and anything else not read live from a PTY never
+    /// reaches the answer. The answer is written in one place, `ProbeAnswer`,
+    /// which only `pump_output` calls, on bytes it read from the PTY. A
+    /// restore never comes near it: the backend only keeps the saved files
+    /// (scrollback.rs knows nothing of terminals), and the page writes their
+    /// text straight into xterm (scrollbackRestore.js, `term.write`), which
+    /// has no OSC 7501 handler to answer with either.
+    #[test]
+    fn restored_or_replayed_output_is_never_answered() {
+        let sources = sources_under(&crate_dir().join("src"), &["rs"]);
+        let mut writers = Vec::new();
+        let mut callers = Vec::new();
+        for (path, text) in &sources {
+            let name = path.strip_prefix(crate_dir()).unwrap().to_string_lossy().replace('\\', "/");
+            // What ships: each file up to its test module.
+            let text = [text.find("\n#[cfg(test)]"), text.find("\n#[cfg(all(test")]
+                .into_iter()
+                .flatten()
+                .min()
+                .map_or(text.as_str(), |end| &text[..end]);
+            if text.contains("QUERY_REPLY") {
+                writers.push(name.clone());
+            }
+            if text.contains(".probe_seen(") {
+                callers.push((name, text.matches(".probe_seen(").count()));
+            }
+        }
+        writers.sort();
+        assert_eq!(writers, vec!["src/pty/manager.rs", "src/pty/program_status.rs"], "the reply is written elsewhere");
+        assert_eq!(callers, vec![("src/pty/manager.rs".to_string(), 1)], "answered from somewhere else");
+        let manager = source(&["src", "pty", "manager.rs"]);
+        let pump = &manager[manager.find("fn pump_output(").unwrap()..];
+        let pump = &pump[..pump.find("\n}\n").unwrap()];
+        assert!(pump.contains("answer.probe_seen(Instant::now())"), "not from the reader's loop");
+        assert!(pump.contains("match reader.read(&mut buf)"));
+        let program_status = source(&["src", "pty", "program_status.rs"]);
+        let outside_tests = &program_status[..program_status.find("#[cfg(test)]").unwrap()];
+        let code_lines: Vec<&str> = outside_tests
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//") && line.contains("QUERY_REPLY"))
+            .collect();
+        assert_eq!(code_lines.len(), 1, "only defined there: {code_lines:?}");
+        assert!(code_lines[0].starts_with("pub const QUERY_REPLY"));
+        let answer = &manager[manager.find("fn probe_seen(").unwrap()..];
+        assert!(answer[..answer.find("\n    }\n").unwrap()].contains("(self.write)(program_status::QUERY_REPLY)"));
+
+        // The saved scrollback's way back: never through a PTY.
+        for file in [&["src", "scrollback.rs"][..], &["src", "commands", "scrollback.rs"][..]] {
+            let text = source(file);
+            for needle in ["pty::", "PtyManager", "pty_manager", "OscFilter", "program_status", "pump_output"] {
+                assert!(!text.contains(needle), "{} mentions {needle}", file.join("/"));
+            }
+        }
+        let restore = source(&["..", "src", "lib", "scrollbackRestore.js"]);
+        assert!(restore.contains("term.write(data)"), "the restore no longer writes into xterm");
+        assert!(!restore.contains("invoke(") && !restore.contains("pty_write"), "the restore reaches the backend");
+        let page = sources_under(&crate_dir().join("..").join("src"), &["js", "jsx"]);
+        assert!(page.len() > 50, "the page's sources were not found");
+        for (path, text) in &page {
+            assert!(!text.contains("registerOscHandler(7501"), "{} answers OSC 7501 in xterm", path.display());
+        }
     }
 }

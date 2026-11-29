@@ -8,8 +8,9 @@
 //! async runtime's worker threads (`tokio::spawn`), not the blocking pool —
 //! and that is the difference between a folder open that is instant and one
 //! that looks like a crash. A body that can run for as long as a folder is
-//! big (`fs_copy_path`, `fs_list_files`) hands its work to the blocking pool
-//! itself, so it does not hold a worker every other command shares.
+//! big (`fs_copy_path`, `fs_list_files`) or a file is (`fs_read_file`,
+//! `fs_read_image`) hands its work to the blocking pool itself, so it does
+//! not hold a worker every other command shares.
 //!
 //! The commands that only read a `Mutex` in memory (`fs_get_root`) stay
 //! blocking — dispatching those would be slower than doing them.
@@ -334,18 +335,40 @@ pub fn fs_read_dir(
     fs::read_dir_hierarchy(&confined(&state, &path)?, max_depth)
 }
 
-#[tauri::command(async, rename_all = "snake_case")]
-pub fn fs_read_file(state: State<AppState>, path: String) -> Result<String, String> {
-    fs::read_file(&confined(&state, &path)?)
+/// A text file for a text tab. Confined like every other file command;
+/// `fs::read_file` has the limit (`MAX_OPEN_BYTES`) and the refusals' fixed
+/// words.
+///
+/// On the blocking pool, for the reason `fs_copy_path` gives: a file of up to
+/// 50 MB, or one on a slow drive, must not hold one of the async runtime's
+/// worker threads while it is read.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn fs_read_file(state: State<'_, AppState>, path: String) -> Result<String, String> {
+    let workspace = state.workspace.clone();
+    tauri::async_runtime::spawn_blocking(move || read_in(&workspace, &path))
+        .await
+        .map_err(|e| format!("Reading the file stopped unexpectedly: {e}"))?
+}
+
+/// What `confined` and `fs::read_file` do, on a workspace handed in rather
+/// than the app's state, so the read can move to the blocking pool.
+fn read_in(workspace: &fs::Workspace, path: &str) -> Result<String, String> {
+    fs::read_file(&workspace.confine(path)?.to_string_lossy())
 }
 
 /// An image file for an image tab, as `{ mime, data, bytes, width, height }`:
 /// its bytes in base64 for a `data:` URI, the format its bytes say, and the
 /// size its header declares (null for an SVG). Confined like `fs_read_file`;
 /// `fs::preview::read_image` has the limits and the refusals' fixed words.
-#[tauri::command(async, rename_all = "snake_case")]
-pub fn fs_read_image(state: State<AppState>, path: String) -> Result<ImagePreview, String> {
-    image_in(&state.workspace, &path)
+///
+/// On the blocking pool, like `fs_read_file`: up to 20 MB is read and then
+/// encoded.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn fs_read_image(state: State<'_, AppState>, path: String) -> Result<ImagePreview, String> {
+    let workspace = state.workspace.clone();
+    tauri::async_runtime::spawn_blocking(move || image_in(&workspace, &path))
+        .await
+        .map_err(|e| format!("Reading the image stopped unexpectedly: {e}"))?
 }
 
 /// What `confined` does (`Workspace::confine`, then the path as a string),
@@ -474,9 +497,11 @@ fn trash_in(
 /// Not `#[tauri::command(async)]` like its neighbours. That attribute takes a
 /// body off the event-loop thread but runs it on one of the async runtime's
 /// worker threads (tauri's `respond_async_serialized` hands it to
-/// `tokio::spawn`), which every other async command shares. A stat or a
-/// read is over before that matters; a copy takes as long as the folder is
-/// big, so it goes to the blocking pool, which grows for this.
+/// `tokio::spawn`), which every other async command shares. A stat is over
+/// before that matters; a copy takes as long as the folder is big, so it goes
+/// to the blocking pool, which grows for this — and so do the reads of a
+/// whole file (`fs_read_file`, `fs_read_image`), which take as long as the
+/// file is big.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn fs_copy_path(state: State<'_, AppState>, from: String, to: String) -> Result<(), String> {
     let workspace = state.workspace.clone();
@@ -539,8 +564,10 @@ mod dispatch_tests {
     /// runs-off-the-event-loop-thread).
     ///
     /// There are two ways to get off that thread and both count: `async` in
-    /// the attribute, which moves a synchronous body to the blocking pool, and
-    /// a genuinely `async fn`, whose asyncness the macro detects by itself.
+    /// the attribute, which moves a synchronous body to one of the async
+    /// runtime's worker threads (not the blocking pool), and a genuinely
+    /// `async fn`, whose asyncness the macro detects by itself. Which of the
+    /// `async fn`s hand their work to the blocking pool is checked below.
     fn commands(src: &str) -> Vec<(String, String, bool)> {
         let lines: Vec<&str> = src.lines().collect();
         let mut found = Vec::new();
@@ -609,11 +636,23 @@ mod dispatch_tests {
     /// that. The same for the two the pointer reaches in a terminal's output,
     /// `fs_path_kinds` and `fs_reveal_path`: a name on a slow drive waits —
     /// and for `git_branch`, asked about every terminal's folder, and
-    /// `project_commands_read`, asked on every change under `.nexterm`.
+    /// `project_commands_read`, asked on every change under `.nexterm`. And
+    /// for the reads of a whole file, `fs_read_file` (up to 50 MB) and
+    /// `fs_read_image` (up to 20 MB, then encoded), which take as long as the
+    /// file is big.
     #[test]
     fn the_copy_and_the_listing_run_on_the_blocking_pool() {
         let src = source();
-        for name in ["fs_copy_path", "fs_list_files", "fs_path_kinds", "fs_reveal_path", "git_branch", "project_commands_read"] {
+        for name in [
+            "fs_copy_path",
+            "fs_list_files",
+            "fs_path_kinds",
+            "fs_reveal_path",
+            "git_branch",
+            "project_commands_read",
+            "fs_read_file",
+            "fs_read_image",
+        ] {
             // By line, so a checkout with CRLF endings reads the same, and
             // from a line that starts with the signature, so this test's own
             // text is never taken for it.
@@ -675,7 +714,7 @@ mod dispatch_tests {
 /// passed to `write_file` as a name still free.
 #[cfg(test)]
 mod entry_tests {
-    use super::{copy_in, create_in, delete_in, image_in, rename_in, size_in, write_in};
+    use super::{copy_in, create_in, delete_in, image_in, read_in, rename_in, size_in, write_in};
     use crate::fs::Workspace;
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -1141,6 +1180,42 @@ mod entry_tests {
         let none_open = crate::fs::Workspace::new();
         for path in [s(&root.join("pics").join("logo.png")), "pics/logo.png".to_string(), s(&outside.join("x.png"))] {
             assert_eq!(image_in(&none_open, &path).unwrap_err(), "No folder is open", "{path}");
+        }
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    /// `read_in`, which `fs_read_file` runs on the blocking pool, confines
+    /// as `confined` did before: inside the open folder, by a relative or an
+    /// absolute path, and nowhere else.
+    #[test]
+    fn a_text_file_is_read_inside_the_open_folder_and_nowhere_else() {
+        let (workspace, root) = open_folder("text");
+        let outside = outside_folder("text");
+        write_at(&root.join("docs").join("notes.md"), b"# notes\n");
+        let outside_name = outside.file_name().unwrap().to_string_lossy().to_string();
+
+        for spelling in ["docs/notes.md".to_string(), s(&root.join("docs").join("notes.md")), "docs/../docs/notes.md".to_string()] {
+            let text = read_in(&workspace, &spelling).unwrap_or_else(|e| panic!("{spelling}: {e}"));
+            assert_eq!(text, "# notes\n", "{spelling}");
+        }
+
+        // The file outside is text `fs_read_file` would open.
+        for escape in [
+            format!("../{outside_name}/secret.txt"),
+            format!("docs/../../{outside_name}/secret.txt"),
+            s(&outside.join("secret.txt")),
+        ] {
+            let err = read_in(&workspace, &escape).unwrap_err();
+            assert!(err.contains("outside the workspace root"), "{escape}: {err}");
+        }
+        let err = read_in(&workspace, "docs/missing.md").unwrap_err();
+        assert!(err.starts_with("File not found"), "{err}");
+
+        // With no folder open there is nothing to confine to.
+        let none_open = crate::fs::Workspace::new();
+        for path in [s(&root.join("docs").join("notes.md")), "docs/notes.md".to_string()] {
+            assert_eq!(read_in(&none_open, &path).unwrap_err(), "No folder is open", "{path}");
         }
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&outside);

@@ -22,6 +22,9 @@ import { durationLabel, isFailure } from './tabActivity.js';
 import { aggregateProgress } from './terminalProgress.js';
 import { bellText } from './attention.js';
 import { sanitizeText, BODY_MAX, TITLE_MAX } from './programNotifications.js';
+// A cycle (programStatus.js reads `agentRuns` here): only ever called, never
+// read while the modules load.
+import { blockedKindLabel, blockedKindOf } from './programStatus.js';
 
 // ---- One state per terminal --------------------------------------------------
 
@@ -58,6 +61,26 @@ const IDLE = status('idle', 'Idle', STATUS_GLYPHS.idle);
 const RUNNING = status('running', 'Running', STATUS_GLYPHS.running);
 const FAILED = status('failed', 'Failed', STATUS_GLYPHS.failed);
 
+/** One Blocked state per kind, made the first time it is shown (see the import). */
+const BLOCKED = new Map();
+
+/**
+ * Blocked (OSC 7501, programStatus.js): the agent asked you something and
+ * waits for the answer — in the waiting group, glyph and all, its word what it
+ * asks ("Needs approval", "Question", "Sign-in needed", "Blocked" for no kind),
+ * with `blocked: true` and its `kind`. Never its message (Q3): that is the
+ * hover card's alone. The same kind is the same object.
+ */
+function blockedStatus(kind) {
+  const known = blockedKindOf(kind);
+  let shown = BLOCKED.get(known);
+  if (!shown) {
+    shown = status('waiting', blockedKindLabel(known), STATUS_GLYPHS.waiting, { blocked: true, kind: known });
+    BLOCKED.set(known, shown);
+  }
+  return shown;
+}
+
 /** A whole percentage, 0–100, or null when there is none to show. */
 function percent(value) {
   if (typeof value !== 'number' || !Number.isFinite(value)) return null;
@@ -74,8 +97,11 @@ function withValue(base, value) {
  * What terminal `tab` is doing, as one state — the first of these that holds:
  *
  *   exited    its shell is gone; the scrollback is all that is left
+ *   waiting   Claude Code's status report says it is blocked on you (OSC
+ *             7501): named by what it asks, "Needs approval", "Question",
+ *             "Sign-in needed" (`blocked: true`, its `kind`)
  *   waiting   it has unread entries in the bell — stage 1's signal, and
- *             nothing else ever means waiting
+ *             nothing else that a terminal says of itself means waiting
  *   error     its program's bar says error (with the amount it got to)
  *   progress  its program's bar, with its amount — "Paused" for a warning
  *   working   Claude Code's title says it is working (◐ ◑ ◒ ◓)
@@ -98,8 +124,9 @@ function withValue(base, value) {
  *
  * `unread` is the tab's unread count, `progress` its bar (`{ state, value }`,
  * or null), `activity` its entry in the store's `agentActivity` map
- * (`{ state: 'working'|'idle', since }`, or null for unknown). Returns `{ state, word, glyph }`, plus `value` (0–100) when a bar
- * has an amount and `paused: true` for a warning. Frozen.
+ * (`{ state: 'working'|'idle'|'blocked', since, kind? }`, or null for unknown). Returns `{ state, word, glyph }`, plus `value` (0–100) when a bar
+ * has an amount, `paused: true` for a warning, and `blocked: true` with its
+ * `kind` for Blocked. Frozen.
  */
 export function terminalStatus(tab, options) {
   if (!tab) return NONE;
@@ -107,6 +134,7 @@ export function terminalStatus(tab, options) {
   const progress = options?.progress ?? null;
   const activity = options?.activity?.state ?? null;
   if (tab.exited) return EXITED;
+  if (activity === 'blocked' && tab.agent?.kind === 'claude' && agentRuns(tab)) return blockedStatus(options.activity.kind);
   if (typeof unread === 'number' && unread > 0) return WAITING;
   switch (progress?.state) {
     case 'error':
@@ -184,9 +212,10 @@ const wallTime = (t) => (typeof t === 'number' && Number.isFinite(t) && t > 0 ? 
  *   working, idle  `activity.since`, when the activity is that very state
  *                  (Claude Code's title said so, agentActivity.js)
  *   waiting        `activity.since` while the activity is idle: the agent
- *                  stopped and waits for you, and has since that moment; a
- *                  Waiting with no idle activity (a bell, a program's
- *                  message) has no start the store knows
+ *                  stopped and waits for you, and has since that moment —
+ *                  or blocked (OSC 7501): it asked, at that moment; a
+ *                  Waiting with no idle or blocked activity (a bell, a
+ *                  program's message) has no start the store knows
  *   running        `tab.runStartedAt`: the agent is the command that runs —
  *                  OpenCode, which says nothing of its state in its title
  *
@@ -201,7 +230,7 @@ export function elapsedSince(tab, status, { activity = null, agentRow = false } 
     case 'idle':
       return activity?.state === status.state ? wallTime(activity.since) : null;
     case 'waiting':
-      return activity?.state === 'idle' ? wallTime(activity.since) : null;
+      return activity?.state === 'idle' || activity?.state === 'blocked' ? wallTime(activity.since) : null;
     case 'running':
       return wallTime(tab.runStartedAt);
     default:

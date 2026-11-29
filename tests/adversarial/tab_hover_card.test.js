@@ -785,6 +785,41 @@ describe('The tab hover card, mounted (B12 review)', () => {
     });
   });
 
+  test('HC-65: the row drawn again while a card waits to open — the same chip elements, the terminal store changed — keeps the wait: the card opens 600 ms after the pointer came, not later and not never (bundle 4 review-c3 R1)', async () => {
+    const ui = await loadCard();
+    const seen = { current: null };
+    const Strip = stripOf(ui, seen);
+    let draws = 0;
+    // The row as a pane draws it: again with every change of the terminal store's notifications.
+    function Row({ ids }) {
+      useTerminalStore((s) => s.notifications);
+      draws += 1;
+      return h(Strip, { ids });
+    }
+    await withTabs([tab({ id: 'a' }), tab({ id: 'b', sessionId: 'sess-2' })], async (p) => {
+      p.render(h(Row, { ids: ['a', 'b'] }));
+      await letItRun();
+      const chip = p.document.querySelector('[data-tab-chip="b"]');
+      const start = performance.now();
+      await pointTo(p, 'b');
+      await letItRun(300);
+      // About 300 ms on: the row drawn again with the same ids (a new array) and epoch, and terminal b notified.
+      const before = draws;
+      p.render(h(Row, { ids: ['a', 'b'] }));
+      useTerminalStore.setState({ notifications: [{ id: 'n1', tabId: 'b', title: 'build', read: false, at: 1 }] });
+      await letItRun();
+      assert.ok(draws >= before + 2, `setup: the row was drawn again for the render and for the store (${draws - before})`);
+      assert.equal(p.document.querySelector('[data-tab-chip="b"]'), chip, 'setup: the same chip element');
+      // Not open yet: looked at only while the clock is short of 600 ms, so a slow machine does not fail it.
+      if (performance.now() - start < HOVER_CARD_OPEN_MS - 50) assert.equal(p.document.querySelector('[data-hover-card]'), null, 'the redraw opened the card early');
+      // 600 ms after the pointer came, and a margin: a redraw that restarted the wait opens it near 900 ms, one that dropped it never.
+      await letItRun(Math.max(0, start + HOVER_CARD_OPEN_MS + 50 - performance.now()));
+      assert.equal(cardOn(p, 'b'), true, 'the card was not open 600 ms after the pointer came');
+      assert.equal(seen.current.shownId, 'b');
+      p.unmount();
+    });
+  });
+
   test('HC-63: a chip element replaced while it had keyboard focus (it hears no blur): the new chip\'s card, opened by the pointer, goes when the pointer leaves', async () => {
     const ui = await loadCard();
     const seen = { current: null };
@@ -904,5 +939,50 @@ describe('The tab hover card, mounted (B12 review)', () => {
       if (had) globalThis.ResizeObserver = before;
       else delete globalThis.ResizeObserver;
     }
+  });
+});
+
+// ---- Bundle 6 (B1): what an agent's status report says (OSC 7501) -----------
+
+import { tabHoverCardRows as cardRowsOf, cardMessage, CARD_ERROR_DETAIL } from '../../src/lib/tabHoverCard.js';
+import { programStatusMessage as reportMessage, PROGRAM_STATUS_MESSAGE_MAX as REPORT_MAX } from '../../src/lib/programStatus.js';
+
+describe('Tab hover card: the agent\'s status report (bundle 6, B1, AC5)', () => {
+  const TOKEN6 = 'ghp_' + 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8';
+  const HOSTILE6 = `Allow \u{1b}]0;pwned\u{7} Bash(\u{202e}rm -rf build\u{202c}) \u{9b}31m \u{2066}${TOKEN6}\u{2069}\u{200b} ${'y'.repeat(400)}`;
+  const claudeTab = { id: 't6', title: 'Claude', cwd: '/w', sessionId: 's6', agent: { kind: 'claude', sessionId: null }, agentTyped: { sessionId: 's6' }, running: true };
+  const entry = (state, extra = {}) => ({ state, since: 1_000, kind: null, message: HOSTILE6, error: false, ...extra });
+  const rowOf = (rows, key) => rows.find((r) => r.key === key);
+
+  test('HC-B6-1: blocked shows its kind on the status row and the message cleaned, masked and cut to 200 on a row of its own', () => {
+    for (const [kind, label] of [['permission', 'Needs approval'], ['question', 'Question'], ['auth', 'Sign-in needed']]) {
+      const rows = cardRowsOf(claudeTab, { activity: entry('blocked', { kind }), now: 61_000 });
+      const status = rowOf(rows, 'status');
+      assert.ok(status.text.startsWith(`Claude Code \u{00B7} ${label}`), status.text);
+      assert.equal(status.state, 'waiting');
+      assert.ok(!status.text.includes('Allow'), 'the message is not on the status row');
+      const message = rowOf(rows, 'message');
+      assert.ok(message, kind);
+      assert.equal(rows.indexOf(message), rows.indexOf(status) + 1, 'right under the state');
+      assert.ok(message.text.length <= REPORT_MAX && message.text.length > 100, message.text);
+      assert.ok(!/[\u0000-\u001f\u007f-\u009f\u061c\u200b\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(message.text), JSON.stringify(message.text));
+      assert.ok(!message.text.includes(TOKEN6) && !message.text.includes('a1B2c3D4e5F6'), message.text);
+      assert.ok(message.text.startsWith('Allow ]0;pwned Bash(rm -rf build)'), message.text);
+      assert.equal(message.text, reportMessage(HOSTILE6).replace(/\u{200b}/gu, ''));
+    }
+  });
+
+  test('HC-B6-2: working and idle show their message too; none, an empty one, no agent or the title path show no row; an error says so', () => {
+    assert.equal(rowOf(cardRowsOf(claudeTab, { activity: entry('working', { message: 'Running the tests' }) }), 'message').text, 'Running the tests');
+    assert.equal(rowOf(cardRowsOf(claudeTab, { activity: entry('idle', { message: 'All 14 pass' }) }), 'message').text, 'All 14 pass');
+    for (const activity of [entry('blocked', { message: null }), entry('blocked', { message: '\u{7}\u{202e} ' }), { state: 'working', since: 1 }, null]) {
+      assert.ok(!rowOf(cardRowsOf(claudeTab, { activity }), 'message'), JSON.stringify(activity));
+    }
+    const shell = { ...claudeTab, agent: null, agentTyped: null };
+    assert.ok(!rowOf(cardRowsOf(shell, { activity: entry('blocked', { kind: 'question' }) }), 'message'), 'no agent: no message');
+    assert.equal(cardMessage({ message: 42 }), '');
+    const failed = rowOf(cardRowsOf(claudeTab, { activity: entry('idle', { error: true, message: null }) }), 'status');
+    assert.ok(failed.text.includes(`Idle ${CARD_ERROR_DETAIL}`), failed.text);
+    assert.ok(!rowOf(cardRowsOf(claudeTab, { activity: entry('idle', { message: null }) }), 'status').text.includes(CARD_ERROR_DETAIL));
   });
 });

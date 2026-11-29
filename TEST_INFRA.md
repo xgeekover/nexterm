@@ -237,7 +237,16 @@ checked at five levels, each covering what the one before it cannot:
   preview's round stops, and checks that the answer is not kept: the image
   is sized again, read again and drawn new; it also checks that a plan short
   of a forgotten size prunes no picture. ML-18 checks that an image a grown
-  read lets back under 50 MB is read and drawn in the same round. MP-15
+  read lets back under 50 MB is read and drawn in the same round. ML-19
+  answers a grown read while another image's size is still to come and
+  checks that only its size is kept, not its picture: it is read again once
+  every size is in. ML-21 answers, in that window, the read of an image the
+  last full plan left out, and checks that its picture is not kept: it is
+  read again once a plan lets it back in. ML-22 checks that a round whose
+  size answers come after a change on disk forgot another size plans and
+  reads nothing. The rule they check: a picture is kept only while the last
+  full plan reads it, none bigger than the size that plan counted, so what
+  is kept never passes 50 MB. MP-15
   checks that whoever asked before a read was marked stale gets
   `{ status: 'stale' }`, never its answer. The render suite (RN-247 and later) draws every element and
   state with `renderToStaticMarkup`; RN-264 checks that only an SVG's image
@@ -283,6 +292,57 @@ node tests/adversarial/runner.js
 the test's own event loop, and a server living there could not answer the
 page while `agent-browser open` waits for it. Any suite that brings its own
 server through `openHarness`'s `serve` option needs to do the same.
+
+### Claude Code's status reports (OSC 7501)
+
+The Program Status channel (README *Claude Code's own status report*) is
+tested in three places, none of which runs Claude Code:
+
+- **The backend** — `cargo test` in `src-tauri`. `pty::program_status`
+  holds the grammar, the limits, base64 and control characters, the reply
+  constant, the once-a-second answer, the setting, and a log that gives only
+  lengths. `pty::osc` feeds the reader's scanner a question ended by BEL and
+  by ST, a report split at every byte, bodies at, over and far over the
+  4087-byte cap, and the carry bound, and checks the bytes still go to xterm
+  unchanged. `pty::manager` checks one answer per question, written before
+  the rest of that read is queued, none within 1 s and none with the
+  setting off, and the JSON of `pty-program-status` and
+  `pty-program-status-reset`.
+- **The page** — `tests/adversarial/program_status.test.js`, registered
+  after `agent_activity` in `runner.js`. PS-01 to PS-05 test the pure
+  module (`src/lib/programStatus.js`): the mapping, the trust gate, the
+  message cleaning and the conversation title. PS-10 to PS-31 test the
+  store: refusals, done at once, writes and their throttle, the title path
+  as the fallback and every way back to it, and the setting and its push to
+  the backend. PS-40 to PS-44 test the notes: the bodies, once per turn and
+  kind, who is told, and the separate rate limit. `agent_activity.test.js`
+  is unchanged and still passes, so the title path is as it was. The
+  consumers have their own cases: TS-40 and TS-41 (`terminal_status`),
+  HC-B6-1 and HC-B6-2 (`tab_hover_card`), KA-50 (`keep_awake`), CD-90
+  (`control_dispatcher`), SW-B6-01 (`settings_window`) and RN-265 in the
+  render suite.
+- **The CLI** — `cargo test` in `src-tauri/cli`: `wait.rs` ends on a
+  reported block with exit 7 and the kind, and `guide.rs` and `usage.rs`
+  check the words.
+- **What the real Claude Code sent** — `tests/fixtures/claude-2.1.332-osc7501.json`
+  holds every title and OSC 7501 sequence Claude Code 2.1.332 wrote in one
+  scripted session with its probe answered, in order, with its times and
+  terminators (recorded 2026-11-28 outside NexTerm, with a pty recorder that
+  played the terminal); `claude-2.1.332-titles-unanswered.json` holds the
+  titles of the same run unanswered. `pty::osc`'s `claude_2_1_332_*` tests
+  rebuild the bytes and read them as one read, cut in two at every byte up
+  to the question, and one byte at a time: every report decoded into the
+  fields the recorder wrote down, the probe as the query, titles unchanged,
+  and the prompt after `/exit` sent on as the reset. PS-50 to PS-53 in
+  `program_status.test.js` replay the same sequences into the store in time
+  order, and PS-54 tests the one report believed with no `app`, the root
+  `clear` Claude Code sends as it quits. To update the fixtures for a newer
+  Claude Code, record a session the same way, keep the order, times and
+  bytes, and replace the chat with test text.
+
+What Claude Code does in NexTerm itself — the answer reaching it, tmux,
+ssh and Windows' ConPTY — is checked by hand: README H19–H23 and
+[WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V76.
 
 ## Adding a test
 

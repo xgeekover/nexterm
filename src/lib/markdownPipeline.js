@@ -1,10 +1,9 @@
 /**
  * A Markdown preview tab (Orca bundle 5, B3): Markdown text in, a safe hast
- * tree out — the half of react-markdown that parses, run in the Markdown
+ * tree out — the half of the preview that parses, run in the Markdown
  * worker (markdownWorker.js) and never on the window's thread (OQ-B3g,
  * 2026-11-24). The window draws what comes out with hast-util-to-jsx-runtime
- * (MarkdownPreview.jsx, step P7), as react-markdown's own `Markdown` does
- * after its `post` step.
+ * (MarkdownPreview.jsx, step P7).
  *
  * The parser (micromark, under remark-parse) takes seconds to minutes on a
  * few hundred kilobytes of hostile text, before any plugin runs; the worker
@@ -22,10 +21,10 @@
  *        plugin: raw HTML as literal text, links and images classified,
  *        heading ids, nesting flattened) → remark-rehype, never with
  *        `allowDangerousHtml`;
- *     4. `safeHast`: the URL rule and an allow-list, by hand. react-markdown's
- *        `post` reads its URL attributes from html-url-attributes; this
- *        keeps only what the preview draws instead (below), so an attribute
- *        nobody listed never reaches the markup, whatever put it there.
+ *     4. `safeHast`: the URL rule and an allow-list, by hand. Rather than a
+ *        list of the attributes that hold a URL (html-url-attributes), it
+ *        keeps only what the preview draws (below), so an attribute nobody
+ *        listed never reaches the markup, whatever put it there.
  *        Past MARKDOWN_MAX_ELEMENTS elements it stops building and throws a
  *        RangeError named MARKDOWN_TOO_COMPLEX_ERROR: the window's thread
  *        would take too long to draw the tree (the preview says "Too complex

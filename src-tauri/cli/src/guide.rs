@@ -39,7 +39,7 @@ NEXTERM_CONTROL and NEXTERM_CONTROL_TOKEN. Check its exit status:
      again later, or skip the call
   6  wait timed out: wait again, or tell the user
   7  wait found the terminal blocked on a person (a question, a
-     permission prompt): tell the user
+     permission prompt, a sign-in): tell the user
   8  wait: the terminal exited or was closed before it was idle
 
 This guide needs no NexTerm and changes nothing. The exact flags of a
@@ -217,14 +217,24 @@ opened (one it did not open is exit 4); never self (exit 2).
      its shell has exited or it was closed.
   6  timed out: --timeout passed first (default 10m, at most 24h, 0 for
      no limit). Wait again, or tell the user.
-  7  blocked: an unread notification while its agent is not idle, such
-     as a question or a permission prompt only a person can answer. Tell
-     the user.
+  7  blocked: its agent reported it is blocked on you (OSC 7501), or an
+     unread notification while its agent is not idle: a question, a
+     permission prompt or a sign-in only a person can answer. Tell the
+     user.
   8  it exited or was closed before it was idle (--for idle only).
 
 It prints one line, on stdout for 0 and on stderr for 6, 7 and 8. --json
 prints one object on stdout instead: target, outcome (idle, exited,
-closed, blocked, timed_out), status and waited_ms.
+closed, blocked, timed_out), status and waited_ms; a blocked one adds
+kind: permission, question, auth or null.
+
+Claude Code that reports its own state (OSC 7501, Settings > Terminal,
+on by default) is a 7 the moment it asks: list shows its activity as
+blocked and its activity_kind as permission (it needs your approval),
+question or auth (it needs a sign-in), and wait says which (\"needs
+approval\", \"asks a question\", \"sign-in needed\"). Without such a
+report (an older Claude Code, the setting off, tmux) only what follows
+holds.
 
 What it cannot see. Blocked comes only from what NexTerm hears: an unread
 notification, and Claude Code's working or idle title. A permission
@@ -521,7 +531,7 @@ mod tests {
         for (code, means) in [
             (exit::OK, "idle: it stayed settled"),
             (exit::TIMED_OUT, "timed out: --timeout passed first"),
-            (exit::BLOCKED, "blocked: an unread notification while its agent is not idle"),
+            (exit::BLOCKED, "blocked: its agent reported it is blocked on you (OSC 7501), or an\n     unread notification while its agent is not idle"),
             (exit::ENDED, "it exited or was closed before it was idle (--for idle only)"),
         ] {
             assert!(body.contains(&format!("\n  {code}  {means}")), "{code}: {body}");
@@ -532,6 +542,15 @@ mod tests {
         assert!(body.contains("one line, on stdout for 0 and on stderr for 6, 7 and 8"), "{body}");
         assert!(body.contains("prints one object on stdout instead: target, outcome (idle, exited,\nclosed, blocked, timed_out), status and waited_ms"), "{body}");
         assert!(body.contains("never reads the\nscreen, so it needs only \"Let programs in terminals control NexTerm\""), "{body}");
+        // Blocked from Claude Code's own report (OSC 7501, bundle 6): the
+        // kind, in list's words and in wait's (wait.rs `blocked_reason`).
+        assert!(body.contains("a blocked one adds\nkind: permission, question, auth or null."), "{body}");
+        assert!(body.contains("list shows its activity as\nblocked and its activity_kind as permission"), "{body}");
+        let said = body.split_whitespace().collect::<Vec<_>>().join(" ");
+        for kind in ["permission", "question", "auth"] {
+            let why = crate::wait::blocked_reason(Some(kind));
+            assert!(said.contains(&format!("\"{why}\"")), "{kind}: {body}");
+        }
         // What it cannot see: blocked needs a notification NexTerm heard and a
         // title that is not idle; other agents have no activity; 200 rows.
         assert!(body.contains("Kitty notifications, OSC 99, or a PermissionRequest hook"), "{body}");

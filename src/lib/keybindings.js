@@ -379,6 +379,15 @@ export const COMMANDS = {
     menuId: null,
     run: (ctx) => ctx.sendFileToAgent?.(),
   },
+  // Open Markdown Preview (Orca bundle 5, F-B3-8; workbenchCommands.js
+  // `openMarkdownPreviewActive`): a palette command with no chord of its own
+  // (the human's decision) that a user may bind in Settings, as Send File to
+  // Agent; no place in the native menu, and not claimed over a terminal.
+  'open-markdown-preview': {
+    title: 'Open Markdown Preview',
+    menuId: null,
+    run: (ctx) => ctx.openMarkdownPreview?.(),
+  },
   'search-in-files': {
     title: 'Search in Files',
     // The terminal has no use for ⇧⌘F, and off macOS Ctrl+Shift+F is not a

@@ -572,3 +572,58 @@ describe('Settings: Show CPU and Memory (bundle 4, B8)', () => {
     assert.match(src, /const values = \{[^}]*\n    terminalShowResources,\n/);
   });
 });
+
+describe('Settings: Read Agent Status from the Program (bundle 6, B1)', () => {
+  test('SW-B6-01: one checkbox row in the terminal section, right after Notifications from Programs, on by default, saying what answering changes and what off does', async () => {
+    const buildItems = await exported('buildItems');
+    const { SETTINGS_DEFAULTS } = await import('../../src/stores/settingsStore.js');
+    const { fuzzyMatch } = await import('../../src/lib/utils.js');
+    for (const mac of [true, false]) {
+      const items = buildItems('', [], '', null, { mac });
+      const rows = items.filter((r) => r.key === 'terminalProgramStatus' || r.id === 'terminalProgramStatus');
+      assert.equal(rows.length, 1, `one row for the setting (mac: ${mac})`);
+      const [row] = rows;
+      assert.deepEqual(
+        [row.id, row.section, row.key, row.control, row.title, row.settingKey],
+        ['terminalProgramStatus', 'terminal', 'terminalProgramStatus', 'checkbox', 'Read Agent Status from the Program (OSC 7501)', 'terminal.integrated.programStatus']
+      );
+      const at = items.indexOf(row);
+      assert.equal(items[at - 1]?.key, 'terminalProgramNotifications', 'right after Notifications from Programs');
+      // Notify When an Agent Is Done keeps its place, right before Notifications from Programs (RN-219).
+      assert.equal(items[at - 2]?.key, 'terminalAgentDoneAfterSeconds');
+      for (const words of [
+        /^Claude Code 2\.1\.295 and later ask, as they start, whether the terminal reads their status reports \(OSC 7501\)\./,
+        /On, NexTerm answers/,
+        /working/,
+        /blocked — it needs your approval, an answer or a sign-in —/,
+        /when its turn is done/,
+        /no longer puts its status mark \(◐ ✳\) in the window title/,
+        /A Claude Code that does not ask is read from its title, as before\./,
+        /over ssh drops its title mark too/,
+        /Off, NexTerm does not answer and goes back to reading the title\.$/,
+      ]) {
+        assert.match(row.description, words);
+      }
+      // The window's search reads the title, the words and the key; no list of its own to register in.
+      assert.ok(fuzzyMatch('osc 7501', row.title), 'found by "osc 7501"');
+      assert.ok(fuzzyMatch('agent status', row.title), 'found by "agent status"');
+      assert.ok(fuzzyMatch('programStatus', row.settingKey), 'found by its key');
+      // Notify When an Agent Is Done says it also turns the blocked note on and off, with no threshold.
+      const done = items.find((r) => r.key === 'terminalAgentDoneAfterSeconds');
+      for (const words of [
+        /once it has worked at least this many seconds\./,
+        /\(Read Agent Status from the Program\)/,
+        /the moment Claude Code is blocked — it needs my approval, an answer or a sign-in — however long it has worked\./,
+        /0 turns both off\./,
+        /Needs no Claude Code setting\.$/,
+      ]) {
+        assert.match(done.description, words);
+      }
+    }
+    assert.equal(SETTINGS_DEFAULTS.terminalProgramStatus, true, 'on by default (Q1)');
+    // The window hands the row its value.
+    const src = readFileSync(new URL('../../src/components/common/SettingsWindow.jsx', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+    assert.match(src, /const terminalProgramStatus = useSettingsStore\(\(s\) => s\.terminalProgramStatus\);/);
+    assert.match(src, /const values = \{[^}]*\n    terminalProgramStatus,\n/);
+  });
+});

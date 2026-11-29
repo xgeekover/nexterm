@@ -56,6 +56,7 @@ import { sanitizeStartupCommand } from './startupCommands.js';
 import { isNetworkPath } from './terminalLinks.js';
 import { expandHome } from './paths.js';
 import { agentRuns, terminalStatus } from './terminalStatus.js';
+import { blockedKindOf } from './programStatus.js';
 import { unreadCountByTab } from './attention.js';
 import { utf8Length } from './scrollbackSnapshot.js';
 import { displayTitle, nexTermTitle } from './tabTitle.js';
@@ -179,9 +180,16 @@ const listedTitle = (tab) => (tab ? displayTitle(tab) : '');
  */
 const loggedTitle = (tab) => (tab ? nexTermTitle(tab) : '');
 
-/** What `list` says Claude Code in a terminal is doing, as the store last saw it: 'working', 'idle', or null — never anything else. */
-const LISTED_ACTIVITY = new Set(['working', 'idle']);
+/**
+ * What `list` says Claude Code in a terminal is doing, as the store last saw
+ * it: 'working', 'idle', 'blocked' (its own status report, OSC 7501: it waits
+ * for you), or null — never anything else.
+ */
+const LISTED_ACTIVITY = new Set(['working', 'idle', 'blocked']);
 const listedActivity = (record) => (LISTED_ACTIVITY.has(record?.state) ? record.state : null);
+
+/** With 'blocked', what it waits for — 'permission', 'question' or 'auth' (`blockedKindOf`) — else null. */
+const listedActivityKind = (record) => (record?.state === 'blocked' ? blockedKindOf(record.kind) : null);
 
 /** A path in an error message: the caller's own text, but short and on one line. */
 const shown = (path) => {
@@ -446,8 +454,10 @@ export function createControlDispatcher({
             progress: state.progress?.[id] ?? null,
             activity: state.agentActivity?.[id] ?? null,
           }).state,
-          // Claude Code's own 'working' or 'idle' (agentActivity), or null.
+          // Claude Code's own 'working', 'idle' or 'blocked' (agentActivity), or null.
           activity: listedActivity(state.agentActivity?.[id]),
+          // A blocked one's kind (OSC 7501, bundle 6), or null. Never its message.
+          activity_kind: listedActivityKind(state.agentActivity?.[id]),
           self: id === caller.id,
           child: kids.has(id),
         };

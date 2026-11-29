@@ -1,8 +1,11 @@
 /**
  * Markdown preview tabs (Orca bundle 5, B3), the safe model:
  * src/lib/markdownPreview.js, alone and with the remark plugin run through
- * the parser react-markdown uses (unified + remark-parse + remark-gfm; those
- * three are imported here only, never in src/).
+ * the parser the preview's worker uses (unified + remark-parse + remark-gfm,
+ * which in src/ only markdownPipeline.js imports: MW-40). The rendered
+ * markup is the shipped pipeline's: `markdownToHast` (markdownPipeline.js),
+ * drawn with hast-util-to-jsx-runtime as MarkdownPreview.jsx draws it, less
+ * its components (`render`).
  *
  *   AC-B3-3  links: http(s) external with addressToOpen's address, `#x` an
  *            anchor, a relative path inside the folder a file (backslashes,
@@ -25,9 +28,9 @@
  *   urlTransform: no URL in the markup but `#…` (MP-60..61)
  */
 import { readFileSync } from 'node:fs';
-import { createElement } from 'react';
+import { toJsxRuntime } from 'hast-util-to-jsx-runtime';
 import { renderToStaticMarkup } from 'react-dom/server';
-import Markdown from 'react-markdown';
+import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
 import remarkGfm from 'remark-gfm';
 import remarkParse from 'remark-parse';
 import remarkRehype from 'remark-rehype';
@@ -36,6 +39,7 @@ import { describe, test, assert } from '../e2e/harness/testFramework.js';
 import { addressToOpen, hyperlinkTitle } from '../../src/lib/openExternal.js';
 import { IMAGE_MAX_BYTES } from '../../src/lib/imagePreview.js';
 import { MARKDOWN_PREVIEW_MAX_BYTES as STORE_MAX_BYTES } from '../../src/stores/editorStore.js';
+import { markdownToHast } from '../../src/lib/markdownPipeline.js';
 import {
   HEADING_ID_PREFIX,
   HEADING_SLUG_FALLBACK,
@@ -118,18 +122,24 @@ function model(text, options = AT) {
   return { tree, images };
 }
 
-/** `text` as far as hast: the tree react-markdown turns into elements. */
+/**
+ * `text` as far as hast, before `safeHast`: remark-rehype's tree, here even
+ * with `allowDangerousHtml`, which markdownPipeline.js never sets.
+ */
 function toHast(text, options = AT) {
   const processor = unified().use(remarkParse).use(remarkGfm).use(remarkMarkdownPreview, options).use(remarkRehype, { allowDangerousHtml: true });
   return processor.runSync(processor.parse(text));
 }
 
-/** `text` rendered by react-markdown as the preview renders it, without its components. */
+/**
+ * `text` rendered as the preview renders it, without its components: the
+ * worker's `markdownToHast` (bound, parsed, `safeHast`), then
+ * hast-util-to-jsx-runtime with `drawMarkdownHast`'s options
+ * (MarkdownPreview.jsx) less `components`, then static markup.
+ */
 function render(text, options = AT) {
-  return renderToStaticMarkup(createElement(Markdown, {
-    remarkPlugins: [remarkGfm, [remarkMarkdownPreview, options]],
-    urlTransform: markdownUrlTransform,
-  }, text));
+  const { hast } = markdownToHast(text, options);
+  return renderToStaticMarkup(toJsxRuntime(hast, { Fragment, jsx, jsxs, ignoreInvalidStyle: true, passKeys: true, passNode: true }));
 }
 
 /** The link nodes of a model, in order. */
@@ -839,7 +849,7 @@ describe('Markdown preview: raw HTML is literal text (F-B3-3)', () => {
     for (const tag of ['script', 'img', 'iframe', 'details', 'summary', 'svg', 'b', 'i', 'a']) assert.ok(!tags.has(tag), `no <${tag}> element`);
   });
 
-  test('MP-51: rendered by react-markdown, none of it is an element; all of it is escaped text in the dimmed element', () => {
+  test('MP-51: rendered as the preview renders it, none of it is an element; all of it is escaped text in the dimmed element', () => {
     const markup = render(HOSTILE_HTML);
     for (const bad of ['<script', '<iframe', '<details', '<summary', '<svg', '<img', '<b ', '<i>', '<!--']) {
       assert.ok(!markup.includes(bad), `${bad} in ${markup}`);
@@ -886,7 +896,12 @@ describe('Markdown preview: the urlTransform (no URL but #…)', () => {
     }
     assert.ok(markup.includes('<a data-link="external" data-target="https://example.com/">e</a>'));
     assert.ok(markup.includes('<a data-link="file" data-target="/w/docs/guide.md">f</a>'));
-    assert.ok(markup.includes('<a href="#md-top" data-link="anchor" data-target="md-top">t</a>'));
+    // In any order (safeHast adds `href` last): exactly these attributes, these values, the text `t`.
+    const anchors = [...markup.matchAll(/<a((?:\s[^>]*)?)>t<\/a>/g)].map((match) => match[1]);
+    assert.equal(anchors.length, 1, `one <a …>t</a>: ${markup}`);
+    assert.equal(anchors[0].replace(/\s[\w-]+="[^"]*"/g, ''), '', `only name="value" attributes: ${anchors[0]}`);
+    const attributes = [...anchors[0].matchAll(/\s([\w-]+)="([^"]*)"/g)].map((match) => `${match[1]}="${match[2]}"`).sort();
+    assert.deepEqual(attributes, ['data-link="anchor"', 'data-target="md-top"', 'href="#md-top"'], anchors[0]);
     assert.ok(markup.includes('<a data-link="inert">n</a>'), 'a reference to //evil.example');
   });
 });

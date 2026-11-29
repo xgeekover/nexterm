@@ -663,7 +663,7 @@ describe('Control requests: list', () => {
       const rows = answer.result;
       assert.deepEqual(rows.map((r) => r.id), [a, b, c, child]);
       for (const row of rows) {
-        assert.deepEqual(Object.keys(row).sort(), ['active', 'activity', 'agent', 'child', 'cwd', 'group', 'id', 'self', 'status', 'title']);
+        assert.deepEqual(Object.keys(row).sort(), ['active', 'activity', 'activity_kind', 'agent', 'child', 'cwd', 'group', 'id', 'self', 'status', 'title']);
       }
       // Next to status (bundle 4, B2-F7): no Claude Code here, so no activity.
       assert.deepEqual(Object.keys(rows[0]).slice(Object.keys(rows[0]).indexOf('status'), Object.keys(rows[0]).indexOf('status') + 2), ['status', 'activity']);
@@ -698,6 +698,41 @@ describe('Control requests: list', () => {
         assert.deepEqual(await activityOf(), [null, null, null]);
       } finally {
         S.setState({ agentActivity: {} });
+      }
+    });
+  });
+
+  test("CD-90: a blocked Claude Code (OSC 7501, bundle 6) lists activity 'blocked' and its activity_kind — null for any other — never its message; polling it is still one log entry", async () => {
+    await inStore(async () => {
+      const [a, b, c] = await threeTerminals();
+      const { ask } = harness();
+      const listed = async () => {
+        const rows = (await ask(a, 'list', {})).result;
+        return [a, b, c].map((id) => rows.find((r) => r.id === id));
+      };
+      const entry = (state, kind = null, extra = {}) => Object.freeze({ state, since: 5, kind, message: 'Run rm -rf build? ghp_secret', error: false, ...extra });
+      try {
+        for (const kind of ['permission', 'question', 'auth']) {
+          S.setState({ agentActivity: { [a]: entry('blocked', kind), [b]: entry('working'), [c]: entry('idle', null, { error: true }) } });
+          const rows = await listed();
+          assert.deepEqual(rows.map((r) => [r.activity, r.activity_kind]), [['blocked', kind], ['working', null], ['idle', null]], kind);
+          for (const row of rows) assert.ok(!JSON.stringify(row).includes('rm -rf') && !('message' in row), 'no message in a row');
+          assert.deepEqual(Object.keys(rows[0]).slice(Object.keys(rows[0]).indexOf('activity'), Object.keys(rows[0]).indexOf('activity') + 2), ['activity', 'activity_kind']);
+        }
+        // Blocked with no kind, or one the store never writes: null.
+        S.setState({ agentActivity: { [a]: entry('blocked', null), [b]: entry('blocked', 'rm -rf'), [c]: { state: 'working', kind: 'permission' } } });
+        assert.deepEqual((await listed()).map((r) => [r.activity, r.activity_kind]), [['blocked', null], ['blocked', null], ['working', null]]);
+        // The title path's entries have no kind.
+        S.setState({ agentActivity: { [a]: Object.freeze({ state: 'working', since: 1 }), [c]: Object.freeze({ state: 'idle', since: 2 }) } });
+        assert.deepEqual((await listed()).map((r) => r.activity_kind), [null, null, null]);
+        // A program polling a blocked terminal is still one row of the log.
+        S.setState({ agentActivity: { [b]: entry('blocked', 'question') } });
+        useControlLogStore.setState({ entries: [] });
+        for (let i = 0; i < 4; i += 1) assert.equal((await ask(a, 'list', {})).ok, true);
+        assert.deepEqual(useControlLogStore.getState().entries.map((e) => [e.cmd, e.count]), [['list', 4]]);
+      } finally {
+        S.setState({ agentActivity: {} });
+        useControlLogStore.setState({ entries: [] });
       }
     });
   });

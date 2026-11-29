@@ -265,7 +265,7 @@ someone else's bytes, so the rules are about what may never reach the page.
   too, never inline `<svg>`, `<object>`, `<embed>` or `<iframe>`.
 - **Lazy.** Each body is its own chunk, loaded with `React.lazy` the first
   time such a tab is shown, as the Monaco body is. Neither body, nor
-  react-markdown, remark, unified or micromark, is in the first chunk
+  remark, unified or micromark, is in the first chunk
   (WV-06b; MC-C1 for Monaco). The Markdown parser runs in its own worker
   (`markdownWorker.js`), never in the window's thread; a parse still
   running after 5 s is stopped and the preview says *Too complex to

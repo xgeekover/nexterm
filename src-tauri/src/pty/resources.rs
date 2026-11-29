@@ -43,8 +43,10 @@
 //! stale parent id would otherwise over-count. Where a start time cannot be
 //! read, the link stands: so an unreadable orphan whose dead parent's id
 //! went to the shell can add 1 to `processes` and set `partial`, with no
-//! figures — cutting such links would also hide a real `sudo` or elevated
-//! child. Elsewhere an orphan goes to init or launchd, so no parent id is
+//! figures of its own, and whatever runs under it is counted too, with its
+//! figures (its start is compared with the orphan's, which is not known) —
+//! cutting such links would also hide a real `sudo` or elevated child.
+//! Elsewhere an orphan goes to init or launchd, so no parent id is
 //! stale; macOS's start is the wall clock as well, and a clock set back
 //! there would drop real children for nothing, so the rule is Windows's
 //! alone.

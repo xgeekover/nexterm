@@ -206,11 +206,13 @@ and never reads the screen, so it needs only control turned on.
                       24h, 0 for no limit (default: 10m)
 
 Blocked: the terminal is waiting for input while its agent is not idle,
-such as a question or a permission prompt only a person can answer.
+such as a question or a permission prompt only a person can answer, or
+its agent reported it is blocked (OSC 7501): then it says on what.
 
 Prints one line, such as: tab-term-7 is idle after 2m 5s. With --json,
 one object: target, outcome (idle, exited, closed, blocked, timed_out),
-status and waited_ms.
+status and waited_ms, and kind when blocked (permission, question, auth
+or null).
 
 Exit status: 0 done, 6 timed out, 7 blocked, 8 exited or closed before it
 was idle (--for idle); 2, 3, 4 and 5 as for every command.
@@ -312,6 +314,8 @@ mod tests {
         assert!(h.contains("--for exit"), "{h}");
         assert!(h.contains("90 (seconds), 30s, 5m or 1h; at most\n                      24h, 0 for no limit (default: 10m)"), "{h}");
         assert!(h.contains("Blocked: the terminal is waiting for input while its agent is not idle"), "{h}");
+        assert!(h.contains("its agent reported it is blocked (OSC 7501): then it says on what."), "{h}");
+        assert!(h.contains("status and waited_ms, and kind when blocked (permission, question, auth\nor null)."), "{h}");
         assert!(h.contains("Exit status: 0 done, 6 timed out, 7 blocked, 8 exited or closed before it\nwas idle"), "{h}");
         assert!(h.contains("once a second\nand never reads the screen"), "{h}");
         let e = UsageError::of("wait", "wait needs a TARGET: a tab id from 'list', or child:<id>");
