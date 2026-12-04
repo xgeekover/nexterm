@@ -33,11 +33,13 @@ import { useResourceSampler } from './hooks/useResourceSampler.js';
 import { useControlLogStore } from './stores/controlLogStore.js';
 import { useAgentHistoryStore } from './stores/agentHistoryStore.js';
 import { ensureTabMruStarted } from './stores/tabSwitcherStore.js';
+import { terminalLab } from './components/terminal/terminalRegistry.js';
 
 // QA hook: expose stores + the browser mock so tests/scripts can seed state.
-// Only in dev builds or when the page is opened with `?debug`.
+// Only in dev builds or when the page is opened with `?debug`. `lab` is the
+// memory lab's (tests/perf/hidden-memory.js): GPU stats and a renderer release.
 if (import.meta.env.DEV || new URLSearchParams(window.location.search).has('debug')) {
-  window.__nexterm = { useTerminalStore, useEditorStore, useSettingsStore, useProjectCommandsStore, useControlLogStore, mockBridge };
+  window.__nexterm = { useTerminalStore, useEditorStore, useSettingsStore, useProjectCommandsStore, useControlLogStore, mockBridge, lab: terminalLab };
 }
 
 export default function App() {

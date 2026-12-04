@@ -492,6 +492,118 @@ Rules that keep the numbers honest:
   off, in a measuring run only — which is how Windows compares before and
   after (WINDOWS_VERIFICATION.md V43).
 
+### What a hidden terminal costs in memory (`tests/perf/hidden-memory.js`)
+
+A terminal in a group not shown keeps its xterm, its scrollback and (up to
+sixteen contexts) its WebGL renderer until its tab closes. This tool measures
+what that costs, for deciding whether any of it should be freed (B10). It
+needs neither the installed app nor its data, runs no shell, and is wired into
+no runner: it is a measurement, not a test. `--help` lists every option.
+
+```sh
+node --expose-gc tests/perf/hidden-memory.js node --cols 120,200 --lines 0,5000,20000
+npm run build && node tests/perf/hidden-memory.js browser --terminals 1,8,20 --lines 5000 --cols 160
+node tests/perf/hidden-memory.js selftest
+```
+
+- **`node`**: xterm's buffer alone, through `@xterm/headless` (the same xterm
+  as the app's): JS heap plus ArrayBuffers per terminal after a forced GC, for
+  columns × lines written × content (plain, SGR colour with Hangul and emoji,
+  agent-like with OSC 133 prompts). Fast and deterministic. It cannot see the
+  renderer, the DOM or WebGL.
+- **`browser`**: the built app in `dist/`, served from 127.0.0.1 and opened
+  with `?debug` in agent-browser's headless Chromium over raw CDP (the
+  plumbing of `tests/adversarial/headless_browser.js`). Every run (each
+  `--terminals` value, and `--worst`) gets a fresh agent-browser session,
+  so no run reads memory another one freed. Through `window.__nexterm`
+  (the stores, the browser mock and `lab`) it makes N terminals in groups
+  of their own at `--cols` × `--rows` and `--dpr` (set through the
+  viewport), fills each with agent-like output (every prompt reported as
+  the backend would, so prompt marks are made), and reads six states:
+  baseline, hidden-empty, visible, hidden-webgl (as the app keeps them),
+  hidden-no-gl (every hidden renderer given back) and closed. Each reading
+  follows `HeapProfiler.collectGarbage` and 3 s to settle: JSHeapUsedSize,
+  heap plus ArrayBuffer backing store, DOM counters, the app's GPU stats,
+  and for the page's renderer process and the GPU process their macOS
+  `footprint` (read with `-f bytes`, the median of three readings, with
+  their spread) and their RSS. `--worst N` adds one terminal of N lines, with the scrollback raised
+  to match. Bounded to 20 terminals of 5000 lines plus that one; without
+  agent-browser it says so and exits 0.
+- **A run fails** rather than report skewed figures when a hidden state has
+  other than the one terminal on screen (`gpuStats().shown` is not 1), when a
+  filled terminal or the one on screen is not `--cols` × `--rows` (each
+  terminal's size is in the JSON), or when the page's renderer process
+  changed during the run.
+- **What it derives**: B, the buffer of one full hidden terminal without its
+  renderer (heap plus ArrayBuffers); R, what one hidden renderer holds (page
+  renderer plus GPU process footprint, released minus kept); T20, 20 full
+  hidden terminals over 20 empty ones, by footprint. The gate of the B10
+  decision (D, A, B-idle; the thresholds are in the tool) is decided by
+  footprint, the metric the decision rests on. The same rules by RSS follow
+  as a secondary reading, marked unreliable, and are not the gate.
+- **Why footprint and not RSS**: on macOS, RSS counts only the pages
+  resident at the moment. Pages the allocator freed stay resident and are
+  reused, so RSS lags what was allocated or freed: a renderer that once
+  held a large buffer keeps those pages, and later growth reuses them
+  without raising RSS. Compressed pages drop out of RSS, and the GPU's
+  Metal (IOAccelerator) memory is never in it. `footprint` counts dirty and
+  compressed memory plus IOAccelerator. By RSS, R comes out near 0 mainly
+  because what a released renderer gives back is Metal memory in the GPU
+  process, which RSS never counts. RSS-based T20 swings from run to run:
+  24, 275 and 195 MB were observed. (The first version of this tool reused
+  one renderer for every run, and its baseline renderer RSS climbed from 177
+  to 499 MB across runs.)
+- **`window.__nexterm.lab`** exists only where `window.__nexterm` does, in a
+  dev build or with `?debug` (`src/App.jsx`). It is `terminalLab` from
+  `terminalRegistry.js`: `gpuStats()`, `releaseHiddenRenderers()` and
+  `terminalInfo(tabId)`. A normal build never calls it.
+- **Teardown**: everything the tool starts (the static server, each session's
+  Chromium) is stopped on exit, on error and on SIGINT, SIGTERM or SIGHUP,
+  and then it checks that no process of its browsers is left. A leftover
+  gets SIGTERM only when its start time and command (`ps -o lstart=,comm=`)
+  still match what was recorded when its browser first reported it; a pid
+  since reused by another process is reported and left alone. Every `ps`
+  runs under `LC_ALL=C`, because lstart follows the locale (under
+  `ko_KR.UTF-8` it is `2026년 12월  5일 토요일 06시 14분 14초`). A pid ps
+  reports alive but cannot identify is warned about and listed in the JSON
+  (`recordedPids`, `unidentifiedPids`, `leftoverCheck`). The closing line
+  then says UNKNOWN, as it does when no process was recorded at all. It
+  says "nothing" only together with the number of recorded processes it
+  checked.
+- **Only its own browser**: the tool's agent-browser calls run without
+  `AGENT_BROWSER_AUTO_CONNECT`, `AGENT_BROWSER_PROVIDER` or any
+  `AGENT_BROWSER_*CDP*` variable. They are unset in the tool's own process
+  only; `tests/adversarial/headless_browser.js` is unchanged. A session is
+  used only when the `browser` process SystemInfo lists started at or after
+  the moment noted before the session was opened (2 s allowed, as lstart
+  has whole seconds). Otherwise the run stops before anything of that
+  browser is recorded, so nothing of it is signalled. Pids that started
+  before their session are never recorded either.
+- **`selftest`** checks that logic with no browser and no options: identity
+  mismatch (start time, command), a dead pid, `processIdentities` under
+  `LC_ALL=ko_KR.UTF-8`, a live pid that cannot be identified, session
+  ownership (a browser older than its session is refused), the `--out`
+  guard (`<repo>/..cache`, symlinks, a case variant) and the argument
+  refusals, including the tool's own exit code. It signals only `sleep`
+  processes it starts, stops them all, and exits 1 if any check fails. It
+  is wired into no runner.
+- **Limits**:
+  - Chromium is not WKWebView. xterm's buffer is typed arrays, so it should
+    cost about the same in JavaScriptCore, but that is not verified.
+  - The page renderer's and the GPU process's footprints are added, so
+    memory both map (shared buffers) may be counted twice.
+  - The GPU process's footprint drifts between states with no renderer
+    made or released (by about 50 MB, for example from visible to
+    hidden-webgl, or a baseline caught high soon after launch). The spread
+    covers only the three readings within a state, which agree closely, so
+    it does not show that drift. Divided over 15 released renderers, the
+    drift moves R by a few MB; over one renderer it can swamp it.
+  - Which renderer process serves the page is found by its CPU time rising
+    while the page spins for 1.5 s; the probe allocates nothing.
+  - The JSON goes to `--out`, the OS temporary folder by default, and never
+    into the repository (symlinks resolved, and a case variant of its path
+    on a case-insensitive volume).
+
 ## CI
 
 `.github/workflows/build.yml` runs all three suites on Ubuntu, Windows and

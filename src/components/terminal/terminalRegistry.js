@@ -454,6 +454,56 @@ export function getGpuStats() {
   return { live, hidden, shown, shownWithoutGpu, lingering: lingeringContexts(), ...gpuStats };
 }
 
+/**
+ * The memory lab's handles (tests/perf/hidden-memory.js, B10). App.jsx puts
+ * this on `window.__nexterm.lab` inside its DEV / `?debug` guard, and nothing
+ * else refers to it, so a normal build never calls it.
+ *
+ *   - `gpuStats()`: `getGpuStats`, for the page.
+ *   - `releaseHiddenRenderers()`: every terminal on no pane gives its WebGL
+ *     renderer back now, as past the cap — the "hidden without WebGL" state.
+ *     It gets a new one when shown, as after a loss.
+ *   - `terminalInfo(tabId, waitMs)`: once its xterm has read all it was
+ *     given (`settled`), or after `waitMs` as it stands, its size and the
+ *     lines in its normal buffer; null with no xterm, or once it was
+ *     disposed while waiting.
+ */
+export const terminalLab = {
+  gpuStats: getGpuStats,
+  releaseHiddenRenderers() {
+    let released = 0;
+    for (const entry of instances.values()) {
+      if (!entry.gpu || entry.attachCount > 0) continue;
+      releaseGpu(entry);
+      released += 1;
+    }
+    return released;
+  },
+  terminalInfo(tabId, waitMs = 5000) {
+    const entry = instances.get(tabId);
+    if (!entry || entry.disposed) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const info = (settled) => {
+        if (entry.disposed) {
+          resolve(null);
+          return;
+        }
+        const { term } = entry;
+        resolve({ cols: term.cols, rows: term.rows, lines: term.buffer.normal.length, settled });
+      };
+      const timer = setTimeout(() => info(false), waitMs);
+      const queued = afterOutputSoFar(entry, () => {
+        clearTimeout(timer);
+        info(true);
+      });
+      if (!queued) {
+        clearTimeout(timer);
+        info(true);
+      }
+    });
+  },
+};
+
 /** Keys the Settings window exposes that should update every live terminal
  * instance in place, without recreating it. */
 const LIVE_TERMINAL_SETTINGS_KEYS = [
