@@ -184,6 +184,55 @@ The suites share one process and one set of module singletons, so:
   module instance from the one the app is using, with an empty state, and the
   test then measures nothing.
 
+### WebGL renderers: the rule, the engine model and the built app
+
+Four files cover when a terminal holds a WebGL renderer, including the
+release of one hidden for 5 minutes (B10-A):
+
+- **`webgl_lifecycle.test.js`** (GL-01..GL-37) holds the pure rules of
+  `src/lib/webglLifecycle.js`. These are the cap of 16 contexts, loss and
+  backoff, and the synchronous create on show. GL-29..GL-37 are the
+  5-minute rule: `GPU_HIDDEN_RELEASE_MS` is 300000. A terminal hidden T − 1
+  ms keeps its renderer and one hidden T releases it. An attached terminal
+  is never released. A missing `hiddenSince` keeps the renderer, and so
+  does a recent one, which is the flapping case. Aged ones are the room
+  before the cap. `releaseAt` is independent of `retryAt`. An aged terminal
+  shown in the same pass is not released. An aged and lost one is released
+  without a create.
+- **`webgl_engine_model.test.js`** (WM-01..WM-16, each on webkit and
+  chromium) runs the real registry against a model of the engines.
+  WebKit's released contexts keep their slots until GC. Time is fake
+  (`webgl/harness.js`, with `app.wait` for minutes without frames).
+  WM-12..WM-16 cover these cases:
+  - release at T by the timer alone, and none at T − 1 s;
+  - flapping, which releases nothing and makes nothing;
+  - 20 switches among aged tabs beside an idle pane, with one context per
+    first show and none on screen evicted;
+  - group switches after aging;
+  - 20 terminals through one pane past the cap.
+- **`webgl_hidden_release_headless.test.js`** (HR-00..HR-99) runs the built
+  `dist/` with `?debug` in agent-browser's Chromium, where WebGL is live.
+  The rule is run through `window.__nexterm.lab.ageHidden`.
+  - 20 group switches within T make and release nothing.
+  - Aging releases every hidden renderer (`releasedHidden`), and the lab's
+    own release then finds none.
+  - 20 switches after aging make one context per aged terminal's first show
+    and none after.
+  - A released terminal shown again keeps its columns and rows, its new
+    renderer's grid equals that size, and no `pty_resize` is sent for its
+    session.
+  - Its ink sample, taken with `gl.readPixels` right after the lab draws it,
+    is within 5 % of the one taken before the release.
+  - Its markers and decorations are unchanged.
+
+  agent-browser runs without the attach variables, through `openHarness`'s
+  opt-in `env`. The file skips without agent-browser, a build, a global
+  WebSocket or live WebGL.
+- **`atlas_repair.test.js`** covers the shared glyph atlas.
+
+None of these is WKWebView or WebView2. README H24 and
+WINDOWS_VERIFICATION.md V77 are the human checks on the real engines.
+
 ### Quoting checked through real shells
 
 `project_commands.test.js` does not take its own word for how a value is
@@ -519,9 +568,10 @@ node tests/perf/hidden-memory.js selftest
   (the stores, the browser mock and `lab`) it makes N terminals in groups
   of their own at `--cols` × `--rows` and `--dpr` (set through the
   viewport), fills each with agent-like output (every prompt reported as
-  the backend would, so prompt marks are made), and reads six states:
-  baseline, hidden-empty, visible, hidden-webgl (as the app keeps them),
-  hidden-no-gl (every hidden renderer given back) and closed. Each reading
+  the backend would, so prompt marks are made), and reads seven states:
+  baseline, hidden-empty, visible, hidden-webgl (hidden for less than the
+  5 minutes, renderers kept), hidden-aged, hidden-no-gl (every hidden
+  renderer still held given back by the lab) and closed. Each reading
   follows `HeapProfiler.collectGarbage` and 3 s to settle: JSHeapUsedSize,
   heap plus ArrayBuffer backing store, DOM counters, the app's GPU stats,
   and for the page's renderer process and the GPU process their macOS
@@ -529,6 +579,28 @@ node tests/perf/hidden-memory.js selftest
   their spread) and their RSS. `--worst N` adds one terminal of N lines, with the scrollback raised
   to match. Bounded to 20 terminals of 5000 lines plus that one; without
   agent-browser it says so and exits 0.
+- **`hidden-aged`** shows the app's own 5-minute rule (B10-A) at work: every
+  hidden terminal aged past the limit, so the rule has given its renderer
+  back. `--age` picks how:
+  - `--age lab`, the default, calls `lab.ageHidden(lab.hiddenReleaseMs)`.
+    The real rule runs in the real reconcile pass, and only the clock moves.
+  - `--age real` waits the limit plus 10 s with no lab call. The app's own
+    wake timer has to do it, which adds about 5 minutes per run.
+
+  The run fails if the rule did not release every hidden renderer held in
+  hidden-webgl, if one is still held, or if the lab release that follows
+  finds one. **"after A"**, the rule's saving, is footprint (hidden-webgl −
+  hidden-aged), in total and per renderer the rule released. It is printed
+  beside R and is in the JSON (`derived.afterA`, `gate.afterA`). R's divisor
+  is every renderer given back between hidden-webgl and hidden-no-gl, by the
+  rule and the lab together. A build without the rule prints "this build has
+  no hidden-release rule" and skips the state.
+- **Before/after comparisons use the default 20 × 5000 run** (20 terminals ×
+  5000 lines at 160 × 40, DPR 2: `--terminals 20` with the other defaults),
+  the reference workload of the decision. With few renderers released, a GPU
+  drift of about 50 MB can flip D and A. Any other run prints "indicative
+  only: not the reference workload" under the gate, and its JSON has
+  `gate.referenceWorkload: false`. The reference run has `true`.
 - **A run fails** rather than report skewed figures when a hidden state has
   other than the one terminal on screen (`gpuStats().shown` is not 1), when a
   filled terminal or the one on screen is not `--cols` × `--rows` (each
@@ -555,8 +627,13 @@ node tests/perf/hidden-memory.js selftest
   to 499 MB across runs.)
 - **`window.__nexterm.lab`** exists only where `window.__nexterm` does, in a
   dev build or with `?debug` (`src/App.jsx`). It is `terminalLab` from
-  `terminalRegistry.js`: `gpuStats()`, `releaseHiddenRenderers()` and
-  `terminalInfo(tabId)`. A normal build never calls it.
+  `terminalRegistry.js`: `gpuStats()` (with `releasedHidden`, the renderers
+  the 5-minute rule let go), `releaseHiddenRenderers()`, `terminalInfo(tabId)`,
+  `hiddenReleaseMs`, `ageHidden(ms)` (every hidden terminal counted as hidden
+  `ms` longer, then the pass runs; resolves with how many it released) and
+  `rendererInfo(tabId, { sample })` (renderer, grid, size, markers,
+  decorations and, with `sample`, an ink count read back with
+  `gl.readPixels`). A normal build never calls it.
 - **Teardown**: everything the tool starts (the static server, each session's
   Chromium) is stopped on exit, on error and on SIGINT, SIGTERM or SIGHUP,
   and then it checks that no process of its browsers is left. A leftover
@@ -571,9 +648,26 @@ node tests/perf/hidden-memory.js selftest
   says "nothing" only together with the number of recorded processes it
   checked.
 - **Only its own browser**: the tool's agent-browser calls run without
-  `AGENT_BROWSER_AUTO_CONNECT`, `AGENT_BROWSER_PROVIDER` or any
-  `AGENT_BROWSER_*CDP*` variable. They are unset in the tool's own process
-  only; `tests/adversarial/headless_browser.js` is unchanged. A session is
+  `AGENT_BROWSER_AUTO_CONNECT`, `AGENT_BROWSER_PROVIDER`,
+  `AGENT_BROWSER_CONFIG` or any `AGENT_BROWSER_*CDP*` variable. They are
+  unset in the tool's own process only.
+  - **Config files (R2).** A config file can hold the same attach settings.
+    So `AGENT_BROWSER_CONFIG` then points at an empty config of the tool's
+    own, in a temporary folder removed at the end. agent-browser loads it
+    "instead of the defaults". A probe confirmed that this skips
+    `./agent-browser.json`; skipping `~/.agent-browser/config.json` is known
+    only from `--help`. A missing or invalid `--config` file makes
+    agent-browser exit 1.
+  - **The tool also refuses to start (exit 2)** while either default file
+    has an `autoConnect`, `provider` or `cdp…` key. It checks only that the
+    key name exists, and it never reads out or prints a value.
+    `AGENT_BROWSER_AUTO_CONNECT=false` is not set, because whether it is
+    honoured was not verified.
+  - `tests/adversarial/headless_browser.js` is unchanged for its other
+    callers. Its `env` option is opt-in, and only the HR suite passes one.
+    Hardening every headless suite against config files is a follow-up.
+
+  A session is
   used only when the `browser` process SystemInfo lists started at or after
   the moment noted before the session was opened (2 s allowed, as lstart
   has whole seconds). Otherwise the run stops before anything of that
@@ -584,7 +678,17 @@ node tests/perf/hidden-memory.js selftest
   `LC_ALL=ko_KR.UTF-8`, a live pid that cannot be identified, session
   ownership (a browser older than its session is refused), the `--out`
   guard (`<repo>/..cache`, symlinks, a case variant) and the argument
-  refusals, including the tool's own exit code. It signals only `sleep`
+  refusals, including the tool's own exit code. It also checks these:
+  - `--age`;
+  - `AGENT_BROWSER_CONFIG` as an attach setting;
+  - attach keys found by name in fixture config files, with no value
+    printed;
+  - an unreadable or non-object config refused;
+  - the tool refusing a `./agent-browser.json` with `autoConnect`;
+  - the reference-workload flag;
+  - "after A" and the hidden-aged soundness checks on made-up states.
+
+  It signals only `sleep`
   processes it starts, stops them all, and exits 1 if any check fails. It
   is wired into no runner.
 - **Limits**:

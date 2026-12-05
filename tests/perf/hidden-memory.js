@@ -11,7 +11,8 @@
  *       JS heap plus ArrayBuffers per terminal after a forced GC, for every
  *       cell of columns × filled lines × content
  *   node tests/perf/hidden-memory.js browser [--terminals 1,8,20] [--lines 5000] [--cols 160]
- *                                   [--rows 40] [--dpr 2] [--worst 100000] [--gl auto] [--out DIR]
+ *                                   [--rows 40] [--dpr 2] [--worst 100000] [--gl auto] [--age lab]
+ *                                   [--out DIR]
  *       the real app: the BUILT dist/, served from 127.0.0.1 and opened with
  *       `?debug` in agent-browser's headless Chromium over raw CDP
  *       (tests/adversarial/headless_browser.js). Through window.__nexterm —
@@ -19,13 +20,21 @@
  *       makes N terminals in groups of their own, fills each with S lines
  *       of agent-like output (numbered lines, SGR colour, Hangul, emoji,
  *       OSC 133 prompts, each prompt reported as the backend would), and
- *       measures six states:
+ *       measures seven states:
  *
  *         baseline       the app as loaded, with the one terminal on screen
  *         hidden-empty   N empty terminals in groups not shown (renderer kept)
  *         visible        the N filled, the last one's group on screen
- *         hidden-webgl   every one of them hidden, renderers kept — today
- *         hidden-no-gl   the same, every hidden renderer given back (lab)
+ *         hidden-webgl   every one of them hidden, renderers kept (under 5 min)
+ *         hidden-aged    the same once hidden past the 5-minute limit (B10-A):
+ *                        the app's own rule has given every hidden renderer
+ *                        back. `--age lab` (the default) moves only the clock
+ *                        (lab.ageHidden, the real rule in the real pass);
+ *                        `--age real` waits the limit plus 10 s with no lab
+ *                        call, so the app's own timer does it (about 5 min more
+ *                        per run). A build without the rule skips this state.
+ *         hidden-no-gl   the same, every hidden renderer still held given
+ *                        back by the lab (none once the rule has run)
  *         closed         the N closed (disposeTerminal)
  *
  *       Every run has a browser session of its own (a fresh Chromium, so no
@@ -55,6 +64,11 @@
  *              terminals over 20 empty ones: (hidden-webgl − hidden-empty)
  *              × 20 / N
  *
+ *       "after A", the saving of the 5-minute rule: footprint (hidden-webgl −
+ *       hidden-aged), in total and per renderer the rule released, printed
+ *       beside R. A run fails when the rule did not release every hidden
+ *       renderer held in hidden-webgl, or the lab still found one after it.
+ *
  *       and the gate of decisions-2026-11-29 by footprint (D: T20 < 200 MB
  *       and R < 3 MB; A: R ≥ 3 MB; B-idle a candidate: B ≥ 10 MB), with every
  *       figure within 20 % of its threshold flagged; the same gate from RSS
@@ -65,6 +79,12 @@
  *       app's GPU stats say a renderer was made (`live` > 0); otherwise the
  *       WebGL states print "WebGL unavailable" instead of numbers. `--gl auto`
  *       tries Chromium's own GL first and then software GL (SwiftShader).
+ *       Before/after comparisons use the reference workload decided for the
+ *       gate (20 terminals × 5000 lines at 160 × 40, DPR 2: the defaults with
+ *       --terminals 20); any other run prints "indicative only: not the
+ *       reference workload" under the gate and its JSON says
+ *       `gate.referenceWorkload: false` (with few renderers released, GPU
+ *       drift of about 50 MB can flip the figures).
  *
  * A table is printed and the whole run is written as JSON to --out (the OS
  * temporary folder's nexterm-hidden-memory by default) — never inside the
@@ -86,9 +106,15 @@
  * it, so a reused pid is never signalled. A live pid ps cannot identify is
  * reported as such, never as "nothing left". Only a browser this tool
  * started is used: its agent-browser calls run without the variables that
- * attach a session to a running browser, and a session whose `browser`
- * process started before the session was opened is refused before anything
- * of it is recorded.
+ * attach a session to a running browser (AGENT_BROWSER_CONFIG among them,
+ * since a config file can hold the same settings), with AGENT_BROWSER_CONFIG
+ * pointing at an empty config file of the tool's own so that neither default
+ * config file (~/.agent-browser/config.json, ./agent-browser.json) is read;
+ * the tool also refuses to start while either default file has an
+ * autoConnect, provider or cdp key (it checks that the key exists and never
+ * reads out or prints a value). A session whose `browser` process started
+ * before the session was opened is refused before anything of it is
+ * recorded.
  *
  *   node tests/perf/hidden-memory.js selftest
  *       checks that safety logic without a browser (see --help).
@@ -129,6 +155,7 @@ const DEFAULTS = {
   dpr: 2,
   worst: 100000,
   gl: 'auto',
+  age: 'lab',
 };
 
 const HELP = `usage: node tests/perf/hidden-memory.js <mode> [options]
@@ -141,22 +168,40 @@ modes
             Run with node --expose-gc (it restarts itself with it otherwise).
   browser   the built app (dist/, ?debug) in agent-browser's headless Chromium,
             a fresh session per run: baseline, hidden-empty, visible,
-            hidden-webgl, hidden-no-gl, closed; derives B, R and T20 and
-            fills the gate (D / A / B-idle).
+            hidden-webgl, hidden-aged, hidden-no-gl, closed; derives B, R and
+            T20 and fills the gate (D / A / B-idle).
+            hidden-aged: every terminal hidden past the 5-minute limit, so the
+            app's own rule (B10-A) has given its renderer back; --age picks how.
+            "after A" = footprint (hidden-webgl - hidden-aged), in total and
+            per renderer the rule released, printed beside R. The run fails if
+            the rule did not release every hidden renderer, or the lab release
+            after it still finds one. A build without the rule prints "this
+            build has no hidden-release rule" and skips the state.
+            Before/after comparisons use the reference workload: 20 terminals
+            x 5000 lines at 160 x 40, DPR 2 (the defaults with --terminals 20).
+            Any other run prints "indicative only: not the reference workload"
+            and its JSON has gate.referenceWorkload false.
             R and T20 are footprint (macOS \`footprint\`, the median of 3
             readings: dirty and compressed memory plus the GPU's Metal memory),
             and the gate is decided by footprint. RSS is shown as well, marked
             unreliable on macOS (freed pages stay resident; no Metal memory).
             Needs npm run build first; without agent-browser it skips (exit 0).
             Uses only a browser it started: agent-browser runs without
-            AGENT_BROWSER_AUTO_CONNECT, AGENT_BROWSER_PROVIDER or any
-            AGENT_BROWSER_*CDP* variable, and a session whose browser process
-            started before the session was opened is refused.
+            AGENT_BROWSER_AUTO_CONNECT, AGENT_BROWSER_PROVIDER,
+            AGENT_BROWSER_CONFIG or any AGENT_BROWSER_*CDP* variable, with
+            AGENT_BROWSER_CONFIG set to an empty config file of the tool's own
+            (so ~/.agent-browser/config.json and ./agent-browser.json are not
+            read), and refuses to start while either of those files has an
+            autoConnect, provider or cdp key (key names only; no value is read
+            out or printed). A session whose browser process started before
+            the session was opened is refused.
   selftest  checks the tool's safety logic, with no browser and no options:
             process identity (start time and command, read under LC_ALL=C
             whatever the locale, ko_KR included), a dead pid, session
-            ownership, the --out guard (..cache, a symlink, a case variant)
-            and the argument refusals. It signals only sleep processes it
+            ownership, the --out guard (..cache, a symlink, a case variant),
+            the argument refusals, the agent-browser config handling (attach
+            keys found by name in fixture files, no value printed), the
+            reference-workload flag and the "after A" figures. It signals only sleep processes it
             starts itself and stops them all. Exits 1 if any check fails.
             Wired into no runner.
 
@@ -174,6 +219,9 @@ browser options
   --dpr N           device pixel ratio                (default ${DEFAULTS.dpr})
   --worst N         one more run: 1 terminal of N lines, scrollback N; 0 = none (default ${DEFAULTS.worst})
   --gl MODE         auto (Chromium's GL, then SwiftShader), default, swiftshader (default ${DEFAULTS.gl})
+  --age HOW         how hidden-aged ages the hidden terminals: lab (lab.ageHidden moves the clock,
+                    the real rule runs) or real (waits the limit + 10 s, the app's timer alone;
+                    about 5 min more per run)    (default ${DEFAULTS.age})
 
 both
   --out DIR         where the JSON goes (outside the repository)
@@ -236,6 +284,9 @@ function parseArgs(argv) {
     } else if (key === 'gl') {
       if (['auto', 'default', 'swiftshader'].includes(value)) out.options.gl = value;
       else out.errors.push(`--gl is auto, default or swiftshader: ${value}`);
+    } else if (key === 'age') {
+      if (['lab', 'real'].includes(value)) out.options.age = value;
+      else out.errors.push(`--age is lab or real: ${value}`);
     } else if (key === 'out') {
       out.options.out = value;
     } else {
@@ -904,10 +955,23 @@ const footprintOfState = (m) => m.footprint ?? null;
  * live or footprint could not be read) and by RSS (`rss`, unreliable on
  * macOS, kept for comparison only).
  */
-function deriveRun(states, { terminals, released, webglLive }) {
+function deriveRun(states, { terminals, released, webglLive, releasedByRule = 0 }) {
   const s = Object.fromEntries(states.map((m) => [m.state, m]));
   const n = terminals;
   const live = webglLive && released > 0;
+  // "after A": what the 5-minute rule saves, hidden-webgl − hidden-aged, in
+  // total and per renderer it released; null without the state or WebGL.
+  const aged = s['hidden-aged'];
+  const agedLive = Boolean(aged) && webglLive && releasedByRule > 0;
+  const afterAOf = (of) => (agedLive && of(s['hidden-webgl']) !== null && of(aged) !== null ? mb(of(s['hidden-webgl']) - of(aged)) : null);
+  const afterA = (of, spreadOf = null) => {
+    const total = afterAOf(of);
+    return {
+      total,
+      perRenderer: total === null ? null : total / releasedByRule,
+      spread: total === null || !spreadOf ? null : mb(spreadOf(s['hidden-webgl']) + spreadOf(aged)),
+    };
+  };
   /**
    * R, T20 and the rest from one way of reading process memory (`of(state)`
    * in bytes). The spreads are null without `spreadOf`: RSS is read once a
@@ -934,6 +998,16 @@ function deriveRun(states, { terminals, released, webglLive }) {
     metric: 'footprint',
     b: mb((jsOf(s['hidden-no-gl']) - jsOf(s.baseline)) / n),
     rJs: live ? mb((jsOf(s['hidden-webgl']) - jsOf(s['hidden-no-gl'])) / released) : null,
+    afterA: aged
+      ? {
+          releasedByRule,
+          footprint: afterA(footprintOfState, (m) => m.footprintSpread ?? 0),
+          gpuFootprint: afterA((m) => m.gpuFootprint),
+          rendererFootprint: afterA((m) => m.rendererFootprint),
+          js: afterA(jsOf),
+          rss: afterA(rssOfState),
+        }
+      : null,
     closedJsResidue: mb(jsOf(s.closed) - jsOf(s.baseline)),
     footprint: fpKnown
       ? {
@@ -1049,15 +1123,22 @@ async function fillTerminal(harness, tab, lines, first) {
 }
 
 /** States in which only the anchor terminal is on a pane: anything else would skew R and B. */
-const HIDDEN_STATES = new Set(['hidden-empty', 'hidden-webgl', 'hidden-no-gl']);
+const HIDDEN_STATES = new Set(['hidden-empty', 'hidden-webgl', 'hidden-aged', 'hidden-no-gl']);
 
 /**
  * What makes a run's figures wrong, as messages: a hidden state with other
  * than the one terminal on screen (`gpuStats.shown`), or a filled terminal
  * not `cols` × `rows`. Empty when the run is sound.
  */
-function runProblems(states, terminalSizes, { cols, rows }) {
+function runProblems(states, terminalSizes, { cols, rows }, aging = null) {
   const problems = [];
+  // The 5-minute rule (hidden-aged): every hidden renderer of hidden-webgl
+  // released by it, none left hidden, and none left for the lab after it.
+  if (aging && !aging.skipped) {
+    if (aging.releasedByRule !== aging.held) problems.push(`hidden-aged: the rule released ${aging.releasedByRule} of the ${aging.held} hidden renderers held in hidden-webgl`);
+    if (aging.hiddenAfter !== 0) problems.push(`hidden-aged: ${aging.hiddenAfter} hidden renderer(s) still held after aging`);
+    if (aging.labAfter !== 0) problems.push(`hidden-no-gl: the lab released ${aging.labAfter} renderer(s) the rule had left, not 0`);
+  }
   for (const m of states) {
     if (HIDDEN_STATES.has(m.state) && m.gpuStats?.shown !== 1) {
       problems.push(`${m.state}: ${m.gpuStats?.shown} terminals on screen, not 1 — a lab terminal stayed on a pane`);
@@ -1069,8 +1150,43 @@ function runProblems(states, terminalSizes, { cols, rows }) {
   return problems;
 }
 
-/** One run, in a fresh session: `terminals` terminals of `lines` lines, through the six states. */
-async function runScenario(ctx, { terminals, lines, scrollback, cols, rows, dpr }) {
+/** How long `--age real` waits past the limit for the app's own timer. */
+const REAL_AGE_MARGIN_MS = 10000;
+
+/**
+ * Age every hidden terminal past the 5-minute limit (B10-A), `age` lab or
+ * real, after hidden-webgl (`kept`). `{ skipped }` on a build without the
+ * rule; else `{ mode, held, labReturned, waitedMs }`, completed by the caller
+ * once hidden-aged is read.
+ */
+async function ageHidden(ctx, kept, age) {
+  const { harness } = ctx;
+  const lab = 'window.__nexterm.lab';
+  if ((await harness.evalJs(`typeof ${lab}.ageHidden === 'function' && Number.isFinite(${lab}.hiddenReleaseMs)`)) !== true) {
+    process.stdout.write('  hidden-aged   skipped: this build has no hidden-release rule (no lab.ageHidden)\n');
+    return { skipped: 'this build has no hidden-release rule' };
+  }
+  const limitMs = await harness.evalJs(`${lab}.hiddenReleaseMs`);
+  const held = kept.gpuStats.hidden;
+  const started = Date.now();
+  let labReturned = null;
+  if (age === 'real') {
+    // No lab call: the app's own wake timer has to release them.
+    const until = started + limitMs + REAL_AGE_MARGIN_MS;
+    process.stdout.write(`  aging for real: waiting ${((limitMs + REAL_AGE_MARGIN_MS) / 1000).toFixed(0)} s for the app's own timer\n`);
+    while (Date.now() < until) {
+      await sleep(Math.min(60000, until - Date.now()));
+      const g = await harness.evalJs(`${lab}.gpuStats()`);
+      process.stdout.write(`    ${((Date.now() - started) / 1000).toFixed(0)} s: hidden renderers ${g.hidden}, released by the rule ${g.releasedHidden - kept.gpuStats.releasedHidden}\n`);
+    }
+  } else {
+    labReturned = await harness.evalJs(`${lab}.ageHidden(${lab}.hiddenReleaseMs)`);
+  }
+  return { mode: age, limitMs, held, labReturned, waitedMs: Date.now() - started };
+}
+
+/** One run, in a fresh session: `terminals` terminals of `lines` lines, through the seven states. */
+async function runScenario(ctx, { terminals, lines, scrollback, cols, rows, dpr, age = DEFAULTS.age }) {
   const { harness } = ctx;
   const started = Date.now();
   await harness.evalJs(`(window.__nexterm.useSettingsStore.getState().setSetting('terminalScrollback', ${scrollback}), true)`);
@@ -1121,8 +1237,18 @@ async function runScenario(ctx, { terminals, lines, scrollback, cols, rows, dpr 
   const webglLive = visible.gpuStats.live > 0;
 
   await harness.evalJs(`(${T}.setActiveGroup(${JSON.stringify(anchor.group)}), true)`);
-  await take('hidden-webgl');
-  const released = await harness.evalJs('window.__nexterm.lab.releaseHiddenRenderers()');
+  const kept = await take('hidden-webgl');
+  const aging = await ageHidden(ctx, kept, age);
+  if (!aging.skipped) {
+    const m = await take('hidden-aged');
+    aging.hiddenAfter = m.gpuStats.hidden;
+    aging.releasedByRule = m.gpuStats.releasedHidden - kept.gpuStats.releasedHidden;
+  }
+  const releasedByLab = await harness.evalJs('window.__nexterm.lab.releaseHiddenRenderers()');
+  if (!aging.skipped) aging.labAfter = releasedByLab;
+  const releasedByRule = aging.skipped ? 0 : aging.releasedByRule;
+  // Renderers given back between hidden-webgl and hidden-no-gl: R's divisor.
+  const released = releasedByRule + releasedByLab;
   await take('hidden-no-gl');
 
   for (const t of tabs) await harness.evalJs(`(async () => { await ${T}.closeTab(${JSON.stringify(t.tab)}); return true; })()`);
@@ -1130,11 +1256,11 @@ async function runScenario(ctx, { terminals, lines, scrollback, cols, rows, dpr 
 
   // The renderer read in every state must still be the page's.
   const pageRendererAtEnd = await pageRenderer(ctx);
-  const problems = runProblems(states, terminalSizes, { cols, rows });
+  const problems = runProblems(states, terminalSizes, { cols, rows }, aging);
   if (pageRendererAtEnd !== ctx.pageRenderer) problems.push(`the page's renderer changed during the run: ${ctx.pageRenderer} → ${pageRendererAtEnd}`);
   if (problems.length > 0) throw new Error(`the run of ${terminals} × ${lines} lines is not sound:\n  ${problems.join('\n  ')}`);
 
-  const derived = deriveRun(states, { terminals, released, webglLive });
+  const derived = deriveRun(states, { terminals, released, webglLive, releasedByRule });
   return {
     terminals,
     lines,
@@ -1144,6 +1270,9 @@ async function runScenario(ctx, { terminals, lines, scrollback, cols, rows, dpr 
     bufferLines: terminalSizes.at(-1)?.lines ?? null,
     webglLive,
     released,
+    releasedByRule,
+    releasedByLab,
+    aging,
     pageRenderer: ctx.pageRenderer,
     seconds: (Date.now() - started) / 1000,
     states,
@@ -1159,9 +1288,9 @@ const RSS_CAVEAT =
 
 function printRun(run) {
   process.stdout.write(
-    `\n${run.terminals} terminal(s) × ${run.lines} lines (${run.bufferLines} buffer rows), ${run.size.cols}×${run.size.rows} @ DPR ${run.size.dpr}, WebGL live: ${run.webglLive ? 'yes' : 'NO'}, renderers released: ${run.released}, session ${run.session}\n`
+    `\n${run.terminals} terminal(s) × ${run.lines} lines (${run.bufferLines} buffer rows), ${run.size.cols}×${run.size.rows} @ DPR ${run.size.dpr}, WebGL live: ${run.webglLive ? 'yes' : 'NO'}, renderers released: ${run.released} (by the 5-minute rule ${run.releasedByRule}, by the lab ${run.releasedByLab}), session ${run.session}\n`
   );
-  const glState = (state) => state === 'hidden-webgl' || state === 'hidden-no-gl';
+  const glState = (state) => state === 'hidden-webgl' || state === 'hidden-aged' || state === 'hidden-no-gl';
   printTable(
     ['state', 'fp total MB', 'fp spread MB', 'renderer fp MB', 'GPU fp MB', 'JSHeapUsed MB', 'heap+AB MB', 'DOM nodes', 'renderer RSS* MB', 'GPU RSS* MB', 'GPU live/hidden/shown'],
     run.states.map((m) =>
@@ -1195,14 +1324,80 @@ function printRun(run) {
       `  RSS instead (unreliable on macOS): renderer RSS per terminal ${fmt(d.rss.bRenderer, 2)} MB, R ${run.webglLive ? `${fmt(d.rss.r, 2)} MB` : unavailable}, T20 ${run.webglLive ? `${fmt(d.rss.t20)} MB` : unavailable}\n` +
       `  closed: ${f ? fmt(f.closedResidue) : '—'} MB of footprint, ${fmt(d.closedJsResidue)} MB of JS above the baseline\n`
   );
+  process.stdout.write(`  ${afterALine(run)}\n`);
+}
+
+/** The "after A" line: what the 5-minute rule saved in this run, beside R. */
+function afterALine(run) {
+  const a = run.derived.afterA;
+  if (!a) return `after A: ${run.aging?.skipped ?? 'not measured'}`;
+  if (!run.webglLive) return 'after A: WebGL unavailable';
+  const f = a.footprint;
+  if (f.total === null) return `after A: footprint unavailable (macOS only); ${a.releasedByRule} renderer(s) released by the rule (--age ${run.aging.mode})`;
+  return (
+    `after A (--age ${run.aging.mode}): footprint hidden-webgl − hidden-aged ${fmt(f.total)} MB, ${fmt(f.perRenderer, 2)} MB per renderer the rule released ` +
+    `(${a.releasedByRule}; GPU process ${fmt(a.gpuFootprint.perRenderer, 2)}, JS ${fmt(a.js.perRenderer, 2)}; readings' spread ${fmt(f.spread)} MB); ` +
+    `R ${fmt(run.derived.footprint?.r, 2)} MB beside it`
+  );
 }
 
 /**
  * agent-browser settings that attach a session to a browser this tool did
  * not start (the user's Chrome, a provider's): AGENT_BROWSER_AUTO_CONNECT,
- * AGENT_BROWSER_PROVIDER and any AGENT_BROWSER_*CDP* variable.
+ * AGENT_BROWSER_PROVIDER, any AGENT_BROWSER_*CDP* variable, and
+ * AGENT_BROWSER_CONFIG, a config file that can hold the same settings.
  */
-const attachesToBrowser = (name) => name === 'AGENT_BROWSER_AUTO_CONNECT' || name === 'AGENT_BROWSER_PROVIDER' || /^AGENT_BROWSER_.*CDP/.test(name);
+const attachesToBrowser = (name) =>
+  name === 'AGENT_BROWSER_AUTO_CONNECT' || name === 'AGENT_BROWSER_PROVIDER' || name === 'AGENT_BROWSER_CONFIG' || /^AGENT_BROWSER_.*CDP/.test(name);
+
+/** The config files agent-browser reads by default (its --help): user-level, then the project's in the working directory. */
+const defaultAgentBrowserConfigs = (home = os.homedir(), cwd = process.cwd()) => [
+  path.join(home, '.agent-browser', 'config.json'),
+  path.join(cwd, 'agent-browser.json'),
+];
+/** A config key that attaches a session to a running browser: autoConnect, provider, or any key naming cdp. */
+const attachKey = (key) => key === 'autoConnect' || key === 'provider' || /cdp/i.test(key);
+
+/**
+ * Why `file`, an agent-browser config, could attach a session to a browser
+ * this tool did not start: the attach keys it has (names only: no value is
+ * ever read out or printed), or that it cannot be read as a JSON object.
+ * Null for a missing file or one without such a key.
+ */
+function configAttachProblem(file) {
+  if (!fs.existsSync(file)) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return `${file} is not valid JSON, so it cannot be checked for attach settings`;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return `${file} is not a JSON object, so it cannot be checked for attach settings`;
+  const keys = Object.keys(parsed).filter(attachKey);
+  return keys.length > 0 ? `${file} has the attach key(s) ${keys.join(', ')}` : null;
+}
+
+/**
+ * An empty agent-browser config of the tool's own in a new temporary folder:
+ * AGENT_BROWSER_CONFIG points at it so agent-browser loads it "instead of the
+ * defaults" (its --help; probed for ./agent-browser.json). `{ file, remove }`.
+ */
+function toolOwnedConfig() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexterm-hidden-memory-agent-browser-'));
+  const file = path.join(dir, 'config.json');
+  fs.writeFileSync(file, '{}\n', 'utf8');
+  return { file, remove: () => fs.rmSync(dir, { recursive: true, force: true }) };
+}
+
+/** The workload the gate's before/after comparison is decided on (decisions-2026-11-29): 20 × 5000 lines at 160 × 40, DPR 2. */
+const REFERENCE_WORKLOAD = { terminals: 20, lines: 5000, cols: 160, rows: 40, dpr: 2 };
+const isReferenceWorkload = (run) =>
+  run.terminals === REFERENCE_WORKLOAD.terminals &&
+  run.lines === REFERENCE_WORKLOAD.lines &&
+  run.size?.cols === REFERENCE_WORKLOAD.cols &&
+  run.size?.rows === REFERENCE_WORKLOAD.rows &&
+  run.size?.dpr === REFERENCE_WORKLOAD.dpr;
+const INDICATIVE = 'indicative only: not the reference workload';
 
 /**
  * The closing line on what was left running: never "nothing" while a live
@@ -1229,6 +1424,27 @@ async function runBrowser(options) {
   const unsetVariables = Object.keys(process.env).filter(attachesToBrowser);
   for (const name of unsetVariables) delete process.env[name];
   if (unsetVariables.length > 0) process.stdout.write(`[nexterm-hidden-memory] unset for this tool's agent-browser calls: ${unsetVariables.join(', ')}\n`);
+  // Attach settings in a default config file: refused (key names only).
+  const configProblems = defaultAgentBrowserConfigs().map(configAttachProblem).filter(Boolean);
+  if (configProblems.length > 0) {
+    process.stderr.write(
+      `[nexterm-hidden-memory] refusing to start: ${configProblems.join('; ')}. It could attach agent-browser to a browser this tool did not start; ` +
+        'move the key out of the file (or the file away) for this run\n'
+    );
+    return 2;
+  }
+  // And neither default file is read: the tool's own empty config instead.
+  const ownConfig = toolOwnedConfig();
+  process.env.AGENT_BROWSER_CONFIG = ownConfig.file;
+  try {
+    return await measureInBrowser(options, unsetVariables);
+  } finally {
+    delete process.env.AGENT_BROWSER_CONFIG;
+    ownConfig.remove();
+  }
+}
+
+async function measureInBrowser(options, unsetVariables) {
   const { HEADLESS_AVAILABLE, BrowserUnavailable, openHarness } = await import('../adversarial/headless_browser.js');
   if (!HEADLESS_AVAILABLE) {
     process.stdout.write('[nexterm-hidden-memory] skipped: agent-browser is not installed (or NEXTERM_SKIP_HEADLESS is set)\n');
@@ -1250,6 +1466,7 @@ async function runBrowser(options) {
   const dpr = options.dpr ?? DEFAULTS.dpr;
   const worst = options.worst ?? DEFAULTS.worst;
   const gl = options.gl ?? DEFAULTS.gl;
+  const age = options.age ?? DEFAULTS.age;
   // The bounds (browserBoundsProblem) were checked in main, before anything started.
   const attempts = gl === 'auto' ? [[], SWIFTSHADER_ARGS] : gl === 'swiftshader' ? [SWIFTSHADER_ARGS] : [[]];
   const userArgs = process.env.AGENT_BROWSER_ARGS;
@@ -1374,6 +1591,8 @@ async function runBrowser(options) {
     rssCaveat: RSS_CAVEAT,
     footprintReadings: FOOTPRINT_READINGS,
     unsetVariables,
+    agentBrowserConfig: 'an empty config of the tool\'s own (AGENT_BROWSER_CONFIG); no default config file had an attach key',
+    age,
     sessions: [],
     glAttempts,
     runs: [],
@@ -1416,7 +1635,7 @@ async function runBrowser(options) {
       } else {
         opened = await openSession(launchArgs);
       }
-      const run = await runScenario(session, { ...plan[i], cols, rows, dpr });
+      const run = await runScenario(session, { ...plan[i], cols, rows, dpr, age });
       run.session = session.name;
       run.webgl2 = opened.probe;
       report.runs.push(run);
@@ -1462,6 +1681,10 @@ async function runBrowser(options) {
       rSpread: f?.rSpread ?? null,
       t20Spread: f?.t20Spread ?? null,
       rss: { reliable: false, caveat: RSS_CAVEAT, ...evaluateGate({ b: d.b, r: d.rss.r, t20: d.rss.t20 }) },
+      referenceWorkload: isReferenceWorkload(reference),
+      afterA: d.afterA
+        ? { age: reference.aging.mode, releasedByRule: d.afterA.releasedByRule, footprintMB: d.afterA.footprint.total, perRendererMB: d.afterA.footprint.perRenderer, spreadMB: d.afterA.footprint.spread }
+        : null,
     };
     const show = (title, gate) => {
       process.stdout.write(`\n${title}, from the run of ${report.gate.from}:\n`);
@@ -1469,6 +1692,11 @@ async function runBrowser(options) {
       for (const n of gate.near) process.stdout.write(`  near: ${n}\n`);
     };
     show('gate (decisions-2026-11-29) by footprint — the metric gate G rests on', report.gate);
+    if (!report.gate.referenceWorkload) {
+      const ref = REFERENCE_WORKLOAD;
+      process.stdout.write(`  ${INDICATIVE} (${ref.terminals} × ${ref.lines} lines at ${ref.cols}×${ref.rows}, DPR ${ref.dpr}); before/after comparisons use that run\n`);
+    }
+    process.stdout.write(`  ${afterALine(reference)}\n`);
     if (f) process.stdout.write(`  spread of the 3 readings within each state: R ${fmt(f.rSpread, 2)} MB, T20 ${fmt(f.t20Spread)} MB (the GPU process also drifts between states, which this does not show)\n`);
     show('secondary, NOT the gate: the same rules by RSS, unreliable on macOS', report.gate.rss);
     process.stdout.write(`  ${RSS_CAVEAT}\n`);
@@ -1642,9 +1870,12 @@ async function selftest() {
       ['browser', '--bogus', '1'],
       ['browser', '--out'],
       ['browser', 'extra'],
+      ['browser', '--age', 'soon'],
+      ['browser', '--age'],
     ];
     for (const argv of refusals) check(`refused: ${argv.join(' ')}`, errorsOf(...argv).length > 0, errorsOf(...argv).join('; '));
     check('accepted: browser --terminals 2 --lines 500 --worst 0', errorsOf('browser', '--terminals', '2', '--lines', '500', '--worst', '0').length === 0);
+    check('accepted: --age lab and --age real', parseArgs(['browser', '--age', 'lab']).options.age === 'lab' && parseArgs(['browser', '--age', 'real']).options.age === 'real');
     check('bounds: 21 terminals refused', browserBoundsProblem({ terminals: [21] }) !== null);
     check('bounds: 5001 lines refused', browserBoundsProblem({ lines: [5001] }) !== null);
     check('bounds: --worst 100001 refused', browserBoundsProblem({ worst: 100001 }) !== null);
@@ -1659,12 +1890,80 @@ async function selftest() {
       ['browser', '--worst', '100001'],
       ['node', '--out', path.join(REPO_ROOT, 'out')],
       ['browser', '--out', path.join(REPO_ROOT, '..cache')],
+      ['browser', '--age', 'soon'],
     ];
     for (const argv of exits) {
       const r = spawnSync(process.execPath, [self, ...argv], { encoding: 'utf8', timeout: 30000 });
       check(`the tool exits 2: ${argv.join(' ') || '(no arguments)'}`, r.status === 2, `exit ${r.status}: ${(r.stderr || '').split('\n')[0]}`);
     }
     check('agent-browser attach settings are recognised', ['AGENT_BROWSER_AUTO_CONNECT', 'AGENT_BROWSER_PROVIDER', 'AGENT_BROWSER_CDP', 'AGENT_BROWSER_CDP_URL'].every(attachesToBrowser) && !attachesToBrowser('AGENT_BROWSER_ARGS') && !attachesToBrowser('AGENT_BROWSER_SESSION'));
+    check('AGENT_BROWSER_CONFIG is an attach setting (R2)', attachesToBrowser('AGENT_BROWSER_CONFIG'));
+
+    // -- agent-browser config files (R2): attach keys found by name, no value printed
+    const VALUE = 'selftest-value-that-must-never-be-printed';
+    const fixture = (name, text) => {
+      const file = path.join(temp, name);
+      fs.writeFileSync(file, text, 'utf8');
+      return file;
+    };
+    const flagged = [
+      ['autoConnect', fixture('auto.json', JSON.stringify({ autoConnect: VALUE }))],
+      ['cdp', fixture('cdp.json', JSON.stringify({ headed: false, cdp: VALUE }))],
+      ['provider', fixture('provider.json', JSON.stringify({ provider: VALUE }))],
+      ['cdpUrl', fixture('cdpurl.json', JSON.stringify({ cdpUrl: VALUE }))],
+    ];
+    for (const [key, file] of flagged) {
+      const why = configAttachProblem(file);
+      check(`config: a "${key}" key is found, by name, and its value never printed`, Boolean(why) && why.includes(key) && !why.includes(VALUE), why ?? 'not found');
+    }
+    check('config: a file without an attach key passes', configAttachProblem(fixture('plain.json', JSON.stringify({ headed: false, hideScrollbars: VALUE }))) === null);
+    check('config: a missing file passes', configAttachProblem(path.join(temp, 'missing.json')) === null);
+    const bad = configAttachProblem(fixture('bad.json', `{ "cdp": "${VALUE}"`));
+    check('config: an unreadable file is refused, without printing its text', Boolean(bad) && !bad.includes(VALUE), bad ?? 'passed');
+    const notObject = configAttachProblem(fixture('array.json', JSON.stringify([VALUE])));
+    check('config: a JSON value that is not an object is refused', Boolean(notObject) && !notObject.includes(VALUE), notObject ?? 'passed');
+    const defaults = defaultAgentBrowserConfigs('/home/someone', '/work/dir');
+    check('config: the default files are ~/.agent-browser/config.json and ./agent-browser.json', defaults[0] === path.join('/home/someone', '.agent-browser', 'config.json') && defaults[1] === path.join('/work/dir', 'agent-browser.json'));
+    const own = toolOwnedConfig();
+    const ownText = fs.readFileSync(own.file, 'utf8');
+    own.remove();
+    check('config: the tool-owned config is an empty object, outside the repository, and removed after', ownText.trim() === '{}' && !isInside(REPO_ROOT, path.dirname(own.file)) && !fs.existsSync(own.file));
+    // End to end: a project config with an attach key in the working directory makes the tool refuse (exit 2) before any browser starts.
+    const project = path.join(temp, 'project');
+    fs.mkdirSync(project);
+    fs.writeFileSync(path.join(project, 'agent-browser.json'), JSON.stringify({ autoConnect: VALUE }), 'utf8');
+    const refusedRun = spawnSync(process.execPath, [self, 'browser', '--terminals', '1', '--lines', '10', '--worst', '0', '--out', path.join(temp, 'out')], { cwd: project, encoding: 'utf8', timeout: 30000 });
+    check(
+      'the tool refuses (exit 2) with an autoConnect key in ./agent-browser.json, naming the key, not the value',
+      refusedRun.status === 2 && /autoConnect/.test(refusedRun.stderr) && !`${refusedRun.stdout}${refusedRun.stderr}`.includes(VALUE),
+      `exit ${refusedRun.status}: ${(refusedRun.stderr || '').split('\n')[0]}`
+    );
+
+    // -- the reference workload (R1)
+    const ref = { terminals: 20, lines: 5000, size: { cols: 160, rows: 40, dpr: 2 } };
+    check('R1: 20 × 5000 at 160×40, DPR 2 is the reference workload', isReferenceWorkload(ref));
+    check(
+      'R1: 2 × 500, 20 × 5000 at DPR 1, and 20 × 5000 at 120 columns are not',
+      !isReferenceWorkload({ terminals: 2, lines: 500, size: ref.size }) && !isReferenceWorkload({ ...ref, size: { ...ref.size, dpr: 1 } }) && !isReferenceWorkload({ ...ref, size: { ...ref.size, cols: 120 } })
+    );
+    check('R1: the line says "indicative only: not the reference workload"', INDICATIVE === 'indicative only: not the reference workload');
+
+    // -- "after A" and the hidden-aged soundness checks, from made-up states
+    const state = (name, footprintMB, extra = {}) => ({
+      state: name, footprint: footprintMB * MB, footprintSpread: MB, rendererFootprint: footprintMB * MB * 0.25, gpuFootprint: footprintMB * MB * 0.75,
+      jsHeapUsed: 10 * MB, heapUsed: 10 * MB, arrayBuffers: 0, rendererRss: MB, gpuRss: MB, gpuStats: { shown: 1, hidden: 0, releasedHidden: 0 }, ...extra,
+    });
+    const made = [state('baseline', 100), state('hidden-empty', 110), state('visible', 400), state('hidden-webgl', 300), state('hidden-aged', 200), state('hidden-no-gl', 200), state('closed', 105)];
+    const dA = deriveRun(made, { terminals: 20, released: 20, webglLive: true, releasedByRule: 20 }).afterA;
+    check('after A: footprint hidden-webgl − hidden-aged, in total and per renderer the rule released', dA?.footprint.total === 100 && dA.footprint.perRenderer === 5 && dA.footprint.spread === 2, JSON.stringify(dA?.footprint));
+    check('after A: null without the hidden-aged state', deriveRun(made.filter((m) => m.state !== 'hidden-aged'), { terminals: 20, released: 20, webglLive: true }).afterA === null);
+    check('after A: no figure when the rule released nothing', deriveRun(made, { terminals: 20, released: 20, webglLive: true, releasedByRule: 0 }).afterA.footprint.total === null);
+    const sound = { held: 20, releasedByRule: 20, hiddenAfter: 0, labAfter: 0 };
+    check('hidden-aged: a sound aging is no problem', runProblems(made, [], { cols: 160, rows: 40 }, sound).length === 0);
+    check('hidden-aged: fewer released by the rule than held is a problem', runProblems(made, [], { cols: 160, rows: 40 }, { ...sound, releasedByRule: 19 }).some((p) => p.includes('released 19 of the 20')));
+    check('hidden-aged: a renderer the lab still finds after the rule is a problem', runProblems(made, [], { cols: 160, rows: 40 }, { ...sound, labAfter: 1 }).some((p) => p.includes('hidden-no-gl')));
+    check('hidden-aged: a build without the rule is no problem (skipped)', runProblems(made, [], { cols: 160, rows: 40 }, { skipped: 'no rule' }).length === 0);
+    check('hidden-aged: another terminal on screen while aged is a problem', runProblems([state('hidden-aged', 1, { gpuStats: { shown: 2 } })], [], { cols: 160, rows: 40 }).length === 1);
 
     // -- footprint in bytes (N4)
     const fp = parseFootprint('sleep [1]: 64-bit    Footprint: 1032432 B (16384 bytes per page)\n   2097152 B   0 B   0 B   3    IOAccelerator\n');

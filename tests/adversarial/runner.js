@@ -242,6 +242,8 @@ import './markdown_preview_mounted.test.js';
 import './markdown_preview_live.test.js';
 // The image and Markdown previews in a real browser (Orca bundle 5, P9): the built app in dist/ with and without the production CSP, a hostile SVG and a hostile Markdown document against a counting listener, the Markdown worker's origin and its 5 s limit; PH-99 tears down.
 import './preview_headless.test.js';
+// A terminal hidden five minutes gives its WebGL renderer back (B10-A) in a real browser: the built app in dist/ with live WebGL, the rule run through the lab's ageHidden, 20 switches before and after aging, columns, ink, marks; HR-99 tears down.
+import './webgl_hidden_release_headless.test.js';
 
 async function run() {
   console.log('====================================================');

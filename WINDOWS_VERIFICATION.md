@@ -2603,6 +2603,34 @@ never hears the answer on Windows, keeps its title mark, and NexTerm reads
 the title as in v0.37.0. Write that down: the README would then have to say
 that the channel does not reach Windows programs through ConPTY.
 
+### V77 — a terminal hidden 5 minutes gives its WebGL renderer back (B10-A; README H24)
+
+Covered by the adversarial suite: webgl_lifecycle (GL-29..GL-37, the rule),
+webgl_engine_model (WM-12..WM-16, the registry against a model of WebKit
+and WebView2 with fake time) and webgl_hidden_release_headless (HR-00..HR-99,
+the built app in headless Chromium, aged through the debug lab). None of
+them runs WebView2 or waits the real 5 minutes in the app; this is checked
+only here, as a human check that does not block a release. On a release
+build:
+
+1. **V77-1 (comes back drawn):** Fill a PowerShell terminal with output
+   (`Get-ChildItem -Recurse C:\Windows\System32 | Select-Object -First 3000`),
+   split the window so an idle terminal sits in the pane beside it, and
+   switch the filled one's pane to another tab. Wait more than 5 minutes,
+   then show it again. It is drawn on the first frame, with no blank or
+   flash, and its text wraps at the same place as before:
+   `$Host.UI.RawUI.WindowSize.Width` prints the same number before and
+   after.
+2. **V77-2 (the pane beside it):** The idle pane beside it never goes blank,
+   during the wait or when the hidden terminal is shown again.
+3. **V77-3 (switching):** Switch 20 times between it and another tab within
+   a minute: nothing flashes and the idle pane stays drawn. Then leave both
+   hidden for more than 5 minutes once more and show them again: both are
+   drawn, with their text, history and marks on the scrollbar.
+
+A blank frame, a changed width or a blank idle pane is a finding: write
+down which step, the Windows build and the GPU.
+
 ## What the first run found
 
 Run on 2026-09-20 against the v0.5.4 portable build, Windows 10 Pro

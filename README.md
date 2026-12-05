@@ -707,7 +707,12 @@ integration (command start/end + exit status) and OSC 7 so the status bar and
 new splits follow the shell's actual working directory. Terminals draw with
 xterm's WebGL renderer, so block and box-drawing characters — TUI logos,
 borders — fill their cells at any line height, and fall back to the DOM
-renderer where WebGL is unavailable.
+renderer where WebGL is unavailable. A terminal that has been on no pane for
+5 minutes gives its WebGL renderer back, which frees the memory the renderer
+holds on the GPU. Its text, scrollback history and marks stay, it keeps
+reading what its program prints, and it gets a new renderer the moment it is
+shown again, at the same size. Showing it within the 5 minutes starts the
+count again. This is always on, with no setting.
 
 **Select, copy and paste — the way Warp does it.** Drag over any text to
 select it; double-click takes a word, triple-click a line. The selection is on
@@ -1139,6 +1144,22 @@ a person, and none has been made yet:
   shows that no question reached NexTerm; a Claude Code over ssh: write
   down whether its title mark goes; OpenCode is unchanged (AC-B1-H2;
   on Windows, [WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V76).
+
+A hidden terminal giving its WebGL renderer back after 5 minutes (B10-A) is
+checked by the suites in headless Chromium and in a model of WebKit and
+WebView2 (`webgl_hidden_release_headless`, `webgl_engine_model`). The real
+engines need a person; this check does not block a release:
+
+- **H24** — the macOS app (WKWebView): fill a terminal with output (a long
+  `ls -la` or a `git log`), split the window so an idle terminal sits in the
+  pane beside it, switch the filled one's pane to another tab, and wait more
+  than 5 minutes. Then show it again. It comes back drawn on the first
+  frame, with no blank or flash, and with the same number of columns (the
+  text wraps at the same place; `tput cols` gives the same number before
+  and after). The idle pane beside it never goes blank, during the wait or
+  on the show. Then switch 20 times between it and another tab within a
+  minute: nothing flashes and the idle pane stays drawn (on Windows,
+  [WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V77).
 
 #### Notifications from programs
 

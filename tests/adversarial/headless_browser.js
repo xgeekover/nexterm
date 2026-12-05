@@ -49,8 +49,9 @@ export const HEADLESS_AVAILABLE = (() => {
 /** The browser itself could not start or be reached — a skip, not a failure. */
 export class BrowserUnavailable extends Error {}
 
-function sh(cmd, args) {
-  return execFileSync(cmd, args, { encoding: 'utf8', timeout: 20000 }).trim();
+/** `env`, when given, is the whole environment of the call (openHarness's opt-in `env`); else this process's. */
+function sh(cmd, args, env = undefined) {
+  return execFileSync(cmd, args, { encoding: 'utf8', timeout: 20000, ...(env ? { env } : {}) }).trim();
 }
 
 function getFreePort() {
@@ -172,13 +173,19 @@ function makeSender(socket, defaultTimeoutMs = 15000) {
  * to the function that stops it (preview_headless.test.js serves the built
  * app in dist/, with and without the production CSP as a response header).
  *
+ * `env`, when given, is the whole environment of every agent-browser call
+ * the harness makes (open, wait, cdp-url, close) instead of this process's:
+ * a suite passes one without the variables that attach a session to a
+ * running browser (webgl_hidden_release_headless.test.js). Opt-in; every
+ * other caller is unchanged.
+ *
  * `pageErrors()` lists every exception the page threw and nobody caught —
  * an event listener's included — since the harness attached
  * (`Runtime.exceptionThrown`). A suite that asserts it is empty fails on an
  * error the page swallowed into the console: one such error — a timer
  * called the way a browser refuses — passed every case in Node.
  */
-export async function openHarness(fixture, { prefix, readyExpression, session = null, serve = null }) {
+export async function openHarness(fixture, { prefix, readyExpression, session = null, serve = null, env = null }) {
   let viteChild = null;
   let stopServer = null;
   let scratchDir = null;
@@ -196,7 +203,7 @@ export async function openHarness(fixture, { prefix, readyExpression, session = 
     }
     if (sessionName) {
       try {
-        sh('agent-browser', ['--session', sessionName, 'close']);
+        sh('agent-browser', ['--session', sessionName, 'close'], env);
       } catch {
         // best-effort — a daemon already gone is not a failure here
       }
@@ -242,10 +249,10 @@ export async function openHarness(fixture, { prefix, readyExpression, session = 
     let sendRaw;
     let pageSessionId;
     try {
-      sessionName = session || sh('agent-browser', ['session', 'id', '--scope', 'worktree', '--prefix', prefix]);
-      sh('agent-browser', ['--session', sessionName, 'open', url]);
-      sh('agent-browser', ['--session', sessionName, 'wait', '--load', 'networkidle']);
-      ws = await connectWs(sh('agent-browser', ['--session', sessionName, 'get', 'cdp-url']));
+      sessionName = session || sh('agent-browser', ['session', 'id', '--scope', 'worktree', '--prefix', prefix], env);
+      sh('agent-browser', ['--session', sessionName, 'open', url], env);
+      sh('agent-browser', ['--session', sessionName, 'wait', '--load', 'networkidle'], env);
+      ws = await connectWs(sh('agent-browser', ['--session', sessionName, 'get', 'cdp-url'], env));
       sendRaw = makeSender(ws);
       const { targetInfos } = await sendRaw('Target.getTargets');
       const page = targetInfos.find((t) => t.type === 'page' && t.url.startsWith(url));

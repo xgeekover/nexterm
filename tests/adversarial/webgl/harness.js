@@ -6,7 +6,8 @@
  * `xtermDouble.js` and every WebGL context made by `engines.js`. Time is fake:
  * `setTimeout` and `performance.now` belong to the model while it is open, so
  * addon-webgl's 3 s wait and the registry's 1 s / 5 s / 30 s retries take no
- * real time. Frames are run every 16 ms of model time.
+ * real time. Frames are run every 16 ms of model time by `run`; `wait` moves
+ * the clock with timers alone (five minutes hidden in one step).
  *
  * Panes do what `TerminalView`'s effect does when a pane's tab changes: the
  * old effect's cleanup (the function `ensureGpuRenderer` returned), then
@@ -216,6 +217,21 @@ class ModelApp {
     }
   }
 
+  /**
+   * Model time passes with nothing drawn: only timers fire — minutes idle in a
+   * few steps, where `run` would draw every 16 ms of them. Nothing on screen
+   * draws meanwhile, the worst case for an idle pane's context.
+   */
+  async wait(ms) {
+    await this.time.advanceTo(this.time.now() + Math.max(0, ms));
+    await settle();
+  }
+
+  /** As `wait`, up to the model time `at`. */
+  async waitUntil(at) {
+    await this.wait(at - this.time.now());
+  }
+
   /** The WebGL context a terminal's renderer draws through, or null. */
   contextOf(tabId) {
     const entry = this._tabs.get(tabId);
@@ -262,6 +278,11 @@ class ModelApp {
  * `engine` is 'webkit' (WKWebView) or 'chromium' (WebView2).
  */
 export async function openModel({ registryUrl, engine = 'webkit', start = 100000 } = {}) {
+  // Yield once before the clock is taken: the test framework arms its own
+  // time limit for a case (`setTimeout`, 120 s) right after starting it, and
+  // that limit belongs on the real clock — on the model's, the minutes a
+  // scenario waits (`wait`) would fire it mid-scenario.
+  await null;
   const time = installFakeTime(start);
   const restoreDom = installDom();
   const releaseSubscriptions = captureSubscriptions([useSettingsStore, useSystemStore]);
