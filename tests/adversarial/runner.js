@@ -97,6 +97,8 @@ import './pty_output_bus.test.js';
 import './shell_restart.test.js';
 import './terminal_right_click.test.js';
 import './terminal_right_click_headless.test.js';
+// Korean through an IME into real xterm 6 on a page that is Windows (no macOS inline IME), in OpenCode's terminal state: plain typing, Backspace mid-syllable, focus taken, Enter (T-20261205-073945-8a18 Run 1 repro).
+import './ime_composition_headless.test.js';
 import './agent_resume_opencode.test.js';
 import './agent_resume_banner_mounted.test.js';
 import './confirm_dialog.test.js';
@@ -244,6 +246,9 @@ import './markdown_preview_live.test.js';
 import './preview_headless.test.js';
 // A terminal hidden five minutes gives its WebGL renderer back (B10-A) in a real browser: the built app in dist/ with live WebGL, the rule run through the lab's ageHidden, 20 switches before and after aging, columns, ink, marks; HR-99 tears down.
 import './webgl_hidden_release_headless.test.js';
+// The Windows IME composition guard, rule by rule, against an xterm 6.0.0 stand-in (IG-*), and the opt-in IME trace (IT-*; its last case turns it off and empties it) — T-20261205-073945-8a18.
+import './ime_composition_guard.test.js';
+import './ime_trace.test.js';
 
 async function run() {
   console.log('====================================================');

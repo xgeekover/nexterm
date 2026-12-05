@@ -18,6 +18,7 @@ import { COPY_CONTEXT_DEFAULT_LINES, copyContextLabel } from './copyContext.js';
 import { TOGGLE_READ_ONLY_TITLE } from './readOnly.js';
 import { LAST_COMMAND_OUTPUT_LABEL } from './lastCommandOutput.js';
 import { NO_AGENT_REASON, PICK_AGENT_LABEL, SEND_FILE_TITLE, SEND_SELECTION_TITLE } from './agentReference.js';
+import { COPY_IME_TRACE_TITLE, TOGGLE_IME_TRACE_SUBTITLE, TOGGLE_IME_TRACE_TITLE } from './imeTrace.js';
 
 /**
  * The most files the palette lists for one query. An empty query matches
@@ -245,6 +246,23 @@ export function paletteCommands(bindings = DEFAULT_RESOLVED) {
       subtitle: 'What programs in terminals asked NexTerm to do through nexterm-cli — the last 500 calls, never what was typed or read',
       // A dialog, which takes the keyboard as it opens (`focusAfterPalette`).
       opensDialog: true,
+    },
+    // The IME trace (T-20261205-073945-8a18; src/lib/imeTrace.js): Korean
+    // input key by key, for a problem seen only on the user's machine. Off
+    // until toggled on, never saved or sent; copied by hand. Palette only.
+    {
+      type: 'command',
+      id: 'cmd-toggle-ime-trace',
+      command: 'toggle_ime_trace',
+      title: TOGGLE_IME_TRACE_TITLE,
+      subtitle: TOGGLE_IME_TRACE_SUBTITLE,
+    },
+    {
+      type: 'command',
+      id: 'cmd-copy-ime-trace',
+      command: 'copy_ime_trace',
+      title: COPY_IME_TRACE_TITLE,
+      subtitle: 'The IME trace on the clipboard as text, to attach to a bug report',
     },
     // The agent session history (AGENT SESSIONS in the side bar): palette
     // commands only, like the project commands.
