@@ -177,8 +177,15 @@ function makeSender(socket, defaultTimeoutMs = 15000) {
  * (`Runtime.exceptionThrown`). A suite that asserts it is empty fails on an
  * error the page swallowed into the console: one such error — a timer
  * called the way a browser refuses — passed every case in Node.
+ *
+ * `platform`, when given (e.g. 'Win32'), is what `navigator.platform` says
+ * from the page's first script on — and a user agent of that platform with
+ * it — so that src/lib/platform.js and xterm's own platform checks, both read
+ * once at import, take the page for that OS. The page is loaded once more
+ * under the override and only then waited for. Off (null) by default: every
+ * other caller gets the browser's own platform, as before.
  */
-export async function openHarness(fixture, { prefix, readyExpression, session = null, serve = null }) {
+export async function openHarness(fixture, { prefix, readyExpression, session = null, serve = null, platform = null }) {
   let viteChild = null;
   let stopServer = null;
   let scratchDir = null;
@@ -269,6 +276,25 @@ export async function openHarness(fixture, { prefix, readyExpression, session = 
       if (r.exceptionDetails) throw new Error(`page eval failed: ${JSON.stringify(r.exceptionDetails)}`);
       return r.result.value;
     };
+
+    if (platform) {
+      // The page already ran its imports under the browser's own platform:
+      // override it, mark the next document, reload, and wait for that mark —
+      // so the readiness below is never read from the old document.
+      const userAgent = platform === 'Win32'
+        ? 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0'
+        : (await evalJs('navigator.userAgent'));
+      await send('Emulation.setUserAgentOverride', { userAgent, platform });
+      await send('Page.enable');
+      const mark = `platform-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__harnessDocument = ${JSON.stringify(mark)};` });
+      await send('Page.reload', { ignoreCache: true });
+      const reloadDeadline = Date.now() + 15000;
+      while ((await evalJs(`window.__harnessDocument === ${JSON.stringify(mark)}`).catch(() => false)) !== true) {
+        if (Date.now() > reloadDeadline) throw new Error(`the harness page did not reload under platform ${platform}`);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    }
 
     // `onEvent(method, callback)`: every CDP event `method` of the page's
     // session — `Fetch.requestPaused`, for one — handed its params, until the

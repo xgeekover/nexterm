@@ -72,6 +72,9 @@ import { agentRuns } from '../../lib/terminalStatus.js';
 import { submitsLine } from '../../lib/tabActivity.js';
 import { hyperlinkTitle, openExternal } from '../../lib/openExternal.js';
 import { hangulImeFor, installHangulInlineIme } from '../../lib/hangulInlineIme.js';
+import { installImeCompositionGuard } from '../../lib/imeCompositionGuard.js';
+import { installImeTrace } from '../../lib/imeTrace.js';
+import { typingHidden } from '../../lib/secretInput.js';
 import { installTerminalClipboard } from '../../lib/terminalClipboard.js';
 import { installTerminalRightClick } from '../../lib/terminalRightClick.js';
 import { installPasteWarning, withoutPasteMarkers } from '../../lib/pasteWarning.js';
@@ -1442,7 +1445,13 @@ export function getOrCreateTerminal(tabId, { sessionId, onData } = {}) {
   // WebKit composes Hangul by rewriting the textarea in place, which xterm
   // ignores; this sends each syllable whole. Installed once per instance so it
   // survives remounts, and disposed with the terminal. Does nothing elsewhere.
-  installHangulInlineIme(term, container);
+  // The opt-in IME trace goes first, so it hears what the bindings keep from
+  // xterm; off until the palette turns it on (src/lib/imeTrace.js). Where the
+  // inline IME is not installed (Windows, Linux), the composition guard keeps
+  // a mid-syllable Backspace and a blur's commit from xterm's slips
+  // (src/lib/imeCompositionGuard.js).
+  installImeTrace(term, container, { hidden: () => typingHidden(useTerminalStore.getState(), tabId), tab: tabId });
+  if (!installHangulInlineIme(term, container)) installImeCompositionGuard(term, container);
   // ---- end Korean inline IME ----------------------------------------------
 
   // ---- Selection, copy on select, mouse reporting — src/lib/terminalClipboard.js ----

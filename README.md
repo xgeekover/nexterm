@@ -2642,6 +2642,17 @@ re-wrapped twice and does not lose lines.
   elevated `powercfg /requests` lists NexTerm under SYSTEM while it holds.
 - Dropped files arrive as `C:/…` in Git Bash and `/mnt/c/…` in WSL; from WSL
   the control tool is `nexterm-cli.exe`.
+- **Korean (and other IME) input** goes through xterm.js's own composition
+  handling, with a guard in front of it. In headless Chromium the guard
+  fixes two bugs. A Backspace in the middle of a syllable that reaches the
+  terminal with keyCode 8 is left to the IME (if no IME answers it, the
+  browser deletes the syllable you have not finished), so xterm should no
+  longer send the half-built syllable and a DEL. A syllable you are still
+  composing when the terminal loses focus should be sent once. None of this
+  has been checked on a real Windows PC yet: that is
+  [WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V78. If Korean typing
+  still loses or doubles text, record an IME trace
+  ([Troubleshooting](#troubleshooting)).
 - What has been checked on a real Windows PC, and how, is in
   [WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md).
 
@@ -2660,6 +2671,10 @@ macOS keeps its traffic lights and the system menu bar.
   Notification* another key in Settings ▸ Keyboard Shortcuts.
 - Desktop notifications need a running notification service.
 - A lock marks a password prompt, as on macOS.
+- **Korean (and other IME) input:** the composition guard described under
+  Windows is also active on Linux. It has not been checked with WebKitGTK
+  and IBus or fcitx. If Korean input misbehaves, record an IME trace
+  ([Troubleshooting](#troubleshooting)).
 - *Keep the Computer Awake While an Agent Works* needs `systemd-inhibit` and
   GNU coreutils `tail` on the PATH: the sleep lock lasts as long as
   `tail --pid` waits on NexTerm, so it ends with NexTerm. Without either one
@@ -2680,6 +2695,48 @@ macOS keeps its traffic lights and the system menu bar.
 **There is a bell entry but no desktop notification.** Allow notifications for
 NexTerm in the operating system's settings. On Windows, use the installed
 build (`setup.exe` or `.msi`); the portable `NexTerm.exe` may never show one.
+
+**Korean typing disappears, doubles or misbehaves (Windows, Linux).** Record an IME
+trace and attach it to your report:
+
+1. Open the command palette and run *Toggle IME Trace (Korean Input
+   Diagnosis)*. A toast says it is on, and that it records Hangul,
+   passwords too. While it is on, it records **every terminal**, not only
+   the one you test in.
+2. Reproduce the problem: for example, type a syllable, press Backspace in
+   the middle of it, and keep typing.
+3. Run *Copy IME Trace* and paste the text into your report. Then run
+   *Toggle IME Trace* again to turn it off.
+
+What it records, for each event: keydown and keyup (`key`, `keyCode`,
+`isComposing`); the IME's compositionstart, compositionupdate and
+compositionend with their text; input and beforeinput (`inputType`, `data`,
+`isComposing`); the focus and blur of xterm's input field; what the
+composition guard did (`guard` lines); and the bytes sent to the program.
+Every entry also has a timestamp (milliseconds since the trace was turned
+on, so it shows your typing rhythm), the tab id, the length and selection
+of xterm's input field (never its text) and xterm's composing state. The
+copied text starts with the platform and the userAgent header. It keeps
+the last 300 entries.
+
+Where it lives: in memory only. It is off at every start, and it is never
+saved or sent. It stays in memory after you copy it and after you turn it
+off, until you turn it on again (which starts a new trace) or restart
+NexTerm. There is no Clear command.
+
+What is masked: letters, digits, symbols, spaces and other scripts are
+never recorded, on any platform. In the keys and the bytes each is
+replaced by `•`, one per character, so only their count is kept; a
+character key's keyCode is left out (`null`). Kept,
+because the diagnosis needs them: Hangul, control keys (Backspace, Enter,
+the arrows), the escape sequences NexTerm sends for them, and control
+bytes, including the byte of a Ctrl+letter (0x01 is Ctrl+A). **Hangul typed
+in Korean mode is recorded, a password typed in Korean mode included, and
+it can be mapped back to the keys** (the 2-set layout is public, and a
+Hangul key keeps its keyCode). Switch the IME to English before you type a
+password, or do not type secrets while the trace is on. On macOS and Linux
+a password prompt hides the Hangul too; Windows cannot tell NexTerm about a
+password prompt. Read the text before you share it.
 
 **A background tab never said anything.** A terminal is read only once it has
 been on screen: a tab of the restored session that you have not opened since

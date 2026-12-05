@@ -344,6 +344,107 @@ What Claude Code does in NexTerm itself — the answer reaching it, tmux,
 ssh and Windows' ConPTY — is checked by hand: README H19–H23 and
 [WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V76.
 
+### Korean IME on Windows (IC, IG, IT)
+
+Korean input on Windows goes through xterm 6.0's own CompositionHelper.
+The macOS inline IME (`src/lib/hangulInlineIme.js`, HI-*) is not installed
+there. The composition guard (`src/lib/imeCompositionGuard.js`) and the
+opt-in IME trace (`src/lib/imeTrace.js`) cover that path. They are tested
+in three files, all registered in `runner.js`:
+
+- **`ime_composition_headless.test.js` (IC-01 to IC-13, IC-99)** — real
+  xterm 6.0.0, made by `getOrCreateTerminal`, so the registry installs the
+  guard and the trace as it does in the app. It runs in headless Chromium
+  on a page opened with `openHarness(…, { platform: 'Win32' })`, so
+  `navigator.platform` is `Win32` from the first script on. The driver is
+  `tests/adversarial/fixtures/ime_composition_harness.html`.
+  - IME input comes through raw CDP: `Input.dispatchKeyEvent` (keyCode 229,
+    `Process`), `Input.imeSetComposition` and `Input.insertText`.
+  - The terminal is put in OpenCode's state: its start-up queries are
+    answered by NexTerm's code (IC-02 pins the answers), with
+    modifyOtherKeys 1, focus reporting and bracketed paste on, with and
+    without a kitty flag.
+  - Each case asserts the exact bytes at `onData` and at the mock
+    `pty_write`.
+  - On 3959127 (before the guard), IC-08a/b, IC-09a/b (a Backspace with
+    keyCode 8 mid-syllable) and IC-10 (focus taken mid-syllable) failed.
+  - IC-11c/d: a Backspace after Enter or Ctrl+C ended a composition (Blink
+    drops it with no compositionend) reaches xterm as one DEL. IC-13: a
+    keyCode-8 Backspace no IME answers; Blink deletes the syllable and drops
+    the composition silently, and the guard's one `compositionend` ends
+    xterm's (no bytes for the syllable, its composition view hidden).
+  - Every case asserts how many `compositionend` events the guard
+    dispatched and that none landed in a live composition (the harness
+    tags events a script dispatches on the textarea; `isTrusted` cannot
+    tell, since this Chromium marks CDP's own `Input.insertText` commit
+    untrusted too).
+  - IC-12 checks the trace on the real terminal, its masking of an ASCII
+    key, and the registry's `hidden` wiring (the store's secret-input state
+    for the tab gives `[hidden](n)`).
+  - The test skips without agent-browser. Never send
+    `nativeVirtualKeyCode` 229 on a Mac host: it stalls the page's timers.
+- **`ime_composition_guard.test.js` (IG-01 to IG-25)** — the guard's rules,
+  in Node. Synthetic Windows/Chromium event streams go through the real
+  guard addon, ahead of a stand-in for xterm 6.0.0's CompositionHelper,
+  its blur handler and its keys (Backspace, Enter, Ctrl+C, Delete, the
+  arrows, a printable key), which prevents the default of every key it
+  sends, as xterm does. The browser is modelled as headless Chromium
+  behaved: a Backspace nobody prevented deletes the uncommitted syllable
+  and drops the composition with no compositionend, a script setting the
+  textarea drops it silently, and the IME's cancel sends an `input` that
+  says not composing before its compositionend. The stand-in's timeouts
+  and the guard's run from one queue. IG-01 checks the stand-in: with no
+  guard, it must send what real xterm sent for IC-08, IC-09 and IC-10 on
+  3959127. IG-24 models an engine whose composition edits always say
+  `isComposing:false` (the WebKitGTK risk): typing 한 sends exactly 한 and
+  the guard dispatches nothing, because its drop rule acts only after a
+  composing edit of the same composition. IG-25 runs the orphaned path
+  (the textarea emptied by a script, keydown 229 not composing, then a
+  trusted `insertText`) on the DOM side.
+- **`ime_trace.test.js` (IT-01 to IT-18)** — the trace is off as loaded,
+  records the listed fields, keeps 300 entries, masks more strongly while
+  `typingHidden`, appears in the palette, toggles, copies, and is disposed
+  with its terminal. IT-11 to IT-14 check the masking that applies always,
+  on every platform, and so on Windows, which has no `typingHidden`. A
+  password-like `hunter2!`, typed or pasted, is masked in `key`, `keyCode`,
+  `data` and the `onData` bytes, and never reaches the export. Hangul,
+  controls and complete CSI/SS3 sequences are kept. A kitty or
+  modifyOtherKeys key code that names a character is masked. A missing or
+  throwing `hidden()` still masks. IT-15 to IT-17: only listed fields are
+  recorded, `keyCode` is an allowlist of keys that type nothing, and only
+  escape sequences ending in a final byte NexTerm sends are kept (the
+  kitty keypad's digits and operators are masked).
+
+The main rules each have a mutation that fails their cases, recorded in
+the T-20261205-073945-8a18 evidence; each file was restored by md5:
+
+- run 2: M1 (no Backspace hold), M2 (no send on blur), M3 (no self-heal),
+  M4 (no `onData` check), M5a/M5b (installed on macOS or beside the inline
+  IME), M6 (the registry does not install the guard); T1 (trace on by
+  default), T2 (not masked at a password prompt), T3 (not bounded);
+- run 3: R1 (always-on masking off), R2 (kitty/modifyOtherKeys key codes
+  kept), R3 (character keyCode kept), R4 (password-prompt masking not on
+  top), R5 (Hangul not kept);
+- run 4: G1 (no stop on a key xterm ends its composition for), G2 (no stop
+  on a let-through keydown that says isComposing false), G3 (no
+  `compositionend` for a dropped composition), G4 (an `input` after a
+  composing `beforeinput` counts as a drop); T4 (keyCode denylist instead
+  of the allowlist), T5 (every complete sequence kept), T6 (the kitty
+  keypad kept), T7 (no field allowlist);
+- run 5: G5 (the drop rule acts without a composing edit seen), G6 (the
+  drop rule ignores an orphaned xterm); T8 (the disclosure moved out of
+  the subtitle's first 60 characters), T9 (the turn-on toast without the
+  disclosure), T10 (DEL and C1 left raw in the export).
+
+Not covered by a mutation: the listeners' removal on dispose (IT-10), their
+check while the trace is off, and the clearing of the trace when it is
+turned on (IT-08); those cases still test them. HI-* are unchanged. What
+the Microsoft IME and WebView2 really send has not been checked on a real
+Windows PC: [WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V78. The
+guard is installed on Linux too, and has not been checked there with
+WebKitGTK and IBus or fcitx; IG-24 only models an engine whose edits never
+say composing.
+
 ## Adding a test
 
 Write the test first and **watch it fail**. A test added after the fix, that

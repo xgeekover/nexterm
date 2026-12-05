@@ -2603,6 +2603,107 @@ never hears the answer on Windows, keeps its title mark, and NexTerm reads
 the title as in v0.37.0. Write that down: the README would then have to say
 that the channel does not reach Windows programs through ConPTY.
 
+### V78 — Korean IME in OpenCode and PowerShell (T-20261205-073945-8a18; README *Korean typing disappears*)
+
+**Not run on a real Windows PC yet.** What follows has been checked only
+against real xterm 6.0.0 in headless Chromium posing as Windows
+(`ime_composition_headless.test.js`, IC-01 to IC-13). Those tests drive the
+IME through CDP in OpenCode's terminal state, with NexTerm's own answers to
+its start-up queries. Also covered in Node: `ime_composition_guard.test.js`
+(IG-*) and `ime_trace.test.js` (IT-*). In headless Chromium they found two
+defects, and in headless Chromium the guard fixes both. First, a
+mid-syllable Backspace reported with keyCode 8 made xterm send the
+half-built syllable and a DEL, and later keys went out of step. Second, a
+syllable being composed was lost when the focus moved. The guard should do
+the same on Windows, but CDP cannot tell what the Microsoft IME (TSF) and
+WebView2 really send. In particular it cannot tell which keyCode a
+Backspace has during a composition, or whether the IME answers it, so the
+bug the user saw ("typing gone until Enter") is checked only here. Use the
+default (new) Microsoft Korean IME, 2-Set (두벌식). Write down the Windows
+build, the IME version (Settings ▸ Time & language ▸ Language ▸ Korean ▸
+Microsoft IME) and OpenCode's version. On a release build:
+
+1. **V78-1 (typing):** In a PowerShell terminal, start `opencode`. In its
+   input line, type `가나다 한글 테스트`. Exactly that text appears, each
+   syllable once, with nothing doubled or missing.
+2. **V78-2 (Backspace mid-syllable, then continue):** Type `가`, then `ㅎ`
+   `ㅏ` `ㄴ` (한 being composed), press Backspace once, then `ㄴ` `ㄱ` `ㅡ`
+   `ㄹ`. Write down whether that Backspace deleted one jamo (한 → 하) or the
+   whole syllable (한 gone). With one jamo deleted the line reads `가한글`;
+   with the whole syllable deleted it reads `가ㄴ글`, which is still
+   correct for what was deleted. Either way `가` is kept, nothing is
+   doubled, and no stray character appears. Repeat it fast, five times in a
+   row, on one line: no syllable vanishes, nothing is doubled, and typing
+   never stops until Enter.
+3. **V78-3 (Backspace until the composition is empty):** Type `가`, then
+   `ㅎ` `ㅏ`, and press Backspace until the syllable being composed is gone
+   (twice when each deletes one jamo), then type `글`. The line reads
+   `가글`, and `가` is kept. Press Backspace once more: exactly one
+   character (`글`) is deleted.
+4. **V78-4 (Backspace after a committed syllable):** Type `한`, then a
+   space, then Backspace twice. The space and `한` are deleted, one each.
+   Then type `글`: the line reads `글`.
+5. **V78-5 (focus change mid-syllable):** Type `ㅎ` `ㅏ` `ㄴ` (한 being
+   composed). Click another pane, or press Alt+Tab and come back. Type
+   `글`. The line reads `한글`, with `한` once.
+6. **V78-6 (Enter or Ctrl+C mid-syllable, then Backspace):** Type `ㅎ` `ㅏ`
+   `ㄴ` and press Enter while 한 is still being composed. OpenCode receives
+   `한` and then Enter, so this first half sends a one-character prompt
+   (`한`) to OpenCode's model. Press the 한/영 key, type `ab`, and press
+   Backspace: `b` is deleted at once (the first Backspace after Enter must
+   not be lost). Press 한/영 to return to Korean, type `ㅎ` `ㅏ` `ㄴ`, and
+   press Ctrl+C while 한 is being composed; the line is cleared. Press
+   한/영 to switch to English, type `ab`, press the Left arrow, then
+   Backspace: `a` is deleted and `b` stays (the Backspace after Ctrl+C
+   must not be lost).
+7. **V78-7:** Exit OpenCode. Run V78-1 to V78-6 at the PowerShell prompt
+   itself. They should give the same results, with Enter running the line
+   and Ctrl+C cancelling it. Write down any difference between OpenCode and
+   PowerShell.
+8. **V78-8 (trace):** When any step fails, run *Toggle IME Trace (Korean
+   Input Diagnosis)* from the command palette and reproduce the failure.
+   Then run *Copy IME Trace* and attach the text to the report, with the
+   step's number and what you saw. Turn the trace off afterwards. In the
+   trace, each `keydown` line shows the Backspace's `keyCode` and
+   `isComposing`, and `guard` lines show what the guard did
+   (`backspace-to-ime`, `composition-end-dispatched`,
+   `composition-ended-by-key`, `sent-on-blur`). Before attaching, check
+   the masking at the PowerShell prompt:
+   - **English mode.** Turn the trace on. Press the 한/영 key to switch the
+     IME to English and type `abc123!`. Press 한/영 again, type `ㅎ` `ㅏ`
+     `ㄴ`, and press Space to commit `한` (the space is one more `•`).
+     Press Backspace. Run *Copy IME Trace*. Each of the seven characters of
+     `abc123!` is one `•` in the `key` and `data` fields, with `keyCode`
+     `null`, and `abc123!` appears nowhere in the text. `한` is kept. The
+     last Backspace shows as a `keydown` with `"key":"Backspace"`,
+     `"keyCode":8`, and its byte shows as a `data` line `"\u007f"` (DEL,
+     not `•`; the JSON writes it that way).
+   - **Korean mode (the disclosure in the README, the palette and the
+     toast is true).** The *Toggle IME Trace* row in the palette and the
+     toast that says the trace is on both show `Records Hangul, passwords
+     too: use English for them`. With the IME in Korean mode, type the
+     keys `r` `k` `s` `k` (가나), then press Space so that `나` is
+     committed. The trace shows `가` and `나` in its composition and
+     `data` lines. Write down what the `keyup` lines show for `key` and
+     `keyCode` (in headless Chromium they showed the jamo with their
+     letter keyCodes: `ㄱ` 82, `ㅏ` 75, `ㄴ` 83). So anything typed in
+     Korean mode, a password included, can be read back from the trace:
+     switch to English for passwords, or do not type secrets while the
+     trace is on.
+   - **Restart.** Quit NexTerm, start it again, and run *Copy IME Trace*
+     without turning the trace on. The toast says the trace is empty and
+     nothing is copied.
+
+If V78-2 fails while the trace shows a Backspace `keydown` with `keyCode`
+229, the Backspace already reached the IME, so the bug lies elsewhere.
+The trace's `compositionupdate`, `compositionend` and `data` lines then
+show what the IME and xterm did. If the Backspace `keydown` shows
+`keyCode` 8 and a `guard` line `backspace-to-ime`, the guard held it; a
+`composition-end-dispatched` line right after means no IME answered it
+and the browser deleted the syllable. Typing that stays blocked with
+`keyCode` 229 keydowns and no composition events in between is the stuck
+state the guard does not handle yet. Write that down.
+
 ## What the first run found
 
 Run on 2026-09-20 against the v0.5.4 portable build, Windows 10 Pro
