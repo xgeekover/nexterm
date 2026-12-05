@@ -44,6 +44,7 @@ import { contextTerminalOf, copyContextOfTab } from '../../lib/copyContext.js';
 import { isReadOnly } from '../../lib/readOnly.js';
 import { confirmContextCopy } from '../../lib/copyFeedback.js';
 import { copyLastOutputOfTabAndConfirm, lastOutputUnavailableOfTab } from '../../lib/lastCommandOutput.js';
+import { copyImeTraceAndConfirm, toggleImeTraceAndConfirm } from '../../lib/imeTrace.js';
 import {
   SEND_TO_AGENT_MODE,
   forgetPendingSend,
@@ -614,6 +615,14 @@ export function CommandPalette() {
         // cannot copy; should that change after the palette opened (a
         // command started meanwhile), nothing is copied and the toast says why.
         copyLastOutputOfTabAndConfirm(useTerminalStore.getState().activeTabId);
+        return;
+      case 'toggle_ime_trace':
+        // On or off, said in a toast; nothing is saved (src/lib/imeTrace.js).
+        toggleImeTraceAndConfirm();
+        return;
+      case 'copy_ime_trace':
+        // The same rule as Copy Context (H9): copied now, only the toast waits.
+        copyImeTraceAndConfirm();
         return;
       case 'send_selection_to_agent':
         // The editor focused last (bundle 4, A4): typed into the one agent

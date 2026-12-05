@@ -71,6 +71,10 @@ describe('Tier 1: Command Palette (⌘K) Feature Coverage', () => {
         "Stop Trusting This Folder's Commands",
         // Stage 7: what programs in terminals asked of NexTerm through nexterm-cli.
         'Show Control Log',
+        // T-20261205-073945-8a18 (src/lib/imeTrace.js): the opt-in IME trace,
+        // turned on and copied by hand for a Korean input problem.
+        'Toggle IME Trace (Korean Input Diagnosis)',
+        'Copy IME Trace',
         // The agent session history (AGENT SESSIONS): the pick, and emptying it after asking.
         'Resume Agent Session…',
         // Bundle 1: fork the active terminal's Claude Code conversation, and
@@ -89,7 +93,7 @@ describe('Tier 1: Command Palette (⌘K) Feature Coverage', () => {
         'Send File to Agent',
         'Clear Agent Session History…',
       ],
-      'The palette offers exactly the twenty-seven commands the app implements'
+      'The palette offers exactly the twenty-nine commands the app implements'
     );
   });
 

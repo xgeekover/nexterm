@@ -21,6 +21,7 @@ import { readFileSync } from 'node:fs';
 import { describe, test, assert } from '../e2e/harness/testFramework.js';
 import {
   GPU_CONTEXT_BUDGET,
+  GPU_HIDDEN_RELEASE_MS,
   GPU_RETRY_DELAYS_MS,
   GPU_STABLE_MS,
   planGpuReconcile,
@@ -364,5 +365,140 @@ describe('WebGL contexts: releasing an addon releases its context', () => {
     gl.lost = true;
     assert.equal(isWebglContextLost(addon), true, 'not 3 s later, when addon-webgl gives up on a restore');
     assert.equal(isWebglContextLost(hostile), false);
+  });
+});
+
+/**
+ * B10-A: a terminal hidden for five minutes on end gives its renderer back
+ * (memory: one renderer is several MB of GPU and DOM), and gets a new one
+ * through `planGpuAttach` when shown. Five minutes on end, so switching tabs
+ * never reaches it — a context made on every switch is the WebKit churn
+ * above. What it adds up to with the real registry and a clock is
+ * `webgl_engine_model.test.js` WM-12..WM-16.
+ */
+describe('WebGL contexts: a terminal hidden for five minutes', () => {
+  const T = GPU_HIDDEN_RELEASE_MS;
+
+  test('GL-29: five minutes, and the rule uses it unless told otherwise', () => {
+    assert.equal(GPU_HIDDEN_RELEASE_MS, 300000);
+    const plan = planGpuReconcile([term({ attached: false, hiddenSince: 0 })], { now: 300000 });
+    assert.deepEqual(plan.release, [0], 'no option given: the five minutes apply');
+    assert.deepEqual(Object.keys(plan), ['release', 'create', 'retryAt'], 'a plan compared whole reads as before');
+  });
+
+  test('GL-30: hidden a millisecond short of it, the renderer stays and the pass says when it is due', () => {
+    const plan = planGpuReconcile([term(), term({ attached: false, hiddenSince: 1000 })], { now: 1000 + T - 1 });
+    assert.deepEqual(plan.release, []);
+    assert.deepEqual(plan.expired, []);
+    assert.deepEqual(plan.create, []);
+    assert.equal(plan.releaseAt, 1000 + T, 'hiddenSince + five minutes');
+  });
+
+  test('GL-31: hidden five minutes or more, the renderer goes — counted as expired, and nothing is left due', () => {
+    for (const now of [1000 + T, 1000 + T + 1, 1000 + 12 * T]) {
+      const plan = planGpuReconcile([term(), term({ attached: false, hiddenSince: 1000 })], { now });
+      assert.deepEqual(plan.release, [1], `at ${now - 1000} ms hidden`);
+      assert.deepEqual(plan.expired, [1]);
+      assert.deepEqual(plan.create, [], 'hidden: nothing is made for it');
+      assert.equal(plan.releaseAt, null);
+    }
+    const shorter = planGpuReconcile([term({ attached: false, hiddenSince: 0 })], { now: 50, hiddenReleaseMs: 50 });
+    assert.deepEqual(shorter.release, [0], 'hiddenReleaseMs is the threshold');
+  });
+
+  test('GL-32: a terminal on screen is never let go for its age, whatever hiddenSince says', () => {
+    const plan = planGpuReconcile([term({ hiddenSince: 0 }), term({ hiddenSince: 0, attachedAt: 5 })], { now: 10 * T });
+    assert.deepEqual(plan.release, []);
+    assert.deepEqual(plan.expired, []);
+    assert.equal(plan.releaseAt, null, 'nothing on screen falls due');
+  });
+
+  test('GL-33: hiddenSince unknown keeps the renderer; a recent hide counts, not an older one', () => {
+    const unknown = [
+      term({ attached: false }),
+      term({ attached: false, hiddenSince: null }),
+      term({ attached: false, hiddenSince: undefined }),
+      term({ attached: false, hiddenSince: NaN }),
+    ];
+    const plan = planGpuReconcile(unknown, { now: 1e12 });
+    assert.deepEqual(plan.release, [], 'as GL-01: kept while hidden');
+    assert.equal(plan.releaseAt, null);
+    // Hidden at 0, shown 100 ms at four minutes, hidden again: the planner
+    // sees only the last hide, so six minutes after the first it is kept.
+    const flapped = planGpuReconcile([term({ attached: false, hiddenSince: 240100 })], { now: 360000 });
+    assert.deepEqual(flapped.release, []);
+    assert.equal(flapped.releaseAt, 240100 + T);
+  });
+
+  test('GL-34: at the cap, the expired ones are the room first; only then the hidden one drawn longest ago', () => {
+    const now = T + 5000;
+    // Sixteen held: one on screen, thirteen hidden a second ago, two hidden
+    // since 0 — drawn more recently than any of the thirteen.
+    const states = [
+      term(),
+      ...Array.from({ length: 13 }, (_, i) => term({ attached: false, drawnAt: 100 + i, hiddenSince: now - 1000 })),
+      term({ attached: false, drawnAt: 900, hiddenSince: 0 }),
+      term({ attached: false, drawnAt: 950, hiddenSince: 0 }),
+      term({ hasGpu: false, attachedAt: now }),
+    ];
+    const plan = planGpuReconcile(states, { now });
+    assert.deepEqual(plan.release, [14, 15], 'the two expired, and not index 1, drawn longest ago');
+    assert.deepEqual(plan.expired, [14, 15]);
+    assert.deepEqual(plan.create, [16]);
+    assert.equal(plan.releaseAt, now - 1000 + T, 'the thirteen are still due later');
+
+    // One expired, three to make: the cap takes the rest by the usual order.
+    const short = [
+      term(),
+      ...Array.from({ length: 14 }, (_, i) => term({ attached: false, drawnAt: 500 - i, hiddenSince: now - 1000 })),
+      term({ attached: false, drawnAt: 999, hiddenSince: 0 }),
+      term({ hasGpu: false, attachedAt: 1 }),
+      term({ hasGpu: false, attachedAt: 2 }),
+      term({ hasGpu: false, attachedAt: 3 }),
+    ];
+    const capped = planGpuReconcile(short, { now });
+    assert.deepEqual(capped.release, [15, 14, 13], 'the expired one, then the two drawn longest ago');
+    assert.deepEqual(capped.expired, [15], 'only the first was let go for its age');
+    assert.deepEqual(capped.create, [18, 17, 16]);
+    const held = short.filter((t) => t.hasGpu).length - capped.release.length + capped.create.length;
+    assert.equal(held, GPU_CONTEXT_BUDGET);
+  });
+
+  test('GL-35: releaseAt is the earliest due, of renderers that stay, and is not retryAt', () => {
+    const states = [
+      term({ attached: false, hiddenSince: 3000 }),
+      term({ attached: false, hiddenSince: 1000 }),
+      term({ attached: false, hiddenSince: 2000 }),
+      term({ attached: false, hasGpu: false, hiddenSince: 0 }), // nothing left to let go
+      term({ hasGpu: false, retryAt: 7000 }), // on screen, backing off
+    ];
+    const plan = planGpuReconcile(states, { now: 5000 });
+    assert.equal(plan.releaseAt, 1000 + T);
+    assert.equal(plan.retryAt, 7000, 'the retry keeps its own meaning');
+    assert.deepEqual(plan.release, []);
+    assert.deepEqual(plan.create, []);
+    const onlyRetry = planGpuReconcile([term({ hasGpu: false, retryAt: 7000 })], { now: 5000 });
+    assert.equal(onlyRetry.releaseAt, null);
+    assert.equal(onlyRetry.retryAt, 7000);
+    const rebuilt = planGpuReconcile([term({ attached: false, rebuild: true, hiddenSince: 1000 })], { now: 5000 });
+    assert.deepEqual(rebuilt.release, [0]);
+    assert.deepEqual(rebuilt.expired, [], 'let go for the rebuild, not for its age');
+    assert.equal(rebuilt.releaseAt, null, 'gone in this pass: nothing to wait for');
+  });
+
+  test('GL-36: shown again in this pass, an aged terminal keeps its renderer', () => {
+    const back = term({ freshAttach: true, attachedAt: 10 * T, hiddenSince: 0 });
+    const plan = planGpuReconcile([back], { now: 10 * T });
+    assert.deepEqual(plan.release, []);
+    assert.deepEqual(plan.create, []);
+    assert.equal(plan.releaseAt, null);
+  });
+
+  test('GL-37: an aged terminal whose context was lost is let go too, and nothing is made for it', () => {
+    const plan = planGpuReconcile([term(), term({ attached: false, lost: true, hiddenSince: 0 })], { now: T });
+    assert.deepEqual(plan.release, [1]);
+    assert.deepEqual(plan.expired, [1]);
+    assert.deepEqual(plan.create, []);
+    assert.equal(plan.retryAt, null);
   });
 });

@@ -184,6 +184,55 @@ The suites share one process and one set of module singletons, so:
   module instance from the one the app is using, with an empty state, and the
   test then measures nothing.
 
+### WebGL renderers: the rule, the engine model and the built app
+
+Four files cover when a terminal holds a WebGL renderer, including the
+release of one hidden for 5 minutes (B10-A):
+
+- **`webgl_lifecycle.test.js`** (GL-01..GL-37) holds the pure rules of
+  `src/lib/webglLifecycle.js`. These are the cap of 16 contexts, loss and
+  backoff, and the synchronous create on show. GL-29..GL-37 are the
+  5-minute rule: `GPU_HIDDEN_RELEASE_MS` is 300000. A terminal hidden T − 1
+  ms keeps its renderer and one hidden T releases it. An attached terminal
+  is never released. A missing `hiddenSince` keeps the renderer, and so
+  does a recent one, which is the flapping case. Aged ones are the room
+  before the cap. `releaseAt` is independent of `retryAt`. An aged terminal
+  shown in the same pass is not released. An aged and lost one is released
+  without a create.
+- **`webgl_engine_model.test.js`** (WM-01..WM-16, each on webkit and
+  chromium) runs the real registry against a model of the engines.
+  WebKit's released contexts keep their slots until GC. Time is fake
+  (`webgl/harness.js`, with `app.wait` for minutes without frames).
+  WM-12..WM-16 cover these cases:
+  - release at T by the timer alone, and none at T − 1 s;
+  - flapping, which releases nothing and makes nothing;
+  - 20 switches among aged tabs beside an idle pane, with one context per
+    first show and none on screen evicted;
+  - group switches after aging;
+  - 20 terminals through one pane past the cap.
+- **`webgl_hidden_release_headless.test.js`** (HR-00..HR-99) runs the built
+  `dist/` with `?debug` in agent-browser's Chromium, where WebGL is live.
+  The rule is run through `window.__nexterm.lab.ageHidden`.
+  - 20 group switches within T make and release nothing.
+  - Aging releases every hidden renderer (`releasedHidden`), and the lab's
+    own release then finds none.
+  - 20 switches after aging make one context per aged terminal's first show
+    and none after.
+  - A released terminal shown again keeps its columns and rows, its new
+    renderer's grid equals that size, and no `pty_resize` is sent for its
+    session.
+  - Its ink sample, taken with `gl.readPixels` right after the lab draws it,
+    is within 5 % of the one taken before the release.
+  - Its markers and decorations are unchanged.
+
+  agent-browser runs without the attach variables, through `openHarness`'s
+  opt-in `env`. The file skips without agent-browser, a build, a global
+  WebSocket or live WebGL.
+- **`atlas_repair.test.js`** covers the shared glyph atlas.
+
+None of these is WKWebView or WebView2. README H24 and
+WINDOWS_VERIFICATION.md V77 are the human checks on the real engines.
+
 ### Quoting checked through real shells
 
 `project_commands.test.js` does not take its own word for how a value is
@@ -344,6 +393,107 @@ What Claude Code does in NexTerm itself — the answer reaching it, tmux,
 ssh and Windows' ConPTY — is checked by hand: README H19–H23 and
 [WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V76.
 
+### Korean IME on Windows (IC, IG, IT)
+
+Korean input on Windows goes through xterm 6.0's own CompositionHelper.
+The macOS inline IME (`src/lib/hangulInlineIme.js`, HI-*) is not installed
+there. The composition guard (`src/lib/imeCompositionGuard.js`) and the
+opt-in IME trace (`src/lib/imeTrace.js`) cover that path. They are tested
+in three files, all registered in `runner.js`:
+
+- **`ime_composition_headless.test.js` (IC-01 to IC-13, IC-99)** — real
+  xterm 6.0.0, made by `getOrCreateTerminal`, so the registry installs the
+  guard and the trace as it does in the app. It runs in headless Chromium
+  on a page opened with `openHarness(…, { platform: 'Win32' })`, so
+  `navigator.platform` is `Win32` from the first script on. The driver is
+  `tests/adversarial/fixtures/ime_composition_harness.html`.
+  - IME input comes through raw CDP: `Input.dispatchKeyEvent` (keyCode 229,
+    `Process`), `Input.imeSetComposition` and `Input.insertText`.
+  - The terminal is put in OpenCode's state: its start-up queries are
+    answered by NexTerm's code (IC-02 pins the answers), with
+    modifyOtherKeys 1, focus reporting and bracketed paste on, with and
+    without a kitty flag.
+  - Each case asserts the exact bytes at `onData` and at the mock
+    `pty_write`.
+  - On 3959127 (before the guard), IC-08a/b, IC-09a/b (a Backspace with
+    keyCode 8 mid-syllable) and IC-10 (focus taken mid-syllable) failed.
+  - IC-11c/d: a Backspace after Enter or Ctrl+C ended a composition (Blink
+    drops it with no compositionend) reaches xterm as one DEL. IC-13: a
+    keyCode-8 Backspace no IME answers; Blink deletes the syllable and drops
+    the composition silently, and the guard's one `compositionend` ends
+    xterm's (no bytes for the syllable, its composition view hidden).
+  - Every case asserts how many `compositionend` events the guard
+    dispatched and that none landed in a live composition (the harness
+    tags events a script dispatches on the textarea; `isTrusted` cannot
+    tell, since this Chromium marks CDP's own `Input.insertText` commit
+    untrusted too).
+  - IC-12 checks the trace on the real terminal, its masking of an ASCII
+    key, and the registry's `hidden` wiring (the store's secret-input state
+    for the tab gives `[hidden](n)`).
+  - The test skips without agent-browser. Never send
+    `nativeVirtualKeyCode` 229 on a Mac host: it stalls the page's timers.
+- **`ime_composition_guard.test.js` (IG-01 to IG-25)** — the guard's rules,
+  in Node. Synthetic Windows/Chromium event streams go through the real
+  guard addon, ahead of a stand-in for xterm 6.0.0's CompositionHelper,
+  its blur handler and its keys (Backspace, Enter, Ctrl+C, Delete, the
+  arrows, a printable key), which prevents the default of every key it
+  sends, as xterm does. The browser is modelled as headless Chromium
+  behaved: a Backspace nobody prevented deletes the uncommitted syllable
+  and drops the composition with no compositionend, a script setting the
+  textarea drops it silently, and the IME's cancel sends an `input` that
+  says not composing before its compositionend. The stand-in's timeouts
+  and the guard's run from one queue. IG-01 checks the stand-in: with no
+  guard, it must send what real xterm sent for IC-08, IC-09 and IC-10 on
+  3959127. IG-24 models an engine whose composition edits always say
+  `isComposing:false` (the WebKitGTK risk): typing 한 sends exactly 한 and
+  the guard dispatches nothing, because its drop rule acts only after a
+  composing edit of the same composition. IG-25 runs the orphaned path
+  (the textarea emptied by a script, keydown 229 not composing, then a
+  trusted `insertText`) on the DOM side.
+- **`ime_trace.test.js` (IT-01 to IT-18)** — the trace is off as loaded,
+  records the listed fields, keeps 300 entries, masks more strongly while
+  `typingHidden`, appears in the palette, toggles, copies, and is disposed
+  with its terminal. IT-11 to IT-14 check the masking that applies always,
+  on every platform, and so on Windows, which has no `typingHidden`. A
+  password-like `hunter2!`, typed or pasted, is masked in `key`, `keyCode`,
+  `data` and the `onData` bytes, and never reaches the export. Hangul,
+  controls and complete CSI/SS3 sequences are kept. A kitty or
+  modifyOtherKeys key code that names a character is masked. A missing or
+  throwing `hidden()` still masks. IT-15 to IT-17: only listed fields are
+  recorded, `keyCode` is an allowlist of keys that type nothing, and only
+  escape sequences ending in a final byte NexTerm sends are kept (the
+  kitty keypad's digits and operators are masked).
+
+The main rules each have a mutation that fails their cases, recorded in
+the T-20261205-073945-8a18 evidence; each file was restored by md5:
+
+- run 2: M1 (no Backspace hold), M2 (no send on blur), M3 (no self-heal),
+  M4 (no `onData` check), M5a/M5b (installed on macOS or beside the inline
+  IME), M6 (the registry does not install the guard); T1 (trace on by
+  default), T2 (not masked at a password prompt), T3 (not bounded);
+- run 3: R1 (always-on masking off), R2 (kitty/modifyOtherKeys key codes
+  kept), R3 (character keyCode kept), R4 (password-prompt masking not on
+  top), R5 (Hangul not kept);
+- run 4: G1 (no stop on a key xterm ends its composition for), G2 (no stop
+  on a let-through keydown that says isComposing false), G3 (no
+  `compositionend` for a dropped composition), G4 (an `input` after a
+  composing `beforeinput` counts as a drop); T4 (keyCode denylist instead
+  of the allowlist), T5 (every complete sequence kept), T6 (the kitty
+  keypad kept), T7 (no field allowlist);
+- run 5: G5 (the drop rule acts without a composing edit seen), G6 (the
+  drop rule ignores an orphaned xterm); T8 (the disclosure moved out of
+  the subtitle's first 60 characters), T9 (the turn-on toast without the
+  disclosure), T10 (DEL and C1 left raw in the export).
+
+Not covered by a mutation: the listeners' removal on dispose (IT-10), their
+check while the trace is off, and the clearing of the trace when it is
+turned on (IT-08); those cases still test them. HI-* are unchanged. What
+the Microsoft IME and WebView2 really send has not been checked on a real
+Windows PC: [WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V78. The
+guard is installed on Linux too, and has not been checked there with
+WebKitGTK and IBus or fcitx; IG-24 only models an engine whose edits never
+say composing.
+
 ## Adding a test
 
 Write the test first and **watch it fail**. A test added after the fix, that
@@ -491,6 +641,173 @@ Rules that keep the numbers honest:
   (no pacing of terminals without focus) switch this branch's three changes
   off, in a measuring run only — which is how Windows compares before and
   after (WINDOWS_VERIFICATION.md V43).
+
+### What a hidden terminal costs in memory (`tests/perf/hidden-memory.js`)
+
+A terminal in a group not shown keeps its xterm, its scrollback and (up to
+sixteen contexts) its WebGL renderer until its tab closes. This tool measures
+what that costs, for deciding whether any of it should be freed (B10). It
+needs neither the installed app nor its data, runs no shell, and is wired into
+no runner: it is a measurement, not a test. `--help` lists every option.
+
+```sh
+node --expose-gc tests/perf/hidden-memory.js node --cols 120,200 --lines 0,5000,20000
+npm run build && node tests/perf/hidden-memory.js browser --terminals 1,8,20 --lines 5000 --cols 160
+node tests/perf/hidden-memory.js selftest
+```
+
+- **`node`**: xterm's buffer alone, through `@xterm/headless` (the same xterm
+  as the app's): JS heap plus ArrayBuffers per terminal after a forced GC, for
+  columns × lines written × content (plain, SGR colour with Hangul and emoji,
+  agent-like with OSC 133 prompts). Fast and deterministic. It cannot see the
+  renderer, the DOM or WebGL.
+- **`browser`**: the built app in `dist/`, served from 127.0.0.1 and opened
+  with `?debug` in agent-browser's headless Chromium over raw CDP (the
+  plumbing of `tests/adversarial/headless_browser.js`). Every run (each
+  `--terminals` value, and `--worst`) gets a fresh agent-browser session,
+  so no run reads memory another one freed. Through `window.__nexterm`
+  (the stores, the browser mock and `lab`) it makes N terminals in groups
+  of their own at `--cols` × `--rows` and `--dpr` (set through the
+  viewport), fills each with agent-like output (every prompt reported as
+  the backend would, so prompt marks are made), and reads seven states:
+  baseline, hidden-empty, visible, hidden-webgl (hidden for less than the
+  5 minutes, renderers kept), hidden-aged, hidden-no-gl (every hidden
+  renderer still held given back by the lab) and closed. Each reading
+  follows `HeapProfiler.collectGarbage` and 3 s to settle: JSHeapUsedSize,
+  heap plus ArrayBuffer backing store, DOM counters, the app's GPU stats,
+  and for the page's renderer process and the GPU process their macOS
+  `footprint` (read with `-f bytes`, the median of three readings, with
+  their spread) and their RSS. `--worst N` adds one terminal of N lines, with the scrollback raised
+  to match. Bounded to 20 terminals of 5000 lines plus that one; without
+  agent-browser it says so and exits 0.
+- **`hidden-aged`** shows the app's own 5-minute rule (B10-A) at work: every
+  hidden terminal aged past the limit, so the rule has given its renderer
+  back. `--age` picks how:
+  - `--age lab`, the default, calls `lab.ageHidden(lab.hiddenReleaseMs)`.
+    The real rule runs in the real reconcile pass, and only the clock moves.
+  - `--age real` waits the limit plus 10 s with no lab call. The app's own
+    wake timer has to do it, which adds about 5 minutes per run.
+
+  The run fails if the rule did not release every hidden renderer held in
+  hidden-webgl, if one is still held, or if the lab release that follows
+  finds one. **"after A"**, the rule's saving, is footprint (hidden-webgl −
+  hidden-aged), in total and per renderer the rule released. It is printed
+  beside R and is in the JSON (`derived.afterA`, `gate.afterA`). R's divisor
+  is every renderer given back between hidden-webgl and hidden-no-gl, by the
+  rule and the lab together. A build without the rule prints "this build has
+  no hidden-release rule" and skips the state.
+- **Before/after comparisons use the default 20 × 5000 run** (20 terminals ×
+  5000 lines at 160 × 40, DPR 2: `--terminals 20` with the other defaults),
+  the reference workload of the decision. With few renderers released, a GPU
+  drift of about 50 MB can flip D and A. Any other run prints "indicative
+  only: not the reference workload" under the gate, and its JSON has
+  `gate.referenceWorkload: false`. The reference run has `true`.
+- **A run fails** rather than report skewed figures when a hidden state has
+  other than the one terminal on screen (`gpuStats().shown` is not 1), when a
+  filled terminal or the one on screen is not `--cols` × `--rows` (each
+  terminal's size is in the JSON), or when the page's renderer process
+  changed during the run.
+- **What it derives**: B, the buffer of one full hidden terminal without its
+  renderer (heap plus ArrayBuffers); R, what one hidden renderer holds (page
+  renderer plus GPU process footprint, released minus kept); T20, 20 full
+  hidden terminals over 20 empty ones, by footprint. The gate of the B10
+  decision (D, A, B-idle; the thresholds are in the tool) is decided by
+  footprint, the metric the decision rests on. The same rules by RSS follow
+  as a secondary reading, marked unreliable, and are not the gate.
+- **Why footprint and not RSS**: on macOS, RSS counts only the pages
+  resident at the moment. Pages the allocator freed stay resident and are
+  reused, so RSS lags what was allocated or freed: a renderer that once
+  held a large buffer keeps those pages, and later growth reuses them
+  without raising RSS. Compressed pages drop out of RSS, and the GPU's
+  Metal (IOAccelerator) memory is never in it. `footprint` counts dirty and
+  compressed memory plus IOAccelerator. By RSS, R comes out near 0 mainly
+  because what a released renderer gives back is Metal memory in the GPU
+  process, which RSS never counts. RSS-based T20 swings from run to run:
+  24, 275 and 195 MB were observed. (The first version of this tool reused
+  one renderer for every run, and its baseline renderer RSS climbed from 177
+  to 499 MB across runs.)
+- **`window.__nexterm.lab`** exists only where `window.__nexterm` does, in a
+  dev build or with `?debug` (`src/App.jsx`). It is `terminalLab` from
+  `terminalRegistry.js`: `gpuStats()` (with `releasedHidden`, the renderers
+  the 5-minute rule let go), `releaseHiddenRenderers()`, `terminalInfo(tabId)`,
+  `hiddenReleaseMs`, `ageHidden(ms)` (every hidden terminal counted as hidden
+  `ms` longer, then the pass runs; resolves with how many it released) and
+  `rendererInfo(tabId, { sample })` (renderer, grid, size, markers,
+  decorations and, with `sample`, an ink count read back with
+  `gl.readPixels`). A normal build never calls it.
+- **Teardown**: everything the tool starts (the static server, each session's
+  Chromium) is stopped on exit, on error and on SIGINT, SIGTERM or SIGHUP,
+  and then it checks that no process of its browsers is left. A leftover
+  gets SIGTERM only when its start time and command (`ps -o lstart=,comm=`)
+  still match what was recorded when its browser first reported it; a pid
+  since reused by another process is reported and left alone. Every `ps`
+  runs under `LC_ALL=C`, because lstart follows the locale (under
+  `ko_KR.UTF-8` it is `2026년 12월  5일 토요일 06시 14분 14초`). A pid ps
+  reports alive but cannot identify is warned about and listed in the JSON
+  (`recordedPids`, `unidentifiedPids`, `leftoverCheck`). The closing line
+  then says UNKNOWN, as it does when no process was recorded at all. It
+  says "nothing" only together with the number of recorded processes it
+  checked.
+- **Only its own browser**: the tool's agent-browser calls run without
+  `AGENT_BROWSER_AUTO_CONNECT`, `AGENT_BROWSER_PROVIDER`,
+  `AGENT_BROWSER_CONFIG` or any `AGENT_BROWSER_*CDP*` variable. They are
+  unset in the tool's own process only.
+  - **Config files (R2).** A config file can hold the same attach settings.
+    So `AGENT_BROWSER_CONFIG` then points at an empty config of the tool's
+    own, in a temporary folder removed at the end. agent-browser loads it
+    "instead of the defaults". A probe confirmed that this skips
+    `./agent-browser.json`; skipping `~/.agent-browser/config.json` is known
+    only from `--help`. A missing or invalid `--config` file makes
+    agent-browser exit 1.
+  - **The tool also refuses to start (exit 2)** while either default file
+    has an `autoConnect`, `provider` or `cdp…` key. It checks only that the
+    key name exists, and it never reads out or prints a value.
+    `AGENT_BROWSER_AUTO_CONNECT=false` is not set, because whether it is
+    honoured was not verified.
+  - `tests/adversarial/headless_browser.js` is unchanged for its other
+    callers. Its `env` option is opt-in, and only the HR suite passes one.
+    Hardening every headless suite against config files is a follow-up.
+
+  A session is
+  used only when the `browser` process SystemInfo lists started at or after
+  the moment noted before the session was opened (2 s allowed, as lstart
+  has whole seconds). Otherwise the run stops before anything of that
+  browser is recorded, so nothing of it is signalled. Pids that started
+  before their session are never recorded either.
+- **`selftest`** checks that logic with no browser and no options: identity
+  mismatch (start time, command), a dead pid, `processIdentities` under
+  `LC_ALL=ko_KR.UTF-8`, a live pid that cannot be identified, session
+  ownership (a browser older than its session is refused), the `--out`
+  guard (`<repo>/..cache`, symlinks, a case variant) and the argument
+  refusals, including the tool's own exit code. It also checks these:
+  - `--age`;
+  - `AGENT_BROWSER_CONFIG` as an attach setting;
+  - attach keys found by name in fixture config files, with no value
+    printed;
+  - an unreadable or non-object config refused;
+  - the tool refusing a `./agent-browser.json` with `autoConnect`;
+  - the reference-workload flag;
+  - "after A" and the hidden-aged soundness checks on made-up states.
+
+  It signals only `sleep`
+  processes it starts, stops them all, and exits 1 if any check fails. It
+  is wired into no runner.
+- **Limits**:
+  - Chromium is not WKWebView. xterm's buffer is typed arrays, so it should
+    cost about the same in JavaScriptCore, but that is not verified.
+  - The page renderer's and the GPU process's footprints are added, so
+    memory both map (shared buffers) may be counted twice.
+  - The GPU process's footprint drifts between states with no renderer
+    made or released (by about 50 MB, for example from visible to
+    hidden-webgl, or a baseline caught high soon after launch). The spread
+    covers only the three readings within a state, which agree closely, so
+    it does not show that drift. Divided over 15 released renderers, the
+    drift moves R by a few MB; over one renderer it can swamp it.
+  - Which renderer process serves the page is found by its CPU time rising
+    while the page spins for 1.5 s; the probe allocates nothing.
+  - The JSON goes to `--out`, the OS temporary folder by default, and never
+    into the repository (symlinks resolved, and a case variant of its path
+    on a case-insensitive volume).
 
 ## CI
 

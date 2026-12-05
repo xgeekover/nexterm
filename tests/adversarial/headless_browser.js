@@ -49,8 +49,9 @@ export const HEADLESS_AVAILABLE = (() => {
 /** The browser itself could not start or be reached — a skip, not a failure. */
 export class BrowserUnavailable extends Error {}
 
-function sh(cmd, args) {
-  return execFileSync(cmd, args, { encoding: 'utf8', timeout: 20000 }).trim();
+/** `env`, when given, is the whole environment of the call (openHarness's opt-in `env`); else this process's. */
+function sh(cmd, args, env = undefined) {
+  return execFileSync(cmd, args, { encoding: 'utf8', timeout: 20000, ...(env ? { env } : {}) }).trim();
 }
 
 function getFreePort() {
@@ -172,13 +173,26 @@ function makeSender(socket, defaultTimeoutMs = 15000) {
  * to the function that stops it (preview_headless.test.js serves the built
  * app in dist/, with and without the production CSP as a response header).
  *
+ * `env`, when given, is the whole environment of every agent-browser call
+ * the harness makes (open, wait, cdp-url, close) instead of this process's:
+ * a suite passes one without the variables that attach a session to a
+ * running browser (webgl_hidden_release_headless.test.js). Opt-in; every
+ * other caller is unchanged.
+ *
  * `pageErrors()` lists every exception the page threw and nobody caught —
  * an event listener's included — since the harness attached
  * (`Runtime.exceptionThrown`). A suite that asserts it is empty fails on an
  * error the page swallowed into the console: one such error — a timer
  * called the way a browser refuses — passed every case in Node.
+ *
+ * `platform`, when given (e.g. 'Win32'), is what `navigator.platform` says
+ * from the page's first script on — and a user agent of that platform with
+ * it — so that src/lib/platform.js and xterm's own platform checks, both read
+ * once at import, take the page for that OS. The page is loaded once more
+ * under the override and only then waited for. Off (null) by default: every
+ * other caller gets the browser's own platform, as before.
  */
-export async function openHarness(fixture, { prefix, readyExpression, session = null, serve = null }) {
+export async function openHarness(fixture, { prefix, readyExpression, session = null, serve = null, env = null, platform = null }) {
   let viteChild = null;
   let stopServer = null;
   let scratchDir = null;
@@ -196,7 +210,7 @@ export async function openHarness(fixture, { prefix, readyExpression, session = 
     }
     if (sessionName) {
       try {
-        sh('agent-browser', ['--session', sessionName, 'close']);
+        sh('agent-browser', ['--session', sessionName, 'close'], env);
       } catch {
         // best-effort — a daemon already gone is not a failure here
       }
@@ -242,10 +256,10 @@ export async function openHarness(fixture, { prefix, readyExpression, session = 
     let sendRaw;
     let pageSessionId;
     try {
-      sessionName = session || sh('agent-browser', ['session', 'id', '--scope', 'worktree', '--prefix', prefix]);
-      sh('agent-browser', ['--session', sessionName, 'open', url]);
-      sh('agent-browser', ['--session', sessionName, 'wait', '--load', 'networkidle']);
-      ws = await connectWs(sh('agent-browser', ['--session', sessionName, 'get', 'cdp-url']));
+      sessionName = session || sh('agent-browser', ['session', 'id', '--scope', 'worktree', '--prefix', prefix], env);
+      sh('agent-browser', ['--session', sessionName, 'open', url], env);
+      sh('agent-browser', ['--session', sessionName, 'wait', '--load', 'networkidle'], env);
+      ws = await connectWs(sh('agent-browser', ['--session', sessionName, 'get', 'cdp-url'], env));
       sendRaw = makeSender(ws);
       const { targetInfos } = await sendRaw('Target.getTargets');
       const page = targetInfos.find((t) => t.type === 'page' && t.url.startsWith(url));
@@ -269,6 +283,25 @@ export async function openHarness(fixture, { prefix, readyExpression, session = 
       if (r.exceptionDetails) throw new Error(`page eval failed: ${JSON.stringify(r.exceptionDetails)}`);
       return r.result.value;
     };
+
+    if (platform) {
+      // The page already ran its imports under the browser's own platform:
+      // override it, mark the next document, reload, and wait for that mark —
+      // so the readiness below is never read from the old document.
+      const userAgent = platform === 'Win32'
+        ? 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0'
+        : (await evalJs('navigator.userAgent'));
+      await send('Emulation.setUserAgentOverride', { userAgent, platform });
+      await send('Page.enable');
+      const mark = `platform-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__harnessDocument = ${JSON.stringify(mark)};` });
+      await send('Page.reload', { ignoreCache: true });
+      const reloadDeadline = Date.now() + 15000;
+      while ((await evalJs(`window.__harnessDocument === ${JSON.stringify(mark)}`).catch(() => false)) !== true) {
+        if (Date.now() > reloadDeadline) throw new Error(`the harness page did not reload under platform ${platform}`);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    }
 
     // `onEvent(method, callback)`: every CDP event `method` of the page's
     // session — `Fetch.requestPaused`, for one — handed its params, until the

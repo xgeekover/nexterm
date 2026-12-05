@@ -1,0 +1,371 @@
+<!doctype html>
+<!--
+  Headless-Chromium harness for tests/adversarial/ime_composition_headless.test.js:
+  Korean typed through an IME into a REAL `@xterm/xterm` 6.0.0 terminal made
+  by the app's own `getOrCreateTerminal` (src/components/terminal/terminalRegistry.js),
+  on a page that takes itself for Windows. The driver opens it with
+  `openHarness(..., { platform: 'Win32' })`, so `navigator.platform` is
+  'Win32' before any script here runs: src/lib/platform.js says isWindows,
+  xterm's own isMac is false, and the macOS inline IME
+  (src/lib/hangulInlineIme.js) is not installed — `platform()` reports all
+  three, and the driver asserts them. The composition guard
+  (src/lib/imeCompositionGuard.js) comes with the terminal: the registry
+  installs it where the inline IME is not, and `platform()` reports it.
+
+  What is restated here, because getOrCreateTerminal does not do it:
+  TerminalView's custom key handler (TerminalView.jsx:486-535) as it runs
+  while a program owns the terminal — the window-close chord, the clipboard
+  keys, then `sendKeyItself`: ⌥/Alt+arrows, the macOS editing keys, and
+  `sendModifiedEnter` (kitty keyboard first, then modifyOtherKeys) — the
+  same modules, the same order. The suggestion layer passes every key while a
+  program runs, and the terminal is not read-only, so those two are left out.
+
+  `onData` is wired as TerminalView wires it (`writeRaw` → `invoke('pty_write')`),
+  to the browser mock (`mockBridge`, src/lib/ipc.js), whose `pty_write` for
+  this harness's session is recorded instead of looked up. Every write is
+  answered by an OpenCode-like redraw after a PTY-ish delay: synchronized
+  output (`?2026h` … `?2026l`), the cursor hidden, the prompt line redrawn
+  from what the "program" believes was typed (`line()`).
+
+  `reset(state)` replays OpenCode's start-up exchange into a fresh terminal
+  (the queries of the vault note "OpenCode - 터미널에서 실측한 것"), keeps the
+  replies NexTerm itself sent (`startup`), then sets the modes of `state`.
+
+  `log()` is one ordered list: every keyboard, composition, input, focus
+  event at xterm's textarea, with `isTrusted` (`trusted`) and `synthetic`
+  (true for an event a script dispatched on the textarea: the composition
+  guard's compositionend; `isTrusted` cannot tell it, since this Chromium
+  marks the compositionend of CDP's own `Input.insertText` untrusted too),
+  the textarea's value and selection and
+  xterm's composing flags read read-only inside a try; every `term.onData`
+  chunk ('data'); every `pty_write` ('pty'). The log listeners are capture
+  listeners on the textarea itself, added after xterm's: they run after
+  xterm's own keydown, keyup, keypress and input listeners (also capture,
+  added first), so a key's bytes show before its keydown row, and before
+  xterm's composition and focus listeners (bubble phase). A keydown the
+  composition guard holds is stopped at the container and never reaches
+  the textarea, so it is not in this log: the IME trace records it (IC-12).
+
+  Not part of the app's own routes; loaded only by that test, over the vite
+  dev server it starts on its own scratch config.
+-->
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      html, body { margin: 0; background: #111; }
+      .pane { position: fixed; width: 640px; height: 320px; overflow: hidden; left: 0; top: 0; }
+      #elsewhere { position: fixed; left: 0; top: 340px; width: 200px; }
+    </style>
+  </head>
+  <body>
+    <div id="app" class="pane"></div>
+    <input id="elsewhere" />
+    <script type="module">
+      import '@xterm/xterm/css/xterm.css';
+      import { useSettingsStore } from '../../../src/stores/settingsStore.js';
+      import { getOrCreateTerminal, disposeTerminal } from '../../../src/components/terminal/terminalRegistry.js';
+      import { hangulImeFor } from '../../../src/lib/hangulInlineIme.js';
+      import { imeCompositionGuardFor } from '../../../src/lib/imeCompositionGuard.js';
+      import { imeTraceEnabled, imeTraceEntries, setImeTraceEnabled } from '../../../src/lib/imeTrace.js';
+      // Before any terminal exists: the trace is off as the app loads it.
+      const traceOnAtLoad = imeTraceEnabled();
+      import { isMac, isWindows } from '../../../src/lib/platform.js';
+      import { isWindowCloseChord, legacyAltArrowSequence } from '../../../src/lib/terminalCompat.js';
+      import { handleClipboardKey } from '../../../src/lib/terminalClipboard.js';
+      import { macEditingKeySequence } from '../../../src/lib/macEditingKeys.js';
+      import { mockBridge } from '../../../src/lib/ipc.js';
+      import { useTerminalStore } from '../../../src/stores/terminalStore.js';
+
+      const COLS = 70;
+      const ROWS = 18;
+      const SESSION = 'ime-composition-harness';
+      const ESC = '\x1b';
+      const CSI = `${ESC}[`;
+      const ST = `${ESC}\\`;
+
+      useSettingsStore.setState({ terminalFontFamily: 'monospace', terminalFontSize: 14, terminalLineHeight: 1 });
+
+      // OpenCode's start-up queries (OpenCode 1.18.34 / OpenTUI, vault note):
+      // XTVERSION, DECRQM ?1016/2027/2031/1004/2004/2026, kitty keyboard
+      // `CSI ? u`, kitty notifications `OSC 99 … p=?`, kitty text sizing
+      // `OSC 66` followed by a cursor position report, XTGETTCAP `Ms`.
+      const STARTUP_QUERIES = [
+        `${CSI}>0q`,
+        `${CSI}?1016$p`, `${CSI}?2027$p`, `${CSI}?2031$p`, `${CSI}?1004$p`, `${CSI}?2004$p`, `${CSI}?2026$p`,
+        `${CSI}?u`,
+        `${ESC}]99;i=opentui-notifications:p=?;${ST}`,
+        `${CSI}1;1H${ESC}]66;w=1; ${ST}${CSI}6n`,
+        `${ESC}P+q4d73${ST}`,
+      ].join('');
+      // What it sets in every state: modifyOtherKeys 1, focus reporting,
+      // bracketed paste, the cursor hidden; and, in 'kitty', a kitty keyboard
+      // push. NexTerm keeps flag 1 of any push (kittyKeyboard.js), so `CSI > 1 u`
+      // stands for every push that has the disambiguate bit.
+      const MODES = {
+        plain: '',
+        opencode: `${CSI}>4;1m${CSI}?1004h${CSI}?2004h${CSI}?25l`,
+        kitty: `${CSI}>4;1m${CSI}?1004h${CSI}?2004h${CSI}?25l${CSI}>1u`,
+      };
+
+      let tabs = 0;
+      let tabId = null;
+      let entry = null;
+      let log = [];
+      let startup = '';
+      let collecting = false;
+      let echoLine = '';
+      let echoDelay = 4;
+      let streamTimer = null;
+      const pendingTimers = new Set();
+
+      const helper = () => {
+        try {
+          const h = entry.term._core._compositionHelper;
+          return {
+            composing: h._isComposing === true,
+            sending: h._isSendingComposition === true,
+            start: h._compositionPosition?.start ?? null,
+            end: h._compositionPosition?.end ?? null,
+            alreadySent: h._dataAlreadySent ?? null,
+          };
+        } catch {
+          return { composing: null, sending: null, start: null, end: null, alreadySent: null };
+        }
+      };
+      const textareaState = () => {
+        const ta = entry.term.textarea;
+        // xterm's composition view, from the DOM: shown while it composes.
+        const view = entry.container.querySelector('.composition-view');
+        return {
+          value: ta.value,
+          selStart: ta.selectionStart,
+          selEnd: ta.selectionEnd,
+          focused: document.activeElement === ta,
+          view: view ? view.classList.contains('active') : null,
+        };
+      };
+      const push = (record) => log.push({ ...record, ...textareaState(), ...helper() });
+
+      // The program's side: what it believes is on its input line, redrawn
+      // OpenCode-style after every write.
+      function follow(data) {
+        for (const ch of data.replace(/\x1b\[[0-9;?<>=]*[ -/]*[@-~]/g, '')) {
+          if (ch === '\x7f' || ch === '\b') echoLine = Array.from(echoLine).slice(0, -1).join('');
+          else if (ch === '\r' || ch === '\n') echoLine = '';
+          else if (ch >= ' ') echoLine += ch;
+        }
+      }
+      function redraw() {
+        if (!entry) return;
+        entry.term.write(`${CSI}?2026h${CSI}?25l${CSI}4;1H${CSI}2K> ${echoLine}${CSI}?2026l`);
+      }
+
+      const invoke = mockBridge.invoke.bind(mockBridge);
+      mockBridge.invoke = (command, args) => {
+        if (command === 'pty_write' && args?.session_id === SESSION) {
+          if (!collecting) {
+            log.push({ t: 'pty', d: args.data });
+            follow(args.data);
+            const timer = setTimeout(() => {
+              pendingTimers.delete(timer);
+              redraw();
+            }, echoDelay);
+            pendingTimers.add(timer);
+          }
+          return Promise.resolve(null);
+        }
+        return invoke(command, args);
+      };
+
+      // TerminalView's key handler, restated (see the comment at the top).
+      function attachKeyHandler(term) {
+        const sendLegacyAltArrow = (event) => {
+          const sequence = legacyAltArrowSequence(event, { mac: isMac });
+          if (!sequence) return false;
+          event.preventDefault();
+          event.stopPropagation();
+          term.input(sequence, true);
+          return true;
+        };
+        const sendMacEditingKey = (event) => {
+          const sequence = macEditingKeySequence(event, {
+            mac: isMac,
+            enabled: useSettingsStore.getState().terminalMacEditingKeys,
+            alternate: term.buffer.active.type === 'alternate',
+            modifyOtherKeysLevel: entry.modifyOtherKeys?.level ?? 0,
+            kittyFlags: entry.kittyKeyboard?.flags ?? 0,
+            secret: false,
+          });
+          if (!sequence) return false;
+          event.preventDefault();
+          event.stopPropagation();
+          term.input(sequence, true);
+          return true;
+        };
+        const sendKittyKey = (event) => {
+          const sequence = entry.kittyKeyboard?.sequenceFor(event, { secret: false });
+          if (!sequence) return false;
+          event.preventDefault();
+          event.stopPropagation();
+          term.input(sequence, true);
+          return true;
+        };
+        const sendModifiedEnter = (event) => {
+          if (sendKittyKey(event)) return true;
+          const sequence = entry.modifyOtherKeys?.sequenceFor(event);
+          if (!sequence) return false;
+          event.preventDefault();
+          event.stopPropagation();
+          term.input(sequence, true);
+          return true;
+        };
+        const sendKeyItself = (event) => sendLegacyAltArrow(event) || sendMacEditingKey(event) || sendModifiedEnter(event);
+        term.attachCustomKeyEventHandler((event) => {
+          if (isWindowCloseChord(event, { windows: isWindows })) return false;
+          const clipboard = handleClipboardKey(term, event, { findOpen: false });
+          if (clipboard !== undefined) return clipboard;
+          return !sendKeyItself(event);
+        });
+      }
+
+      const EVENTS = ['keydown', 'keyup', 'keypress', 'beforeinput', 'input', 'compositionstart', 'compositionupdate', 'compositionend', 'focus', 'blur'];
+
+      const write = (text) => new Promise((resolve) => entry.term.write(text, resolve));
+
+      async function reset(state = 'opencode') {
+        stopStream();
+        for (const timer of pendingTimers) clearTimeout(timer);
+        pendingTimers.clear();
+        if (tabId) disposeTerminal(tabId);
+        tabId = `ime-composition-harness-${(tabs += 1)}`;
+        entry = getOrCreateTerminal(tabId, {
+          onData: (data) => {
+            mockBridge.invoke('pty_write', { session_id: SESSION, data });
+          },
+        });
+        document.getElementById('app').replaceChildren(entry.container);
+        entry.term.resize(COLS, ROWS);
+        attachKeyHandler(entry.term);
+        entry.term.onData((d) => {
+          if (collecting) startup += d;
+          else log.push({ t: 'data', d });
+        });
+        const ta = entry.term.textarea;
+        // Events a script dispatches on the textarea (the guard's compositionend), told apart in the log.
+        const scripted = new WeakSet();
+        const dispatchEvent = ta.dispatchEvent.bind(ta);
+        ta.dispatchEvent = (e) => {
+          scripted.add(e);
+          return dispatchEvent(e);
+        };
+        for (const type of EVENTS) {
+          ta.addEventListener(type, (e) => push({
+            t: 'ev',
+            type,
+            trusted: e.isTrusted,
+            synthetic: scripted.has(e),
+            key: e.key,
+            code: e.code,
+            keyCode: e.keyCode,
+            isComposing: e.isComposing,
+            data: e.data ?? null,
+            inputType: e.inputType ?? null,
+          }), true);
+        }
+        echoLine = '';
+        startup = '';
+        collecting = true;
+        if (state !== 'plain') await write(STARTUP_QUERIES);
+        await write(MODES[state]);
+        await write(`${CSI}2J${CSI}1;1HOpenCode-like screen\r\n`);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        collecting = false;
+        redraw();
+        await write('');
+        entry.term.focus();
+        log = [];
+        return {
+          startup,
+          kittyFlags: entry.kittyKeyboard?.flags ?? null,
+          modifyOtherKeys: entry.modifyOtherKeys?.level ?? null,
+          sendFocus: entry.term.modes.sendFocusMode,
+          bracketed: entry.term.modes.bracketedPasteMode,
+        };
+      }
+
+      function startStream(ms = 7) {
+        stopStream();
+        let n = 0;
+        streamTimer = setInterval(() => {
+          n += 1;
+          entry.term.write(`${CSI}?2026h${CSI}?25l${CSI}6;1H${CSI}2Kstreaming token ${n} ${'·'.repeat(n % 40)}${CSI}4;${3 + Array.from(echoLine).length * 2}H${CSI}?2026l`);
+        }, ms);
+        return true;
+      }
+      function stopStream() {
+        if (streamTimer) clearInterval(streamTimer);
+        streamTimer = null;
+        return true;
+      }
+
+      window.__r = {
+        reset,
+        write,
+        startStream,
+        stopStream,
+        setEchoDelay: (ms) => {
+          echoDelay = ms;
+          return true;
+        },
+        /** Whatever is still queued (a setTimeout(0) of xterm's, the echo), settled. */
+        settle: (ms = 40) => new Promise((resolve) => setTimeout(() => resolve(true), ms)),
+        log: () => log.slice(),
+        /** The bytes, in order: what onData emitted and what reached pty_write. */
+        data: () => log.filter((r) => r.t === 'data').map((r) => r.d),
+        pty: () => log.filter((r) => r.t === 'pty').map((r) => r.d),
+        line: () => echoLine,
+        state: () => ({ ...textareaState(), ...helper() }),
+        focus: () => {
+          entry.term.focus();
+          return document.activeElement === entry.term.textarea;
+        },
+        /** Focus moved to another field of the page: the textarea's own blur. */
+        blurToElsewhere: () => {
+          document.getElementById('elsewhere').focus();
+          return document.activeElement !== entry.term.textarea;
+        },
+        platform: () => ({
+          platform: navigator.platform,
+          isWindows,
+          isMac,
+          hangulIme: hangulImeFor(entry.term) === null ? null : 'installed',
+          // The composition guard, installed by getOrCreateTerminal itself
+          // (terminalRegistry.js), where the inline IME is not.
+          imeGuard: imeCompositionGuardFor(entry.term) === null ? null : 'installed',
+          xtermComposingReadable: helper().composing !== null,
+        }),
+        /** The store's secret-input state for this tab: what `typingHidden` reads (src/lib/secretInput.js). */
+        secret: (on) => {
+          useTerminalStore.setState((s) => {
+            const next = { ...(s.secretInput || {}) };
+            if (on) next[tabId] = true;
+            else delete next[tabId];
+            return { secretInput: next };
+          });
+          return Boolean(useTerminalStore.getState().secretInput?.[tabId]);
+        },
+        /** The IME trace, as the registry installed it on this terminal (src/lib/imeTrace.js). */
+        trace: {
+          onAtLoad: () => traceOnAtLoad,
+          on: () => setImeTraceEnabled(true),
+          off: () => setImeTraceEnabled(false),
+          entries: () => imeTraceEntries(),
+        },
+        ready: false,
+      };
+      await reset('plain');
+      window.__r.ready = true;
+    </script>
+  </body>
+</html>

@@ -33,8 +33,15 @@
  * went blank for four seconds).
  *
  * Now:
- *   - a terminal makes its context the first time it is shown and keeps it,
- *     hidden or not — switching tabs or groups makes none;
+ *   - a terminal makes its context the first time it is shown and keeps it
+ *     while it is hidden — switching tabs or groups makes none;
+ *   - a terminal hidden for five minutes on end (`GPU_HIDDEN_RELEASE_MS`)
+ *     gives its renderer back, and gets a new one — before its pane fits it —
+ *     when it is shown again. Every show starts the five minutes afresh, so a
+ *     terminal makes at most one context per show, and none while the user
+ *     switches to it and away: the churn above does not come back. Only the
+ *     renderer goes; the terminal, its buffer and its marks stay, and xterm's
+ *     DOM renderer stands in while nothing is drawn off screen anyway;
  *   - past sixteen, the hidden terminal that has gone longest without drawing
  *     gives its context back before another is made, and every terminal on
  *     screen draws first, so that whatever the engine picks to push out has
@@ -58,6 +65,13 @@ export const GPU_RETRY_DELAYS_MS = [1000, 5000, 30000];
 
 /** A renderer that lived this long was healthy: its loss starts a fresh count. */
 export const GPU_STABLE_MS = 60000;
+
+/**
+ * Five minutes: a terminal on no pane for this long, without a break, gives
+ * its WebGL renderer back (`planGpuReconcile`). Long enough that switching
+ * between tabs and groups never reaches it; there is no setting.
+ */
+export const GPU_HIDDEN_RELEASE_MS = 300000;
 
 /** Every page addon-webgl (0.18, 0.19) adds to a glyph atlas starts at this size. */
 export const ATLAS_PAGE_SIZE = 512;
@@ -96,17 +110,36 @@ function roomFor(terminals, count, budget, holds) {
  *   retryAt      when it may try again after a loss (see `gpuFailure`)
  *   attachedAt   when it was last put on screen
  *   drawnAt      when its renderer last drew
+ *   hiddenSince  when it was last taken off screen; null (or missing) while on
+ *                screen, or when that is not known
  *
  * Returns indexes into `terminals`. `release` is carried out before `create`.
- * A hidden terminal keeps its renderer: only one marked `rebuild` is let go,
- * and — when the page already holds `budget` contexts — the hidden ones that
- * have gone longest without drawing, one for every context about to be made.
+ * A hidden terminal keeps its renderer, with three exceptions: one marked
+ * `rebuild`; one hidden for `hiddenReleaseMs` on end (`now - hiddenSince`,
+ * five minutes unless told otherwise) — these two go before the cap is
+ * counted, so the room they leave is used first; and — when the page already
+ * holds `budget` contexts — the hidden ones that have gone longest without
+ * drawing, one for every context about to be made. A terminal on screen is
+ * never let go for having been hidden, and one whose `hiddenSince` is not
+ * known keeps its renderer.
  * At most `budget` terminals on screen hold a context; within that, terminals
  * being remade come first (they had one a moment ago), then the most recently
  * shown. `retryAt` is when the earliest pending retry falls due, or null when
  * nothing is waiting on time.
+ *
+ * Two more answers, kept out of the plan's enumerable shape so that a plan
+ * compared whole still reads `{ release, create, retryAt }`:
+ *   releaseAt  when the earliest hidden terminal that still holds a renderer
+ *              after this pass falls due for release (`hiddenSince +
+ *              hiddenReleaseMs`), or null when none is waiting. Independent of
+ *              `retryAt`: the caller wakes for whichever comes first.
+ *   expired    the indexes in `release` let go for having been hidden that
+ *              long (not those being rebuilt, nor those making room).
  */
-export function planGpuReconcile(terminals, { now = 0, budget = GPU_CONTEXT_BUDGET } = {}) {
+export function planGpuReconcile(
+  terminals,
+  { now = 0, budget = GPU_CONTEXT_BUDGET, hiddenReleaseMs = GPU_HIDDEN_RELEASE_MS } = {}
+) {
   const release = [];
   const releasing = new Set();
   const drop = (i) => {
@@ -114,8 +147,20 @@ export function planGpuReconcile(terminals, { now = 0, budget = GPU_CONTEXT_BUDG
     releasing.add(i);
     release.push(i);
   };
+  const hiddenWithGpu = (t) => !t.attached && t.hasGpu && Number.isFinite(t.hiddenSince);
+  // `now - hiddenSince >= hiddenReleaseMs`, written as one due time so that
+  // "due now" here and "due later" in `releaseAt` can never both be false.
+  const dueAt = (t) => t.hiddenSince + hiddenReleaseMs;
+  const expired = [];
   terminals.forEach((t, i) => {
     if (t.hasGpu && t.rebuild) drop(i);
+  });
+  // Hidden this long without a break: not coming back soon, so the context
+  // goes now, and the cap below counts the room it leaves.
+  terminals.forEach((t, i) => {
+    if (releasing.has(i) || !hiddenWithGpu(t) || now < dueAt(t)) return;
+    expired.push(i);
+    drop(i);
   });
   const creating = new Set();
   const holds = (t, i) => creating.has(i) || (t.hasGpu && !t.lost && !releasing.has(i));
@@ -155,7 +200,22 @@ export function planGpuReconcile(terminals, { now = 0, budget = GPU_CONTEXT_BUDG
     creating.add(i);
     onScreen += 1;
   }
-  return { release, create, retryAt };
+
+  // Due later: the earliest of the hidden renderers that stay after this pass
+  // — never a time already past, which would wake the pass at once, and
+  // again, if anything ever kept a due renderer.
+  let releaseAt = null;
+  terminals.forEach((t, i) => {
+    if (releasing.has(i) || !hiddenWithGpu(t)) return;
+    const at = dueAt(t);
+    if (at > now && Number.isFinite(at) && (releaseAt === null || at < releaseAt)) releaseAt = at;
+  });
+  const plan = { release, create, retryAt };
+  Object.defineProperties(plan, {
+    releaseAt: { value: releaseAt, enumerable: false },
+    expired: { value: expired, enumerable: false },
+  });
+  return plan;
 }
 
 /**
@@ -205,9 +265,10 @@ export function planGpuAttach(terminals, index, { budget = GPU_CONTEXT_BUDGET } 
  * `lingering` while WebKit still holds every one of their slots, undercounting
  * exactly when the page is actually near the cap — and the next context made
  * then evicts the least-recently-drawn idle pane on screen instead of one of
- * those. Making a context at all is rare once v2's `ensureGpuRenderer` keeps
- * one for as long as the terminal exists, hidden or not, so drawing ahead
- * every time costs nothing.
+ * those. Making a context at all is rare — `ensureGpuRenderer` keeps one
+ * while the terminal is hidden, and lets it go only after five minutes off
+ * screen (`GPU_HIDDEN_RELEASE_MS`), so a terminal makes at most one per show
+ * — and drawing ahead every time costs next to nothing.
  */
 export function mustDrawScreenFirst() {
   return true;
@@ -352,6 +413,15 @@ function rendererGrid(renderer) {
     cols: Math.round(css.canvas.width / css.cell.width),
     rows: Math.round(css.canvas.height / css.cell.height),
   };
+}
+
+/** The grid an addon's WebGL renderer is sized for, or null when it cannot be read. */
+export function webglRendererGrid(addon) {
+  try {
+    return rendererGrid(webglInternals(addon).renderer);
+  } catch {
+    return null;
+  }
 }
 
 /**

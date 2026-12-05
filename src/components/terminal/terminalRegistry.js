@@ -40,6 +40,7 @@ import {
   windowsPtyFor,
 } from '../../lib/terminalCompat.js';
 import {
+  GPU_HIDDEN_RELEASE_MS,
   claimAtlasMergePage,
   drawWebglNow,
   gpuFailure,
@@ -51,6 +52,7 @@ import {
   repairWebglAtlas,
   settleWebglAtlas,
   webglInternals,
+  webglRendererGrid,
 } from '../../lib/webglLifecycle.js';
 import { useSystemStore } from '../../stores/systemStore.js';
 import { setTerminalOutputBarrier, tabRunsCmd, useTerminalStore } from '../../stores/terminalStore.js';
@@ -72,6 +74,9 @@ import { agentRuns } from '../../lib/terminalStatus.js';
 import { submitsLine } from '../../lib/tabActivity.js';
 import { hyperlinkTitle, openExternal } from '../../lib/openExternal.js';
 import { hangulImeFor, installHangulInlineIme } from '../../lib/hangulInlineIme.js';
+import { installImeCompositionGuard } from '../../lib/imeCompositionGuard.js';
+import { installImeTrace } from '../../lib/imeTrace.js';
+import { typingHidden } from '../../lib/secretInput.js';
 import { installTerminalClipboard } from '../../lib/terminalClipboard.js';
 import { installTerminalRightClick } from '../../lib/terminalRightClick.js';
 import { installPasteWarning, withoutPasteMarkers } from '../../lib/pasteWarning.js';
@@ -112,10 +117,15 @@ const instances = new Map();
  * (`lib/webglLifecycle.js` has the rules and the reasons):
  *
  *   - a pane showing the terminal calls `ensureGpuRenderer`, which makes the
- *     renderer the first time (before the pane fits the terminal — see
+ *     renderer when it has none (before the pane fits the terminal — see
  *     `planGpuAttach`), and calls the function it returns when it stops; the
  *     terminal KEEPS its renderer while hidden, so switching tabs or groups
  *     makes no context;
+ *   - hidden for five minutes on end (`hiddenSince`, `GPU_HIDDEN_RELEASE_MS`)
+ *     it gives the renderer back — its buffer, marks and history stay — and
+ *     gets a new one the same way when shown; every show starts the five
+ *     minutes afresh. One timer wakes the pass when the first one falls due
+ *     (`scheduleGpuWake`), so this happens with nobody touching anything;
  *   - past sixteen, the hidden terminal drawn longest ago gives its context
  *     back first, and every terminal on screen draws before a context is made
  *     (`drawScreenFirst`), so the engine never pushes out one on screen;
@@ -134,6 +144,8 @@ const gpuStats = {
   created: 0,
   failed: 0,
   released: 0,
+  // Of `released`: the ones let go for having been hidden five minutes.
+  releasedHidden: 0,
   freedContexts: 0,
   lost: 0,
   lostOnScreen: 0,
@@ -144,8 +156,8 @@ const gpuStats = {
   maxAtlasRepairMs: 0,
 };
 let gpuReconcileQueued = false;
-let gpuRetryTimer = 0;
-let gpuRetryTimerAt = Infinity;
+let gpuWakeTimer = 0;
+let gpuWakeTimerAt = Infinity;
 let atlasRepairQueued = false;
 // Every live renderer forwards the ONE shared atlas's merge to its own addon
 // (see `claimAtlasMergePage`), so the same canvas is reported once per
@@ -164,14 +176,21 @@ function scheduleGpuReconcile() {
   queueMicrotask(reconcileGpus);
 }
 
-/** One timer, for the earliest retry due; the pass it starts sets the next. */
-function scheduleGpuRetry(at) {
-  if (at === null || at >= gpuRetryTimerAt) return;
-  clearTimeout(gpuRetryTimer);
-  gpuRetryTimerAt = at;
-  gpuRetryTimer = setTimeout(() => {
-    gpuRetryTimer = 0;
-    gpuRetryTimerAt = Infinity;
+/**
+ * One timer, for whatever falls due first — a retry after a loss, or a hidden
+ * terminal's five minutes (the pass's `retryAt` and `releaseAt`, null when
+ * nothing waits); the pass it starts sets the next. A due time that moved
+ * later — the terminal was shown meanwhile — only costs a pass that finds
+ * nothing to do.
+ */
+function scheduleGpuWake(...dueTimes) {
+  const at = Math.min(...dueTimes.filter((due) => Number.isFinite(due)));
+  if (!Number.isFinite(at) || at >= gpuWakeTimerAt) return;
+  clearTimeout(gpuWakeTimer);
+  gpuWakeTimerAt = at;
+  gpuWakeTimer = setTimeout(() => {
+    gpuWakeTimer = 0;
+    gpuWakeTimerAt = Infinity;
     scheduleGpuReconcile();
   }, Math.max(0, at - clock()));
 }
@@ -179,6 +198,8 @@ function scheduleGpuRetry(at) {
 function gpuStateOf(entry) {
   const attached = entry.attachCount > 0;
   return {
+    // Off screen since then: five minutes of it, and the renderer goes.
+    hiddenSince: attached ? null : entry.hiddenSince,
     attached,
     connected: entry.container.isConnected,
     hasGpu: Boolean(entry.gpu),
@@ -370,6 +391,7 @@ function reconcileGpus() {
     entries[i].gpuRebuild = false;
     releaseGpu(entries[i]);
   }
+  gpuStats.releasedHidden += plan.expired.length;
   if (plan.create.length > 0) drawScreenFirst();
   for (const i of plan.create) {
     // Already on screen and fitted — with the DOM renderer's cells, unless
@@ -386,21 +408,23 @@ function reconcileGpus() {
       if (entry.gpu && entry.attachCount > 0 && drawWebglNow(entry.gpu, entry.term)) entry.lastDrawnAt = clock();
     }
   });
-  scheduleGpuRetry(plan.retryAt);
+  scheduleGpuWake(plan.retryAt, plan.releaseAt);
 }
 
 /**
  * A pane is showing this terminal: give it a WebGL renderer if it has none,
  * now if a context can be had, else as soon as one is free. Returns the
  * function to call when the pane stops showing it. The terminal keeps its
- * renderer after that: a context made on every tab switch is what pushed an
- * idle terminal on screen out of its own.
+ * renderer after that — a context made on every tab switch is what pushed an
+ * idle terminal on screen out of its own — until it has been hidden for five
+ * minutes on end (`reconcileGpus`); showing it restarts that count.
  */
 export function ensureGpuRenderer(entry) {
   if (!entry || entry.disposed) return () => {};
   entry.attachCount += 1;
   if (entry.attachCount === 1) {
     entry.attachedAt = clock();
+    entry.hiddenSince = null;
     if (entry.wasAttached === false) {
       entry.gpuFailures = 0;
       entry.gpuRetryAt = 0;
@@ -431,6 +455,10 @@ export function ensureGpuRenderer(entry) {
     if (!shown) return;
     shown = false;
     entry.attachCount = Math.max(0, entry.attachCount - 1);
+    // On no pane from now: the pass this schedules arms the wake for five
+    // minutes on. Shown again before the pass runs — a pane re-rendering in
+    // the same commit — and this never counted.
+    if (entry.attachCount === 0 && !entry.disposed) entry.hiddenSince = clock();
     scheduleGpuReconcile();
   };
 }
@@ -453,6 +481,142 @@ export function getGpuStats() {
   }
   return { live, hidden, shown, shownWithoutGpu, lingering: lingeringContexts(), ...gpuStats };
 }
+
+/**
+ * The lab's look at what a renderer has on screen: drawn now, read back in the
+ * same task (before compositing may clear it), and every pixel not of the
+ * most common colour — the background — counted as ink. Null when the
+ * context cannot be read or the terminal could not be drawn now.
+ */
+function inkSample(entry) {
+  const { gl } = webglInternals(entry.gpu);
+  try {
+    if (!gl || typeof gl.readPixels !== 'function' || gl.isContextLost()) return null;
+    if (!drawWebglNow(entry.gpu, entry.term)) return null;
+    const width = gl.drawingBufferWidth;
+    const height = gl.drawingBufferHeight;
+    if (!(width > 0 && height > 0)) return null;
+    const pixels = new Uint8Array(width * height * 4);
+    gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    const counts = new Map();
+    let background = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      const colour = pixels[i] * 65536 + pixels[i + 1] * 256 + pixels[i + 2];
+      const n = (counts.get(colour) ?? 0) + 1;
+      counts.set(colour, n);
+      if (n > background) background = n;
+    }
+    return { width, height, ink: width * height - background };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * For the lab: how many decorations — the prompt and message marks on the
+ * ruler — the terminal's xterm holds now, read from xterm 6's decoration
+ * service (core state, not public API); null when that cannot be read.
+ */
+function liveDecorations(term) {
+  try {
+    const all = term?._core?._decorationService?.decorations;
+    if (!all || typeof all[Symbol.iterator] !== 'function') return null;
+    let n = 0;
+    for (const decoration of all) if (!decoration.isDisposed) n += 1;
+    return n;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The memory lab's handles (tests/perf/hidden-memory.js, B10). App.jsx puts
+ * this on `window.__nexterm.lab` inside its DEV / `?debug` guard, and nothing
+ * else refers to it, so a normal build never calls it.
+ *
+ *   - `gpuStats()`: `getGpuStats`, for the page.
+ *   - `releaseHiddenRenderers()`: every terminal on no pane gives its WebGL
+ *     renderer back now, as past the cap — the "hidden without WebGL" state.
+ *     It gets a new one when shown, as after a loss.
+ *   - `terminalInfo(tabId, waitMs)`: once its xterm has read all it was
+ *     given (`settled`), or after `waitMs` as it stands, its size and the
+ *     lines in its normal buffer; null with no xterm, or once it was
+ *     disposed while waiting.
+ *   - `hiddenReleaseMs`: how long a terminal stays hidden before it gives its
+ *     renderer back (`GPU_HIDDEN_RELEASE_MS`).
+ *   - `ageHidden(ms)`: every terminal on no pane counts as hidden `ms`
+ *     longer, and the pass runs — the real rule, with only the clock moved.
+ *     Resolves with how many renderers that pass let go for it.
+ *   - `rendererInfo(tabId, { sample })`: whether it holds a renderer, whether
+ *     that context is lost, the grid the renderer is sized for, the
+ *     terminal's own size, its marker count and its live decorations (the
+ *     marks on the ruler; `liveDecorations`); null with no terminal. With
+ *     `sample`, a terminal on screen is drawn now and its pixels read back in
+ *     the same task: `ink` counts the pixels not of the most common colour
+ *     (the background), null when they cannot be read.
+ */
+export const terminalLab = {
+  gpuStats: getGpuStats,
+  hiddenReleaseMs: GPU_HIDDEN_RELEASE_MS,
+  ageHidden(ms) {
+    const by = Math.max(0, Number(ms) || 0);
+    for (const entry of instances.values()) {
+      if (entry.attachCount === 0 && Number.isFinite(entry.hiddenSince)) entry.hiddenSince -= by;
+    }
+    const before = gpuStats.releasedHidden;
+    // Queued ahead of the resolve below, so it has run by then.
+    scheduleGpuReconcile();
+    return new Promise((resolve) => queueMicrotask(() => resolve(gpuStats.releasedHidden - before)));
+  },
+  rendererInfo(tabId, { sample = false } = {}) {
+    const entry = instances.get(tabId);
+    if (!entry || entry.disposed) return null;
+    const { term } = entry;
+    return {
+      hasGpu: Boolean(entry.gpu),
+      lost: Boolean(entry.gpu) && isWebglContextLost(entry.gpu),
+      grid: entry.gpu ? webglRendererGrid(entry.gpu) : null,
+      cols: term.cols,
+      rows: term.rows,
+      markers: Array.isArray(term.markers) ? term.markers.length : null,
+      decorations: liveDecorations(term),
+      hiddenSince: entry.hiddenSince,
+      ink: sample && entry.gpu && entry.attachCount > 0 ? inkSample(entry) : null,
+    };
+  },
+  releaseHiddenRenderers() {
+    let released = 0;
+    for (const entry of instances.values()) {
+      if (!entry.gpu || entry.attachCount > 0) continue;
+      releaseGpu(entry);
+      released += 1;
+    }
+    return released;
+  },
+  terminalInfo(tabId, waitMs = 5000) {
+    const entry = instances.get(tabId);
+    if (!entry || entry.disposed) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const info = (settled) => {
+        if (entry.disposed) {
+          resolve(null);
+          return;
+        }
+        const { term } = entry;
+        resolve({ cols: term.cols, rows: term.rows, lines: term.buffer.normal.length, settled });
+      };
+      const timer = setTimeout(() => info(false), waitMs);
+      const queued = afterOutputSoFar(entry, () => {
+        clearTimeout(timer);
+        info(true);
+      });
+      if (!queued) {
+        clearTimeout(timer);
+        info(true);
+      }
+    });
+  },
+};
 
 /** Keys the Settings window exposes that should update every live terminal
  * instance in place, without recreating it. */
@@ -1442,7 +1606,13 @@ export function getOrCreateTerminal(tabId, { sessionId, onData } = {}) {
   // WebKit composes Hangul by rewriting the textarea in place, which xterm
   // ignores; this sends each syllable whole. Installed once per instance so it
   // survives remounts, and disposed with the terminal. Does nothing elsewhere.
-  installHangulInlineIme(term, container);
+  // The opt-in IME trace goes first, so it hears what the bindings keep from
+  // xterm; off until the palette turns it on (src/lib/imeTrace.js). Where the
+  // inline IME is not installed (Windows, Linux), the composition guard keeps
+  // a mid-syllable Backspace and a blur's commit from xterm's slips
+  // (src/lib/imeCompositionGuard.js).
+  installImeTrace(term, container, { hidden: () => typingHidden(useTerminalStore.getState(), tabId), tab: tabId });
+  if (!installHangulInlineIme(term, container)) installImeCompositionGuard(term, container);
   // ---- end Korean inline IME ----------------------------------------------
 
   // ---- Selection, copy on select, mouse reporting — src/lib/terminalClipboard.js ----
@@ -1568,6 +1738,9 @@ export function getOrCreateTerminal(tabId, { sessionId, onData } = {}) {
     gpuFailures: 0,
     gpuRetryAt: 0,
     gpuCreatedAt: null,
+    // When a pane last stopped showing it (clock time), null while one shows
+    // it: five minutes of that, and it gives its renderer back.
+    hiddenSince: null,
     // When its renderer last drew: the engines push out the context that has
     // gone longest without drawing, so this is the order hidden ones go in.
     lastDrawnAt: 0,

@@ -32,6 +32,11 @@ import {
   atlasMerges,
   lostContexts,
   eighteenOnScreen,
+  hiddenReleaseByTimers,
+  flappingHiddenTerminals,
+  agedTabsBesideIdlePane,
+  groupSwitchesAfterAging,
+  twentyThroughOnePaneWithAging,
 } from './webgl/scenarios.js';
 
 // Every `@xterm/*` import of the registry resolves to the double.
@@ -187,6 +192,108 @@ describe('WebGL engine model: an atlas merge and a lost context', () => {
       assert.equal(r.hiddenHeldContext, true, 'the hidden terminal had kept its context');
       assert.equal(r.hiddenOnWebglWhenShown, true, 'not blank for the rest of the 3 s wait');
       assert.deepEqual(r.onScreenWithoutWebgl, []);
+    });
+  }
+});
+
+/**
+ * B10-A: a terminal hidden for five minutes on end gives its renderer back
+ * and gets a new one when shown. The churn this file guards against must not
+ * come back with it: switching makes no context within the five minutes, a
+ * terminal shown after them makes exactly one, and nothing on screen — the
+ * idle pane least of all — is ever pushed out.
+ */
+describe('WebGL engine model: hidden for five minutes', () => {
+  for (const engine of ENGINES) {
+    test(`WM-12 (${engine}): with only timers running, hidden renderers go at five minutes and not a second before`, async () => {
+      const r = await quietly(() => hiddenReleaseByTimers({ registryUrl, engine }));
+      assert.deepEqual(r.heldBefore.withWebgl, ['B1', 'B2', 'B3'], 'kept while hidden, as WM-03');
+      assert.equal(r.heldBefore.hidden, 3);
+      assert.equal(r.oneSecondShort.releasedHidden, 0, 'a second short: none');
+      assert.deepEqual(r.oneSecondShort.withWebgl, ['B1', 'B2', 'B3']);
+      assert.equal(r.atFirstDue.releasedHidden, 1, 'B1 at its five minutes, by the wake timer alone');
+      assert.deepEqual(r.atFirstDue.withWebgl, ['B2', 'B3'], 'the others are not due yet');
+      assert.equal(r.atLastDue.releasedHidden, 3, 'every hidden renderer');
+      assert.equal(r.atLastDue.hidden, 0);
+      assert.equal(r.atLastDue.live, 2, 'what is left is what is on screen: A and B4');
+      assert.equal(r.releasedInfo.hasGpu, false);
+      assert.equal(r.releasedInfo.grid, null);
+      assert.deepEqual([r.releasedInfo.cols, r.releasedInfo.rows], [80, 24], 'the terminal itself is untouched');
+      assert.equal(r.createdByShow, 1, 'shown again: one context');
+      assert.equal(r.backOnWebgl, true, 'drawn by WebGL from the moment it is shown');
+      assert.deepEqual(r.backInfo.grid, { cols: r.backInfo.cols, rows: r.backInfo.rows }, 'sized to the terminal');
+      assert.equal(r.backInfo.hiddenSince, null);
+      assert.equal(r.agedByLab, 1, "the lab's aging goes through the same rule: B4, hidden since B1 came back");
+      assert.equal(r.releasedByLabAfter, 0, 'nothing hidden left holding one');
+      assert.equal(r.stats.releasedHidden, 4);
+      assert.equal(r.stats.live, r.onScreen);
+      assert.equal(r.stats.lost, 0);
+      assert.deepEqual(r.evictedOnScreen, []);
+      assert.deepEqual(r.onScreenWithoutWebgl, []);
+    });
+
+    test(`WM-13 (${engine}): shown 100 ms every four minutes for half an hour, nothing is released or made`, async () => {
+      const r = await quietly(() => flappingHiddenTerminals({ registryUrl, engine }));
+      assert.equal(r.shows, 21, 'seven rounds of F1, F2 and back');
+      assert.deepEqual(r.notClearedOnShow, [], 'every show clears hiddenSince');
+      assert.deepEqual(r.notRestartedOnHide, [], 'every hide starts the five minutes again');
+      assert.equal(r.releasedHiddenByFlapping, 0);
+      assert.equal(r.releasedByFlapping, 0);
+      assert.equal(r.createdByFlapping, 0, 'no context for any of the 21 shows');
+      assert.equal(r.liveAfterFlapping, 4, 'A, M, F1, F2: one each');
+      assert.equal(r.releasedWhenLeftAlone, 2, 'control: left alone five minutes, F1 and F2 do go');
+      assert.equal(r.evictions, 0);
+      assert.deepEqual(r.onScreenWithoutWebgl, []);
+    });
+
+    for (const paced of [false, true]) {
+      const how = paced ? 'a second apart' : 'as fast as they come';
+      test(`WM-14 (${engine}, ${how}): beside an idle pane, twenty switches among aged tabs push out nothing on screen`, async () => {
+        const r = await quietly(() => agedTabsBesideIdlePane({ registryUrl, engine, paced }));
+        assert.equal(r.afterAging.releasedHidden, 13, 'B1..B13 aged out');
+        assert.equal(r.afterAging.live, 2, 'A and B14');
+        if (engine === 'webkit') assert.equal(r.afterAging.slotsHeld, 15, 'WebKit, no collector: the thirteen still hold slots');
+        assert.deepEqual(r.firstShows, Array(10).fill(1), 'each first show of an aged tab: exactly one context');
+        assert.deepEqual(r.repeatShows, Array(10).fill(0), 'shown again within five minutes: none');
+        assert.deepEqual(r.evictedOnScreen, [], 'the idle pane is never the one pushed out');
+        assert.deepEqual(r.evictedLive, [], 'only contexts NexTerm had already let go');
+        assert.deepEqual(r.shownWithoutWebgl, [], 'both panes drawn by WebGL after every switch');
+        assert.equal(r.idlePaneLiveWebgl, true);
+        assert.deepEqual(r.onScreenWithoutWebgl, []);
+        assert.equal(r.stats.lost, 0);
+      });
+    }
+
+    test(`WM-15 (${engine}): twenty group switches after aging make one context per aged terminal shown, no more`, async () => {
+      const r = await quietly(() => groupSwitchesAfterAging({ registryUrl, engine }));
+      assert.equal(r.releasedByFirstAging, 2, 'the hidden group aged out');
+      assert.equal(r.releasedBySecondAging, 2, 'and again');
+      assert.equal(r.shownWithoutRenderer, 4, 'two shows of an aged group, two terminals each');
+      assert.equal(r.createdBySwitching, r.shownWithoutRenderer, 'one context per aged terminal shown');
+      for (const s of r.switches) {
+        assert.equal(s.created, s.withoutRenderer, `group ${s.group}: at most one per terminal per show`);
+        assert.deepEqual(s.withoutWebgl, [], `group ${s.group}: drawn by WebGL as it is shown`);
+      }
+      assert.equal(r.evictions, 0);
+      assert.deepEqual(r.onScreenWithoutWebgl, []);
+      assert.equal(r.stats.lost, 0);
+    });
+
+    test(`WM-16 (${engine}): twenty terminals through one pane beside an idle pane, aged between rounds`, async () => {
+      const r = await quietly(() => twentyThroughOnePaneWithAging({ registryUrl, engine }));
+      assert.equal(r.agings.length, 3);
+      for (const [round, a] of r.agings.entries()) {
+        assert.ok(a.heldHidden > 0, `round ${round}: hidden renderers were held`);
+        assert.equal(a.released, a.heldHidden, `round ${round}: every one of them aged out`);
+        assert.equal(a.hidden, 0);
+        assert.equal(a.live, 2, `round ${round}: A and the last one shown`);
+      }
+      assert.deepEqual(r.evictedOnScreen, [], 'nothing on screen is ever pushed out');
+      assert.deepEqual(r.evictedLive, [], 'only contexts NexTerm had already let go');
+      assert.deepEqual(r.shownWithoutWebgl, [], 'every terminal, and A, drawn by WebGL from the moment it is shown');
+      assert.deepEqual(r.onScreenWithoutWebgl, []);
+      assert.equal(r.stats.lost, 0);
+      if (engine === 'chromium') assert.equal(r.evictions, 0, 'a context let go frees its slot at once');
     });
   }
 });
