@@ -494,6 +494,66 @@ guard is installed on Linux too, and has not been checked there with
 WebKitGTK and IBus or fcitx; IG-24 only models an engine whose edits never
 say composing.
 
+### Quiet start, file links, pasted files and bold colours (bundle 7)
+
+Five files, all registered in `runner.js`: `paste_files` right after
+`paste_warning` (it imports @xterm/headless statically, as that file does,
+before later files register their module hooks), the other four at the
+end, each with its teardown case.
+
+- **`auto_typed_spawn.test.js` (ATS-01 to ATS-15, ATS-99)** — which
+  terminals `pty_spawn` starts with `auto_typed` (README *What NexTerm types
+  is not taken by a start-up question*): every path where NexTerm types into
+  a new shell, and no other. Each typed line must go into a flagged shell.
+  ASM-22 in `agent_sessions_menus` checks the same on the mounted launcher.
+  The backend half is `cargo test`: pty::manager `quiet_start_tests` (the
+  variables, inherited values, `WSLENV` on Windows) and
+  `quiet_start_zsh_tests`, which runs NexTerm's real zsh start-up against a
+  stand-in `.zshrc` in a temporary HOME and ZDOTDIR, never the user's, and
+  skips without `/bin/zsh`.
+- **`osc8_file_links_headless.test.js`** — OSC 8 links. OX-01 to OX-07 run
+  in Node: the registry's handler on the URI @xterm/headless stored, read
+  through its internal `_oscLinkService` (xterm 6.0.0), and the hostname in
+  the system store. OL-01 to OL-06 and OL-99 click real xterm 6 links in
+  headless Chromium through `fixtures/osc8_file_links_harness.html`, and
+  skip without agent-browser. The file-link rules themselves are FL-01 to
+  FL-11 in `terminal_links.test.js`.
+- **`paste_files.test.js` (PF-01 to PF-16, PF-99)** — copied files pasted as
+  paths through the right-click and the DOM paste: zsh, pwsh and cmd, the
+  setting, the `Files` gate and its fallbacks, read-only. The macOS read is
+  `cargo test` commands::clipboard, on a pasteboard made with
+  `pasteboardWithUniqueName`, never the user's clipboard, and released
+  even when an assertion fails. PF-99 disposes the headless terminals.
+- **`bold_bright_colors.test.js` (BB-01 to BB-04, BB-99)** — the setting,
+  the constructor option and the live change, SGR 1;31 in @xterm/headless,
+  and the installed renderers' redraw hooks. BB-02 also checks that each
+  terminal whose option changes, and only that one, gets its theme
+  re-assigned (a new object, same colours) and its glyph atlas cleared, in
+  that order: xterm's minimum-contrast cache ignores the option.
+- **`bold_bright_colors_headless.test.js` (BH-01 to BH-05, BH-99)** — the
+  colour as drawn (AC-F3-3): a terminal from the app's
+  `getOrCreateTerminal` in headless Chromium through
+  `fixtures/bold_bright_colors_harness.html`. BH-01 to BH-04 use xterm's
+  DOM renderer (no pane shows it, so no WebGL renderer is made; BH-01
+  checks that). Bold red is compared with the plain and the bright red the
+  same terminal drew, by `xterm-fg-N` class and computed colour: bright
+  with the setting on, the palette red with it off (coloured inline under
+  the minimum contrast of 4.5), and a live change redraws the cell with no
+  new output. BH-05 does the same in the app's real WebGL renderer, given
+  to a 40px terminal by the registry's `ensureGpuRenderer` (harness
+  `gpu()`): the pixels come from a CDP `Page.captureScreenshot` decoded in
+  the page (harness `inked()`), each cell's most common inked colour. On,
+  live off and on again, with the write count unchanged. Without the theme
+  re-assign and `clearTextureAtlas()` in the registry it fails, with bold
+  red drawn 204,0,0 against the plain red's 219,70,70; it skips, saying
+  so, in a browser without WebGL2. Its own agent-browser session, without
+  the variables that attach one to another browser; skips without
+  agent-browser. README H28 is left for WKWebView and WebView2.
+
+The settings have SET-38 and SET-39 (`settings`) and SW-B7-01 and SW-B7-02
+(`settings_window`). What needs a person is README H25 to H28 and
+[WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V79 and V80.
+
 ## Adding a test
 
 Write the test first and **watch it fail**. A test added after the fix, that

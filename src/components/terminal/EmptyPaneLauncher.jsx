@@ -60,7 +60,8 @@ export function EmptyPaneLauncher({ paneId, groupId, newTerminalKeys }) {
     if (opening.current) return;
     opening.current = true;
     try {
-      const created = await useTerminalStore.getState().createTab(null, { paneId, groupId });
+      // `autoTyped`: the agent line is typed into it (the store's `spawnTab`).
+      const created = await useTerminalStore.getState().createTab(null, { paneId, groupId, autoTyped: true });
       // Started, not waited for: it types once the shell is ready.
       if (created?.id) useTerminalStore.getState().startAgent(created.id, kind);
     } finally {

@@ -1413,6 +1413,10 @@ class BrowserMockBridge {
         // turn into CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN; the mock keeps what
         // it was asked, for the suites.
         this.lastClaudeNormalScreen = args.claude_normal_screen ?? null;
+        // `auto_typed` (optional, absent = false) is the backend's to turn
+        // into DISABLE_AUTO_UPDATE for a shell NexTerm will type into; kept
+        // the same way.
+        this.lastAutoTyped = args.auto_typed ?? null;
         // `strict_cwd`: that directory or no terminal at all, as the
         // backend's `Workspace::strict_spawn_dir` — no fallback.
         if (args.strict_cwd === true && !this.canStartIn(args.cwd)) {
@@ -2230,11 +2234,16 @@ class BrowserMockBridge {
       }
 
       // 20. clipboard_read — the backend reads the system clipboard for a
-      // right-click paste: its text ('' when it holds none) and whether an
-      // image is on it. The mock answers with whatever `this.clipboard` holds.
+      // right-click paste: its text ('' when it holds none), whether an
+      // image is on it and the paths of the files on it (bundle 7, F7; []
+      // when none). The mock answers with whatever `this.clipboard` holds.
       case 'clipboard_read': {
-        const { text = '', has_image = false } = this.clipboard || {};
-        return { text: typeof text === 'string' ? text : '', has_image: has_image === true };
+        const { text = '', has_image = false, files = [] } = this.clipboard || {};
+        return {
+          text: typeof text === 'string' ? text : '',
+          has_image: has_image === true,
+          files: Array.isArray(files) ? files.filter((path) => typeof path === 'string') : [],
+        };
       }
 
       // 20b. clipboard_write_text — the backend puts `text` on the system

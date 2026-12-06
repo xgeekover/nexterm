@@ -361,6 +361,17 @@ export function buildItems(monoPlaceholder, detectedShells, homeDir, keepAwake =
       // itself: previewing must not go through `onChange`, which saves.
       control: 'themeGallery',
     },
+    // ---- Bold in bright colours (bundle 7, F3), on every platform ----
+    {
+      id: 'terminalBoldBrightColors',
+      section: 'terminal',
+      key: 'terminalBoldBrightColors',
+      settingKey: 'terminal.integrated.drawBoldTextInBrightColors',
+      title: 'Draw Bold Text in Bright Colors',
+      description:
+        'Bold text in one of the eight basic colors is drawn in that color\'s bright version — bold red as bright red — as most terminals do. Disabled: bold text keeps its own color and is told apart by weight alone, for programs that use bold red and bright red for different things. Applies to every open terminal at once.',
+      control: 'checkbox',
+    },
     {
       id: 'terminalDefaultShell',
       section: 'terminal',
@@ -660,6 +671,17 @@ export function buildItems(monoPlaceholder, detectedShells, homeDir, keepAwake =
         { value: 'always', label: 'Always' },
         { value: 'never', label: 'Never' },
       ],
+    },
+    // ---- Paste copied files as paths (bundle 7, F7), on every platform ----
+    {
+      id: 'terminalPasteFilesAsPaths',
+      section: 'terminal',
+      key: 'terminalPasteFilesAsPaths',
+      settingKey: 'terminal.integrated.pasteFilesAsPaths',
+      title: 'Paste Copied Files as Paths',
+      description:
+        'Files copied in Finder or Explorer paste as their paths, quoted for the terminal\'s shell exactly as when you drop them on it — with a right-click paste, Ctrl+V or ⌘V. The files go in instead of the clipboard\'s text, as one line, with no Multi-Line Paste Warning. A path the shell cannot take is left out, and the terminal says so. Disabled: a paste is text, as before.',
+      control: 'checkbox',
     },
     {
       id: 'terminalAutoReplyBatchJob',
@@ -1012,10 +1034,12 @@ export function SettingsWindow() {
   const terminalMouseReporting = useSettingsStore((s) => s.terminalMouseReporting);
   const terminalMacEditingKeys = useSettingsStore((s) => s.terminalMacEditingKeys);
   const terminalOptionAsMeta = useSettingsStore((s) => s.terminalOptionAsMeta);
+  const terminalBoldBrightColors = useSettingsStore((s) => s.terminalBoldBrightColors);
   const terminalOsc52Write = useSettingsStore((s) => s.terminalOsc52Write);
   const terminalKittyKeyboard = useSettingsStore((s) => s.terminalKittyKeyboard);
   const terminalRightClick = useSettingsStore((s) => s.terminalRightClick);
   const terminalMultiLinePasteWarning = useSettingsStore((s) => s.terminalMultiLinePasteWarning);
+  const terminalPasteFilesAsPaths = useSettingsStore((s) => s.terminalPasteFilesAsPaths);
   const terminalAutoReplyBatchJob = useSettingsStore((s) => s.terminalAutoReplyBatchJob);
   const terminalUserCommands = useSettingsStore((s) => s.terminalUserCommands);
   const terminalDefaultShell = useSettingsStore((s) => s.terminalDefaultShell);
@@ -1068,10 +1092,12 @@ export function SettingsWindow() {
     terminalMouseReporting,
     terminalMacEditingKeys,
     terminalOptionAsMeta,
+    terminalBoldBrightColors,
     terminalKittyKeyboard,
     terminalOsc52Write,
     terminalRightClick,
     terminalMultiLinePasteWarning,
+    terminalPasteFilesAsPaths,
     terminalAutoReplyBatchJob,
     terminalUserCommands,
     terminalDefaultShell,

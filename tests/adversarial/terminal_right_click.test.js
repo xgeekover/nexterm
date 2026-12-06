@@ -360,15 +360,17 @@ describe('Right-click: the clipboard, as the backend answers it', () => {
   test('RC-03: readClipboard reads `clipboard_read` — the browser mock answers from `mockBridge.clipboard`', async () => {
     const saved = mockBridge.clipboard;
     try {
+      // Bundle 7, F7: the backend (and so the mock) answers `files` too, and
+      // readClipboard passes them on — [] here, where no files were copied.
       mockBridge.clipboard = { text: 'git status\n', has_image: false };
-      assert.deepEqual(await mockBridge.invoke('clipboard_read'), { text: 'git status\n', has_image: false });
-      assert.deepEqual(await readClipboard(), { text: 'git status\n', image: false }, 'through ipc.js, in browser mode');
+      assert.deepEqual(await mockBridge.invoke('clipboard_read'), { text: 'git status\n', has_image: false, files: [] });
+      assert.deepEqual(await readClipboard(), { text: 'git status\n', image: false, files: [] }, 'through ipc.js, in browser mode');
       mockBridge.clipboard = { text: '', has_image: true };
-      assert.deepEqual(await readClipboard(), { text: '', image: true }, 'an image alone');
+      assert.deepEqual(await readClipboard(), { text: '', image: true, files: [] }, 'an image alone');
       mockBridge.clipboard = { text: 42, has_image: 'yes' };
-      assert.deepEqual(await readClipboard(), { text: '', image: false }, 'nothing malformed is trusted');
+      assert.deepEqual(await readClipboard(), { text: '', image: false, files: [] }, 'nothing malformed is trusted');
       mockBridge.clipboard = null;
-      assert.deepEqual(await mockBridge.invoke('clipboard_read'), { text: '', has_image: false }, 'an empty clipboard');
+      assert.deepEqual(await mockBridge.invoke('clipboard_read'), { text: '', has_image: false, files: [] }, 'an empty clipboard');
     } finally {
       mockBridge.clipboard = saved;
     }
@@ -378,12 +380,13 @@ describe('Right-click: the clipboard, as the backend answers it', () => {
       asked.push(command);
       return { text: 'a', has_image: true };
     };
-    assert.deepEqual(await readClipboard({ invoke: call }), { text: 'a', image: true });
+    // `files: []` since bundle 7, F7 (an answer without the field has none).
+    assert.deepEqual(await readClipboard({ invoke: call }), { text: 'a', image: true, files: [] });
     assert.deepEqual(asked, ['clipboard_read']);
     for (const answer of [{ text: 42, has_image: 'yes' }, { text: null, has_image: 1 }, null, 'text']) {
       assert.deepEqual(
         await readClipboard({ invoke: async () => answer }),
-        { text: '', image: false },
+        { text: '', image: false, files: [] },
         `an answer of the wrong shape is no clipboard: ${JSON.stringify(answer)}`
       );
     }
@@ -750,7 +753,9 @@ describe('Right-click: the binding, on a page that dispatches like a browser', (
     const store = { find: { open: false, tabId: null } };
     // `refusePaste` since bundle 4 (A3): a read-only terminal's right-click paste reads and pastes nothing.
     const refusePaste = () => false;
-    const run = new Function('installTerminalRightClick', 'term', 'container', 'tabId', 'useSettingsStore', 'useTerminalStore', 'refusePaste', src.slice(start, end));
+    // `pasteFilesAsPaths` since bundle 7 (F7): how files on the clipboard paste, shared with the paste check.
+    const pasteFilesAsPaths = { enabled: () => true };
+    const run = new Function('installTerminalRightClick', 'term', 'container', 'tabId', 'useSettingsStore', 'useTerminalStore', 'refusePaste', 'pasteFilesAsPaths', src.slice(start, end));
     const settingsStore = { getState: () => ({}) };
     run(
       (t, c, options) => {
@@ -761,9 +766,11 @@ describe('Right-click: the binding, on a page that dispatches like a browser', (
       'tab-7',
       settingsStore,
       { getState: () => store },
-      refusePaste
+      refusePaste,
+      pasteFilesAsPaths
     );
     assert.equal(installed.options.refuse, refusePaste, 'the read-only refusal');
+    assert.equal(installed.options.files, pasteFilesAsPaths, 'files on the clipboard paste as paths (bundle 7, F7)');
     assert.equal(installed.t, 'the-term');
     assert.equal(installed.c, 'the-container');
     assert.equal(installed.options.settings, settingsStore, 'the settings store, read at every press');

@@ -1384,7 +1384,8 @@ function TerminalPane({
             label: `New ${agentLabel(kind)} Terminal`,
             icon: Sparkles,
             onSelect: async () => {
-              const created = await createTab(null, { paneId, groupId });
+              // `autoTyped`: the agent line is typed into it (the store's `spawnTab`).
+              const created = await createTab(null, { paneId, groupId, autoTyped: true });
               if (created?.id) startAgent(created.id, kind);
             },
           })),

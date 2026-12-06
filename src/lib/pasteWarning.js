@@ -41,14 +41,25 @@
  *
  * Not asked about, on purpose: files dropped on a pane (`pasteIntoTerminal`
  * in terminalRegistry.js, which calls xterm's `paste` directly — one line of
- * paths, never several), and the EMPTY paste an image-only clipboard makes,
- * which OpenCode reads as "attach the image on the clipboard": it has no
- * lines, so it is never held, and nothing is taken out of it.
+ * paths, never several), files on the clipboard pasted as their paths, for
+ * the same reason (src/lib/pasteFiles.js), and the EMPTY paste an image-only
+ * clipboard makes, which OpenCode reads as "attach the image on the
+ * clipboard": it has no lines, so it is never held, and nothing is taken out
+ * of it.
+ *
+ * Files on the clipboard (bundle 7, F7): a browser paste whose
+ * `clipboardData.types` lists 'Files' is taken here when Paste Copied Files
+ * as Paths is on — cancelled at once, since the files' paths are only the
+ * backend's to read, and pasted once it answers (`_pasteFiles`). With no
+ * files after all, or a failed read, the event's own text, captured at the
+ * paste, goes exactly where it would have gone: held, cleaned, or pasted.
+ * A paste without 'Files', or with the setting off, is not touched.
  *
  * Checked in tests/adversarial/paste_warning.test.js.
  */
 
 import { isWindows10Conpty } from './terminalCompat.js';
+import { filePasteNow, holdsFiles, pasteFilePaths } from './pasteFiles.js';
 
 /** The values the setting takes. Anything else acts as 'auto'. */
 export const PASTE_WARNING_MODES = Object.freeze(['auto', 'always', 'never']);
@@ -194,9 +205,11 @@ function bracketingOf(term) {
 
 /** The binding, as an xterm addon so it is disposed with its terminal. */
 class PasteWarningAddon {
-  constructor(container, { mode, ask, withdraw, refuse = () => false }) {
+  constructor(container, { mode, ask, withdraw, refuse = () => false, files = null }) {
     this._container = container;
     this._refuse = refuse;
+    this._files = files;
+    this._pastingFiles = Promise.resolve();
     this._mode = mode;
     this._ask = ask;
     this._withdraw = withdraw;
@@ -241,11 +254,77 @@ class PasteWarningAddon {
       return;
     }
     const text = e?.clipboardData?.getData?.('text/plain') ?? '';
+    // Files on the clipboard, and the setting on: theirs to paste, once the
+    // backend says where they are. Decided now — a paste event can only be
+    // cancelled before it returns — and the text kept for a paste with no
+    // files after all.
+    if (typeof this._files?.read === 'function' && holdsFiles(e?.clipboardData)) {
+      const asPaths = filePasteNow(this._files);
+      if (asPaths) {
+        e.preventDefault?.();
+        e.stopImmediatePropagation?.();
+        this._pasteFiles(text, asPaths);
+        return;
+      }
+    }
     if (text === '') return;
     const claimed = this.hold(text) || this._pasteCleaned(text);
     if (!claimed) return;
     e.preventDefault?.();
     e.stopImmediatePropagation?.();
+  }
+
+  /**
+   * Ask the backend for the clipboard's files and paste their paths
+   * (`pasteFilePaths`); with none, or when it cannot say, paste `text` — the
+   * event's own — as the event would have gone (`_pasteText`).
+   */
+  _pasteFiles(text, asPaths) {
+    let reading;
+    try {
+      reading = Promise.resolve(this._files.read());
+    } catch (err) {
+      reading = Promise.reject(err);
+    }
+    this._pastingFiles = reading
+      .then(
+        (contents) => (Array.isArray(contents?.files) ? contents.files : []),
+        (err) => {
+          console.warn('[Terminal] could not read the files on the clipboard; pasting its text:', err);
+          return [];
+        }
+      )
+      .then((files) => {
+        const term = this._term;
+        if (this._disposed || !term) return 'gone';
+        if (files.length > 0) return pasteFilePaths(term, files, asPaths);
+        return this._pasteText(text);
+      })
+      .catch((err) => console.warn('[Terminal] a paste of copied files failed; nothing was pasted:', err));
+  }
+
+  /**
+   * `text` from a paste event this binding cancelled, pasted as the event
+   * would have been: held for the question, or pasted without its markers —
+   * and an empty one, an image-only clipboard's, as xterm sends it: an empty
+   * bracketed paste to a program that asked, nothing to any other.
+   */
+  _pasteText(text) {
+    const term = this._term;
+    if (text === '') {
+      if (!term.modes?.bracketedPasteMode) return 'nothing';
+      term.paste('');
+      return 'empty';
+    }
+    if (this.hold(text)) return 'held';
+    const clean = withoutPasteMarkers(text);
+    if (clean) term.paste(clean);
+    return 'text';
+  }
+
+  /** The last paste of copied files, settled — for the suites. */
+  get pastingFiles() {
+    return this._pastingFiles;
   }
 
   /** Whether `refuse` says this terminal takes no paste now (it says why itself). Never throws. */
@@ -350,9 +429,17 @@ class PasteWarningAddon {
  * PASTE_CHOICES; without it nothing is ever held. `withdraw()` takes the
  * question back when the terminal is disposed while it is up. `refuse()` says
  * whether the terminal takes no paste at all now (read-only), and says so to
- * the user itself; a refused paste is never asked about or pasted.
+ * the user itself; a refused paste is never asked about or pasted. `files` —
+ * `{ enabled, shell, notice, read }`, see `filePasteNow` in
+ * src/lib/pasteFiles.js, `read` resolving like `readClipboard` — pastes the
+ * files of a paste whose types list 'Files' as their paths; absent, such a
+ * paste is text, as it always was.
  */
-export function installPasteWarning(term, container, { settings = null, ask = null, withdraw = null, refuse = () => false } = {}) {
+export function installPasteWarning(
+  term,
+  container,
+  { settings = null, ask = null, withdraw = null, refuse = () => false, files = null } = {}
+) {
   if (!term || !container) return null;
   const existing = installed.get(term);
   if (existing) return existing;
@@ -364,7 +451,7 @@ export function installPasteWarning(term, container, { settings = null, ask = nu
       return 'auto';
     }
   };
-  const addon = new PasteWarningAddon(container, { mode, ask, withdraw, refuse });
+  const addon = new PasteWarningAddon(container, { mode, ask, withdraw, refuse, files });
   if (typeof term.loadAddon === 'function') term.loadAddon(addon);
   else addon.activate(term);
   installed.set(term, addon);

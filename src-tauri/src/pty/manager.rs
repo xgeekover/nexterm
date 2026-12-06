@@ -456,6 +456,50 @@ const OPENTUI_NOTIFICATION_PROTOCOL: &str = "OPENTUI_NOTIFICATION_PROTOCOL";
 /// `CLAUDE_CODE_NO_FLICKER` and its `tui` setting.
 const CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN: &str = "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN";
 
+/// p10k's switch for its configuration wizard. Any POWERLEVEL9K_* parameter
+/// other than MODE, CONFIG_FILE and GITSTATUS_DIR stops the wizard; this one
+/// says why.
+const P10K_DISABLE_WIZARD: &str = "POWERLEVEL9K_DISABLE_CONFIGURATION_WIZARD";
+
+/// Oh My Zsh's switch for its update check (tools/check_for_upgrade.sh).
+const OMZ_DISABLE_AUTO_UPDATE: &str = "DISABLE_AUTO_UPDATE";
+
+/// Quiet start (bundle 7, P1): which of the two variables a shell gets.
+///
+/// NexTerm types into some shells on its own — a new agent, a template's
+/// startup command, a resume — once the first prompt has come (OSC 133 D) or
+/// 3 s have passed (terminalStore.js, AGENT_PROMPT_WAIT_MS). Oh My Zsh asks
+/// "Update Oh My Zsh? [Y/n]" with a one-key `read` while .zshrc runs, and
+/// p10k's configuration wizard runs in p10k's own precmd; both come before
+/// NexTerm's integration prints its first D (shell_integration.rs sources the
+/// user's .zshrc first). So the D never comes, the wait runs out, and the
+/// typed line feeds the question: its first character answers it (`codex`
+/// runs as `odex`), and a `y` would start a real update.
+///
+/// - the wizard switch goes on every shell: a wizard can never be finished
+///   in a terminal NexTerm types into, and in any other it would only appear
+///   until the user set it up in another terminal;
+/// - the update switch only on a shell started `auto_typed`, so a plain
+///   terminal checks for updates as in any other terminal (Orca does the
+///   same, PR #55138).
+///
+/// Each only when the shell would not inherit a variable of that name — any
+/// value, the empty one too: the user's own wins. OMZ honours the update
+/// switch only while no `zstyle ':omz:update' mode` is set; a user who chose
+/// `mode prompt` explicitly is still asked (a known limit, in the README).
+/// `DISABLE_UPDATE_PROMPT` is never set: OMZ reads it as "update without
+/// asking", which would update silently instead of not at all.
+fn quiet_start_names(auto_typed: bool, inherited: impl Fn(&str) -> bool) -> Vec<&'static str> {
+    let mut names = Vec::new();
+    if !inherited(P10K_DISABLE_WIZARD) {
+        names.push(P10K_DISABLE_WIZARD);
+    }
+    if auto_typed && !inherited(OMZ_DISABLE_AUTO_UPDATE) {
+        names.push(OMZ_DISABLE_AUTO_UPDATE);
+    }
+    names
+}
+
 /// What NexTerm adds to the environment a shell inherits from the app.
 ///
 /// A function of its own so that a test can start a real shell with exactly
@@ -485,7 +529,12 @@ const CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN: &str = "CLAUDE_CODE_DISABLE_ALTERNAT
 /// any value, the empty one too, and on Windows in any case: the user's own
 /// wins. When NexTerm sets it on Windows, `WSLENV` gains its name once,
 /// whether or not the control API is on, so `wsl` passes it on.
-fn set_session_env(cmd: &mut CommandBuilder, control: Option<&SessionEnv>, claude_normal_screen: bool) {
+///
+/// Quiet start (`quiet_start_names`): `POWERLEVEL9K_DISABLE_CONFIGURATION_WIZARD=true`
+/// on every shell, and `DISABLE_AUTO_UPDATE=true` too when `auto_typed` —
+/// NexTerm will type into this shell on its own — each unless inherited. On
+/// Windows the names set go on `WSLENV` the same way.
+fn set_session_env(cmd: &mut CommandBuilder, control: Option<&SessionEnv>, claude_normal_screen: bool, auto_typed: bool) {
     // ConPTY (Windows) ignores TERM/COLORTERM; harmless to set anyway.
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
@@ -531,6 +580,18 @@ fn set_session_env(cmd: &mut CommandBuilder, control: Option<&SessionEnv>, claud
             let wslenv = cmd.get_env("WSLENV").map(|v| v.to_string_lossy().into_owned());
             cmd.env("WSLENV", control::wslenv_with_names(wslenv.as_deref(), &[CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN]));
         }
+    }
+
+    // Quiet start: no OMZ update question and no p10k wizard eating what
+    // NexTerm types (see `quiet_start_names`). Never DISABLE_UPDATE_PROMPT.
+    let quiet = quiet_start_names(auto_typed, |name| cmd.get_env(name).is_some());
+    for name in &quiet {
+        cmd.env(name, "true");
+    }
+    #[cfg(windows)]
+    if !quiet.is_empty() {
+        let wslenv = cmd.get_env("WSLENV").map(|v| v.to_string_lossy().into_owned());
+        cmd.env("WSLENV", control::wslenv_with_names(wslenv.as_deref(), &quiet));
     }
 
     // Opened from the Finder, the app inherits launchd's environment, which
@@ -726,6 +787,7 @@ impl PtyManager {
         cwd: Option<String>,
         shell: Option<String>,
         claude_normal_screen: bool,
+        auto_typed: bool,
     ) -> Result<PtySessionInfo, String> {
         let session_id = format!("pty-{}", self.counter.fetch_add(1, Ordering::SeqCst));
         let shell_path = Self::resolve_shell(shell.as_deref());
@@ -745,7 +807,7 @@ impl PtyManager {
         }
         let control_env = self.control.as_ref().and_then(|c| c.issue(&session_id));
         let issued = IssuedToken { control: self.control.as_deref().filter(|_| control_env.is_some()), session_id: &session_id };
-        set_session_env(&mut cmd, control_env.as_ref(), claude_normal_screen);
+        set_session_env(&mut cmd, control_env.as_ref(), claude_normal_screen, auto_typed);
         let integration = shell_integration::for_shell(&shell_path);
         for (key, value) in integration.env {
             cmd.env(key, value);
@@ -1301,8 +1363,8 @@ mod tests {
         let body = &src[src.find("    pub fn spawn(").expect("spawn is gone")..];
         let body = &body[..body.find("\n    pub fn write(").expect("write is gone")];
         let at = |needle: &str| body.find(needle).unwrap_or_else(|| panic!("spawn no longer has {needle:?}"));
-        assert!(at("c.issue(&session_id)") < at("set_session_env(&mut cmd, control_env.as_ref(), claude_normal_screen)"));
-        assert!(at("let issued = IssuedToken { control: self.control.as_deref()") < at("set_session_env(&mut cmd, control_env.as_ref(), claude_normal_screen)"));
+        assert!(at("c.issue(&session_id)") < at("set_session_env(&mut cmd, control_env.as_ref(), claude_normal_screen, auto_typed)"));
+        assert!(at("let issued = IssuedToken { control: self.control.as_deref()") < at("set_session_env(&mut cmd, control_env.as_ref(), claude_normal_screen, auto_typed)"));
         // Kept only once the session is where `kill` will find it.
         assert!(at(".insert(session_id.clone(), session.clone())") < at("issued.kept()"));
         assert!(at("issued.kept()") < at("let reader_thread"));
@@ -2376,15 +2438,24 @@ mod session_env_tests {
     use super::*;
     use portable_pty::CommandBuilder;
 
+    /// `program`, inheriting the p10k switch already, so quiet start adds
+    /// nothing and `WSLENV` here is about this module's variables alone;
+    /// quiet_start_tests has quiet start, `WSLENV` included.
+    fn shell_cmd(program: &str) -> CommandBuilder {
+        let mut cmd = CommandBuilder::new(program);
+        cmd.env(P10K_DISABLE_WIZARD, "true");
+        cmd
+    }
+
     fn value(cmd: &CommandBuilder, key: &str) -> Option<String> {
         cmd.get_env(key).map(|v| v.to_string_lossy().into_owned())
     }
 
     #[test]
     fn opencode_is_told_to_notify_with_osc_99() {
-        let mut cmd = CommandBuilder::new("sh");
+        let mut cmd = shell_cmd("sh");
         cmd.env_remove(OPENTUI_NOTIFICATION_PROTOCOL);
-        set_session_env(&mut cmd, None, true);
+        set_session_env(&mut cmd, None, true, false);
         assert_eq!(value(&cmd, "OPENTUI_NOTIFICATION_PROTOCOL").as_deref(), Some("osc99"));
     }
 
@@ -2392,9 +2463,9 @@ mod session_env_tests {
     fn a_protocol_the_shell_inherits_is_left_exactly_as_it_is() {
         // Empty is a choice too: the user unset OpenTUI's guess, not NexTerm.
         for inherited in ["osc9", "osc99", "", "something-newer"] {
-            let mut cmd = CommandBuilder::new("sh");
+            let mut cmd = shell_cmd("sh");
             cmd.env("OPENTUI_NOTIFICATION_PROTOCOL", inherited);
-            set_session_env(&mut cmd, None, true);
+            set_session_env(&mut cmd, None, true, false);
             assert_eq!(
                 value(&cmd, "OPENTUI_NOTIFICATION_PROTOCOL").as_deref(),
                 Some(inherited),
@@ -2406,10 +2477,10 @@ mod session_env_tests {
         // user spelt in lower case is the same variable, and wins the same way.
         #[cfg(windows)]
         {
-            let mut cmd = CommandBuilder::new("cmd.exe");
+            let mut cmd = shell_cmd("cmd.exe");
             cmd.env_remove(OPENTUI_NOTIFICATION_PROTOCOL);
             cmd.env("opentui_notification_protocol", "osc9");
-            set_session_env(&mut cmd, None, true);
+            set_session_env(&mut cmd, None, true, false);
             assert_eq!(value(&cmd, "OPENTUI_NOTIFICATION_PROTOCOL").as_deref(), Some("osc9"));
         }
     }
@@ -2418,14 +2489,14 @@ mod session_env_tests {
 
     #[test]
     fn claude_code_is_asked_for_the_normal_screen_when_nothing_is_inherited() {
-        let mut cmd = CommandBuilder::new("sh");
+        let mut cmd = shell_cmd("sh");
         cmd.env_remove(CLAUDE);
-        set_session_env(&mut cmd, None, true);
+        set_session_env(&mut cmd, None, true, false);
         assert_eq!(value(&cmd, CLAUDE).as_deref(), Some("1"));
         // The control API on or off makes no difference.
-        let mut cmd = CommandBuilder::new("sh");
+        let mut cmd = shell_cmd("sh");
         cmd.env_remove(CLAUDE);
-        set_session_env(&mut cmd, Some(&super::control_env_tests::given()), true);
+        set_session_env(&mut cmd, Some(&super::control_env_tests::given()), true, false);
         assert_eq!(value(&cmd, CLAUDE).as_deref(), Some("1"));
     }
 
@@ -2434,10 +2505,10 @@ mod session_env_tests {
         // Empty and "0" are choices too: whatever Claude Code makes of them.
         for inherited in ["1", "0", "", "false"] {
             for control in [None, Some(super::control_env_tests::given())] {
-                let mut cmd = CommandBuilder::new("sh");
+                let mut cmd = shell_cmd("sh");
                 cmd.env(CLAUDE, inherited);
                 let wslenv = value(&cmd, "WSLENV");
-                set_session_env(&mut cmd, control.as_ref(), true);
+                set_session_env(&mut cmd, control.as_ref(), true, false);
                 assert_eq!(value(&cmd, CLAUDE).as_deref(), Some(inherited), "{CLAUDE}={inherited:?} did not survive");
                 if control.is_none() {
                     assert_eq!(value(&cmd, "WSLENV"), wslenv, "WSLENV untouched for an inherited value");
@@ -2448,16 +2519,16 @@ mod session_env_tests {
 
     #[test]
     fn with_the_setting_off_the_variable_is_not_set_and_an_inherited_one_is_untouched() {
-        let mut cmd = CommandBuilder::new("sh");
+        let mut cmd = shell_cmd("sh");
         cmd.env_remove(CLAUDE);
         let wslenv = value(&cmd, "WSLENV");
-        set_session_env(&mut cmd, None, false);
+        set_session_env(&mut cmd, None, false, false);
         assert_eq!(value(&cmd, CLAUDE), None);
         assert_eq!(value(&cmd, "WSLENV"), wslenv, "WSLENV untouched");
         for inherited in ["1", "0", ""] {
-            let mut cmd = CommandBuilder::new("sh");
+            let mut cmd = shell_cmd("sh");
             cmd.env(CLAUDE, inherited);
-            set_session_env(&mut cmd, None, false);
+            set_session_env(&mut cmd, None, false, false);
             assert_eq!(value(&cmd, CLAUDE).as_deref(), Some(inherited));
         }
         // Still told nothing about it, OpenCode's protocol is set as before.
@@ -2469,26 +2540,26 @@ mod session_env_tests {
     #[cfg(windows)]
     #[test]
     fn windows_a_lower_case_name_wins_and_wslenv_names_it_once() {
-        let mut cmd = CommandBuilder::new("cmd.exe");
+        let mut cmd = shell_cmd("cmd.exe");
         cmd.env_remove(CLAUDE);
         cmd.env("claude_code_disable_alternate_screen", "0");
         cmd.env_remove("WSLENV");
-        set_session_env(&mut cmd, None, true);
+        set_session_env(&mut cmd, None, true, false);
         assert_eq!(value(&cmd, CLAUDE).as_deref(), Some("0"));
         assert_eq!(value(&cmd, "WSLENV"), None, "nothing set, nothing for WSL");
 
         // Control off: only this name.
-        let mut cmd = CommandBuilder::new("cmd.exe");
+        let mut cmd = shell_cmd("cmd.exe");
         cmd.env_remove(CLAUDE);
         cmd.env_remove("WSLENV");
-        set_session_env(&mut cmd, None, true);
+        set_session_env(&mut cmd, None, true, false);
         assert_eq!(value(&cmd, "WSLENV").as_deref(), Some(CLAUDE));
 
         // Control on: after the API's two names.
-        let mut cmd = CommandBuilder::new("cmd.exe");
+        let mut cmd = shell_cmd("cmd.exe");
         cmd.env_remove(CLAUDE);
         cmd.env_remove("WSLENV");
-        set_session_env(&mut cmd, Some(&super::control_env_tests::given()), true);
+        set_session_env(&mut cmd, Some(&super::control_env_tests::given()), true, false);
         assert_eq!(
             value(&cmd, "WSLENV").as_deref(),
             Some("NEXTERM_CONTROL:NEXTERM_CONTROL_TOKEN:CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN")
@@ -2496,18 +2567,18 @@ mod session_env_tests {
 
         // Listed already (a parent NexTerm, the user), in any case: not again.
         for listed in ["CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN", "GOPATH/l:claude_code_disable_alternate_screen/u"] {
-            let mut cmd = CommandBuilder::new("cmd.exe");
+            let mut cmd = shell_cmd("cmd.exe");
             cmd.env_remove(CLAUDE);
             cmd.env("WSLENV", listed);
-            set_session_env(&mut cmd, None, true);
+            set_session_env(&mut cmd, None, true, false);
             assert_eq!(value(&cmd, "WSLENV").as_deref(), Some(listed));
         }
 
         // The setting off: WSLENV is what it was.
-        let mut cmd = CommandBuilder::new("cmd.exe");
+        let mut cmd = shell_cmd("cmd.exe");
         cmd.env_remove(CLAUDE);
         cmd.env("WSLENV", "GOPATH/l");
-        set_session_env(&mut cmd, None, false);
+        set_session_env(&mut cmd, None, false, false);
         assert_eq!(value(&cmd, "WSLENV").as_deref(), Some("GOPATH/l"));
     }
 }
@@ -2520,6 +2591,15 @@ mod session_env_tests {
 mod control_env_tests {
     use super::*;
     use portable_pty::CommandBuilder;
+
+    /// `program`, inheriting the p10k switch already, so quiet start adds
+    /// nothing and `WSLENV` here is about this module's variables alone;
+    /// quiet_start_tests has quiet start, `WSLENV` included.
+    fn shell_cmd(program: &str) -> CommandBuilder {
+        let mut cmd = CommandBuilder::new(program);
+        cmd.env(P10K_DISABLE_WIZARD, "true");
+        cmd
+    }
     use std::ffi::OsString;
     use std::path::PathBuf;
 
@@ -2554,10 +2634,10 @@ mod control_env_tests {
     fn a_shell_is_given_the_address_its_token_and_the_cli_first_on_path() {
         let env = given();
         let (a, b) = if cfg!(windows) { (r"C:\Windows", r"C:\bin") } else { ("/usr/bin", "/bin") };
-        let mut cmd = CommandBuilder::new("sh");
+        let mut cmd = shell_cmd("sh");
         cmd.env("PATH", path_of(&[a, b]));
         cmd.env_remove("WSLENV");
-        set_session_env(&mut cmd, Some(&env), false);
+        set_session_env(&mut cmd, Some(&env), false, false);
         assert_eq!(value(&cmd, "NEXTERM_CONTROL"), Some(env.address.to_string_lossy().into_owned()));
         assert_eq!(value(&cmd, "NEXTERM_CONTROL_TOKEN"), Some(env.token.clone()));
         let cli = env.cli.clone().unwrap();
@@ -2577,11 +2657,11 @@ mod control_env_tests {
             cmd.env("NEXTERM_CONTROL_TOKEN", "a-parent-to·ken".replace('·', ""));
             cmd.env("NEXTERM_CLI", "/another/nexterm-cli");
         };
-        let mut cmd = CommandBuilder::new("sh");
+        let mut cmd = shell_cmd("sh");
         parent(&mut cmd);
         let path = value(&cmd, "PATH");
         let wslenv = value(&cmd, "WSLENV");
-        set_session_env(&mut cmd, None, false);
+        set_session_env(&mut cmd, None, false, false);
         for key in ["NEXTERM_CONTROL", "NEXTERM_CONTROL_TOKEN", "NEXTERM_CLI"] {
             assert_eq!(value(&cmd, key), None, "{key} was left in");
         }
@@ -2589,18 +2669,18 @@ mod control_env_tests {
         assert_eq!(value(&cmd, "WSLENV"), wslenv, "WSLENV untouched");
 
         // On, a parent's are replaced by this instance's own.
-        let mut cmd = CommandBuilder::new("sh");
+        let mut cmd = shell_cmd("sh");
         parent(&mut cmd);
-        set_session_env(&mut cmd, Some(&given()), false);
+        set_session_env(&mut cmd, Some(&given()), false, false);
         assert_eq!(value(&cmd, "NEXTERM_CONTROL_TOKEN"), Some(given().token));
     }
 
     #[test]
     fn without_the_cli_beside_the_app_path_is_left_as_it_was() {
         let env = SessionEnv { cli: None, path_dir: None, ..given() };
-        let mut cmd = CommandBuilder::new("sh");
+        let mut cmd = shell_cmd("sh");
         let path = value(&cmd, "PATH");
-        set_session_env(&mut cmd, Some(&env), false);
+        set_session_env(&mut cmd, Some(&env), false, false);
         assert_eq!(value(&cmd, "NEXTERM_CLI"), None);
         assert_eq!(value(&cmd, "PATH"), path);
         assert!(value(&cmd, "NEXTERM_CONTROL").is_some() && value(&cmd, "NEXTERM_CONTROL_TOKEN").is_some());
@@ -2613,9 +2693,9 @@ mod control_env_tests {
     fn with_no_folder_of_its_own_the_real_cli_is_named_and_path_left_alone() {
         let real = if cfg!(windows) { PathBuf::from(r"C:\Program Files\NexTerm\nexterm-cli.exe") } else { PathBuf::from("/usr/bin/nexterm-cli") };
         let env = SessionEnv { cli: Some(real.clone()), path_dir: None, ..given() };
-        let mut cmd = CommandBuilder::new("sh");
+        let mut cmd = shell_cmd("sh");
         let path = value(&cmd, "PATH");
-        set_session_env(&mut cmd, Some(&env), false);
+        set_session_env(&mut cmd, Some(&env), false, false);
         assert_eq!(value(&cmd, "NEXTERM_CLI"), Some(real.to_string_lossy().into_owned()));
         assert_eq!(value(&cmd, "PATH"), path);
     }
@@ -2625,10 +2705,10 @@ mod control_env_tests {
     #[cfg(windows)]
     #[test]
     fn wslenv_keeps_what_the_user_had() {
-        let mut cmd = CommandBuilder::new("cmd.exe");
+        let mut cmd = shell_cmd("cmd.exe");
         cmd.env_remove("WSLENV");
         cmd.env("wslenv", "GOPATH/l:NEXTERM_CONTROL");
-        set_session_env(&mut cmd, Some(&given()), false);
+        set_session_env(&mut cmd, Some(&given()), false, false);
         assert_eq!(value(&cmd, "WSLENV").as_deref(), Some("GOPATH/l:NEXTERM_CONTROL:NEXTERM_CONTROL_TOKEN"));
     }
 }
@@ -2647,7 +2727,7 @@ mod control_env_shell_tests {
         let env = super::control_env_tests::given();
         let mut cmd = CommandBuilder::new("/bin/sh");
         cmd.args(["-c", r#"printf 'nx=%s|%s|%s|%s=nx\n' "$NEXTERM_CONTROL" "$NEXTERM_CONTROL_TOKEN" "$NEXTERM_CLI" "${PATH%%:*}""#]);
-        set_session_env(&mut cmd, Some(&env), true);
+        set_session_env(&mut cmd, Some(&env), true, false);
         let pair = native_pty_system()
             .openpty(PtySize { rows: 24, cols: 500, pixel_width: 0, pixel_height: 0 })
             .expect("openpty");
@@ -2723,7 +2803,7 @@ mod locale_tests {
     #[test]
     fn a_shell_that_inherits_no_locale_is_given_lang_and_nothing_else() {
         let mut cmd = without_a_locale("/bin/sh");
-        set_session_env(&mut cmd, None, true);
+        set_session_env(&mut cmd, None, true, false);
         let vars = locale_vars(&cmd);
         // LANG is the weakest of the three, so a locale set by the user's own
         // rc files still wins over it.
@@ -2743,7 +2823,7 @@ mod locale_tests {
         ] {
             let mut cmd = without_a_locale("/bin/sh");
             cmd.env(key, value);
-            set_session_env(&mut cmd, None, true);
+            set_session_env(&mut cmd, None, true, false);
             assert_eq!(
                 locale_vars(&cmd),
                 vec![(key.to_string(), value.to_string())],
@@ -2801,7 +2881,7 @@ mod locale_tests {
         cmd.env("PS1", "nexterm-ready> ");
         // macOS's bash 3.2 otherwise opens with a paragraph about zsh.
         cmd.env("BASH_SILENCE_DEPRECATION_WARNING", "1");
-        set_session_env(&mut cmd, None, true);
+        set_session_env(&mut cmd, None, true, false);
         let lang = cmd.get_env("LANG").map(|v| v.to_string_lossy().into_owned());
 
         let pair = native_pty_system()
@@ -3412,5 +3492,274 @@ mod program_status_tests {
         for (path, text) in &page {
             assert!(!text.contains("registerOscHandler(7501"), "{} answers OSC 7501 in xterm", path.display());
         }
+    }
+}
+
+/// Quiet start (bundle 7, P1): what `set_session_env` adds so that Oh My
+/// Zsh's update question and p10k's configuration wizard cannot eat what
+/// NexTerm types into a new shell (`quiet_start_names` has the why).
+#[cfg(test)]
+mod quiet_start_tests {
+    use super::*;
+    use portable_pty::CommandBuilder;
+
+    const NAMES: [&str; 3] = [P10K_DISABLE_WIZARD, OMZ_DISABLE_AUTO_UPDATE, "DISABLE_UPDATE_PROMPT"];
+
+    #[test]
+    fn the_wizard_switch_goes_on_every_shell_and_the_update_switch_only_when_auto_typed() {
+        assert_eq!(quiet_start_names(false, |_| false), vec![P10K_DISABLE_WIZARD]);
+        assert_eq!(quiet_start_names(true, |_| false), vec![P10K_DISABLE_WIZARD, OMZ_DISABLE_AUTO_UPDATE]);
+        // Inherited, under any value: left out.
+        assert_eq!(quiet_start_names(true, |n| n == P10K_DISABLE_WIZARD), vec![OMZ_DISABLE_AUTO_UPDATE]);
+        assert_eq!(quiet_start_names(true, |n| n == OMZ_DISABLE_AUTO_UPDATE), vec![P10K_DISABLE_WIZARD]);
+        assert!(quiet_start_names(true, |_| true).is_empty());
+        // Never the switch that makes OMZ update without asking.
+        for auto_typed in [true, false] {
+            assert!(!quiet_start_names(auto_typed, |_| false).contains(&"DISABLE_UPDATE_PROMPT"));
+        }
+    }
+
+    /// The names set are the ones WSL is told to carry (the helper the
+    /// Windows branch of `set_session_env` calls), on every platform.
+    #[test]
+    fn the_names_set_are_the_ones_added_to_wslenv() {
+        let names = quiet_start_names(true, |_| false);
+        assert_eq!(
+            control::wslenv_with_names(Some("GOPATH/l"), &names),
+            "GOPATH/l:POWERLEVEL9K_DISABLE_CONFIGURATION_WIZARD:DISABLE_AUTO_UPDATE"
+        );
+        let names = quiet_start_names(false, |_| false);
+        assert_eq!(control::wslenv_with_names(None, &names), "POWERLEVEL9K_DISABLE_CONFIGURATION_WIZARD");
+        assert_eq!(control::wslenv_with_names(Some("X"), &quiet_start_names(true, |_| true)), "X");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_the_names_set_go_on_wslenv_and_inherited_ones_do_not() {
+        let value = |cmd: &CommandBuilder, key: &str| cmd.get_env(key).map(|v| v.to_string_lossy().into_owned());
+        let fresh = || {
+            let mut cmd = CommandBuilder::new("cmd.exe");
+            for name in NAMES {
+                cmd.env_remove(name);
+            }
+            cmd.env("CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN", "1");
+            cmd.env("WSLENV", "GOPATH/l");
+            cmd
+        };
+        let mut cmd = fresh();
+        set_session_env(&mut cmd, None, true, true);
+        assert_eq!(value(&cmd, "WSLENV").as_deref(), Some("GOPATH/l:POWERLEVEL9K_DISABLE_CONFIGURATION_WIZARD:DISABLE_AUTO_UPDATE"));
+        let mut cmd = fresh();
+        set_session_env(&mut cmd, None, true, false);
+        assert_eq!(value(&cmd, "WSLENV").as_deref(), Some("GOPATH/l:POWERLEVEL9K_DISABLE_CONFIGURATION_WIZARD"));
+        // Inherited in lower case: the same variable, kept, and not forwarded again.
+        let mut cmd = fresh();
+        cmd.env("disable_auto_update", "false");
+        cmd.env("powerlevel9k_disable_configuration_wizard", "false");
+        set_session_env(&mut cmd, None, true, true);
+        assert_eq!(value(&cmd, OMZ_DISABLE_AUTO_UPDATE).as_deref(), Some("false"));
+        assert_eq!(value(&cmd, "WSLENV").as_deref(), Some("GOPATH/l"));
+    }
+
+    /// The environment a real /bin/sh started on a pty with what
+    /// `set_session_env` gives it prints, as `name=value` lines.
+    #[cfg(unix)]
+    fn child_env(cmd: CommandBuilder) -> Vec<String> {
+        use portable_pty::{native_pty_system, PtySize};
+        use std::time::{Duration, Instant};
+        let pair = native_pty_system()
+            .openpty(PtySize { rows: 24, cols: 500, pixel_width: 0, pixel_height: 0 })
+            .expect("openpty");
+        let mut child = pair.slave.spawn_command(cmd).expect("spawn sh");
+        drop(pair.slave);
+        let mut reader = pair.master.try_clone_reader().expect("reader");
+        let (tx, output) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut seen = String::new();
+        while !seen.contains("=nx-end=") {
+            match output.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(bytes) => seen.push_str(&String::from_utf8_lossy(&bytes)),
+                Err(_) => break,
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(seen.contains("=nx-end="), "the shell printed {seen:?}");
+        seen.lines().map(|line| line.trim_end_matches('\r').to_string()).collect()
+    }
+
+    #[cfg(unix)]
+    fn sh_printing_env() -> CommandBuilder {
+        let mut cmd = CommandBuilder::new("/bin/sh");
+        cmd.args(["-c", "env; printf '=nx-end=\\n'"]);
+        // The test's own environment may hold any of them (a developer's
+        // shell); the shell NexTerm starts from the Finder holds none.
+        for name in NAMES {
+            cmd.env_remove(name);
+        }
+        cmd
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_real_shell_has_the_wizard_switch_always_and_the_update_switch_only_when_auto_typed() {
+        let mut cmd = sh_printing_env();
+        set_session_env(&mut cmd, None, true, true);
+        let env = child_env(cmd);
+        assert!(env.iter().any(|l| l == "DISABLE_AUTO_UPDATE=true"), "{env:?}");
+        assert!(env.iter().any(|l| l == "POWERLEVEL9K_DISABLE_CONFIGURATION_WIZARD=true"), "{env:?}");
+        assert!(!env.iter().any(|l| l.starts_with("DISABLE_UPDATE_PROMPT=")), "{env:?}");
+
+        let mut cmd = sh_printing_env();
+        set_session_env(&mut cmd, None, true, false);
+        let env = child_env(cmd);
+        assert!(env.iter().any(|l| l == "POWERLEVEL9K_DISABLE_CONFIGURATION_WIZARD=true"), "{env:?}");
+        assert!(!env.iter().any(|l| l.starts_with("DISABLE_AUTO_UPDATE=")), "{env:?}");
+        assert!(!env.iter().any(|l| l.starts_with("DISABLE_UPDATE_PROMPT=")), "{env:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_value_the_shell_inherits_is_kept_exactly() {
+        for auto_typed in [true, false] {
+            let mut cmd = sh_printing_env();
+            cmd.env(OMZ_DISABLE_AUTO_UPDATE, "false");
+            cmd.env(P10K_DISABLE_WIZARD, "false");
+            set_session_env(&mut cmd, None, true, auto_typed);
+            let env = child_env(cmd);
+            assert!(env.iter().any(|l| l == "DISABLE_AUTO_UPDATE=false"), "{env:?}");
+            assert!(env.iter().any(|l| l == "POWERLEVEL9K_DISABLE_CONFIGURATION_WIZARD=false"), "{env:?}");
+            assert!(!env.iter().any(|l| l == "DISABLE_AUTO_UPDATE=true"), "{env:?}");
+            assert!(!env.iter().any(|l| l.starts_with("DISABLE_UPDATE_PROMPT=")), "{env:?}");
+        }
+    }
+}
+
+/// The defect itself, headless, in a real zsh on a real pty, started the way
+/// `spawn` starts one: `set_session_env`, then NexTerm's own zsh integration
+/// (the generated ZDOTDIR, which sources the user's .zshrc BEFORE it
+/// registers the precmd that prints OSC 133 D).
+///
+/// The user's .zshrc is a fixture in a temp directory that stands in for Oh
+/// My Zsh's check_for_upgrade.sh: unless DISABLE_AUTO_UPDATE=true it asks a
+/// question and reads one key with `read -r -k 1`, as OMZ does. OMZ itself is
+/// not needed: the read is the whole mechanism. HOME and the user's ZDOTDIR
+/// both point into the temp directory, so no real rc file of the user's is
+/// ever read. zsh runs with `-d` (NO_GLOBAL_RCS), so neither is the system's
+/// /etc/zprofile, /etc/zshrc or /etc/zlogin (/etc/zshenv always is): on
+/// Ubuntu /etc/zsh/zshrc runs compinit, whose "Ignore insecure directories
+/// and continue [y] or abort compinit [n]?" took the typed `c` on CI.
+///
+/// Then it types as typeStartupCommand does (terminalStore.js): wait for the
+/// first D or AGENT_PROMPT_WAIT_MS (3 s), then `codex-probe` and CR. Without
+/// the variable the D never comes before the wait runs out, the read takes
+/// the `c`, and zsh is left with `odex-probe`; with it the line is whole.
+#[cfg(all(test, unix))]
+mod quiet_start_zsh_tests {
+    use super::*;
+    use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+    use std::fs;
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    const FIXTURE_ZSHRC: &str = r#"# Stands in for Oh My Zsh's update check (tools/check_for_upgrade.sh).
+if [[ "$DISABLE_AUTO_UPDATE" != true ]]; then
+  builtin printf '[oh-my-zsh] Would you like to update? [Y/n] '
+  read -r -k 1 ans
+  builtin printf '\nnx-answer=[%s]\n' "$ans"
+fi
+"#;
+
+    /// AGENT_PROMPT_WAIT_MS in src/stores/terminalStore.js.
+    const AGENT_PROMPT_WAIT: Duration = Duration::from_millis(3000);
+
+    /// What the terminal showed, from the spawn to zsh's answer to the line.
+    fn run(auto_typed: bool, root: &Path) -> String {
+        let home = root.join(if auto_typed { "home-flag" } else { "home-noflag" });
+        fs::create_dir_all(&home).unwrap();
+        fs::write(home.join(".zshrc"), FIXTURE_ZSHRC).unwrap();
+        let integration = shell_integration::prepare_zsh_dir().expect("the zsh integration directory");
+
+        let mut cmd = CommandBuilder::new("/bin/zsh");
+        // No global rc files: a system zshrc (Ubuntu's runs compinit, which
+        // can ask about insecure directories) would read the typed `c` before
+        // the fixture's question does. The fixture is the only reader.
+        cmd.arg("-d");
+        cmd.arg("-i");
+        cmd.env_clear();
+        cmd.env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+        cmd.env("HOME", &home);
+        cmd.cwd(&home);
+        set_session_env(&mut cmd, None, true, auto_typed);
+        // As `zsh_integration` gives them, with the user's ZDOTDIR the fixture.
+        cmd.env("ZDOTDIR", &integration);
+        cmd.env("NEXTERM_ZDOTDIR", &integration);
+        cmd.env("NEXTERM_USER_ZDOTDIR", &home);
+
+        let pair = native_pty_system()
+            .openpty(PtySize { rows: 24, cols: 200, pixel_width: 0, pixel_height: 0 })
+            .expect("openpty");
+        let mut child = pair.slave.spawn_command(cmd).expect("spawn zsh");
+        drop(pair.slave);
+        let mut reader = pair.master.try_clone_reader().expect("reader");
+        let mut writer = pair.master.take_writer().expect("writer");
+        let (tx, output) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut seen = String::new();
+        let read_until = |seen: &mut String, deadline: Instant, done: &dyn Fn(&str) -> bool| {
+            while !done(seen) {
+                match output.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                    Ok(bytes) => seen.push_str(&String::from_utf8_lossy(&bytes)),
+                    Err(_) => return false,
+                }
+            }
+            true
+        };
+        // The wait typeStartupCommand makes: the first D, or 3 s.
+        read_until(&mut seen, Instant::now() + AGENT_PROMPT_WAIT, &|s| s.contains("\x1b]133;D"));
+        writer.write_all(b"codex-probe\r").unwrap();
+        writer.flush().unwrap();
+        read_until(&mut seen, Instant::now() + Duration::from_secs(15), &|s| s.contains("not found: ") && s.contains("probe"));
+        // Let the rest of zsh's answer arrive.
+        read_until(&mut seen, Instant::now() + Duration::from_millis(300), &|_| false);
+        let _ = child.kill();
+        let _ = child.wait();
+        seen
+    }
+
+    #[test]
+    fn the_first_typed_character_is_lost_to_the_question_without_the_flag_and_kept_with_it() {
+        if !Path::new("/bin/zsh").exists() {
+            eprintln!("/bin/zsh not installed; skipping the quiet-start repro");
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("nexterm-quiet-start-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir_all(&root).unwrap();
+        let without = run(false, &root);
+        let with = run(true, &root);
+        let _ = fs::remove_dir_all(&root);
+        println!("--- without the flag (auto_typed=false) ---\n{without:?}\n--- with the flag (auto_typed=true) ---\n{with:?}");
+
+        assert!(without.contains("Would you like to update?"), "the fixture asked nothing: {without:?}");
+        assert!(without.contains("nx-answer=[c]"), "the read did not take the c: {without:?}");
+        assert!(without.contains("not found: odex-probe"), "zsh was not left with odex-probe: {without:?}");
+
+        assert!(!with.contains("Would you like to update?"), "asked although DISABLE_AUTO_UPDATE=true: {with:?}");
+        assert!(with.contains("not found: codex-probe"), "the line was not whole: {with:?}");
+        assert!(!with.contains("not found: odex-probe"), "the c was taken although DISABLE_AUTO_UPDATE=true: {with:?}");
     }
 }

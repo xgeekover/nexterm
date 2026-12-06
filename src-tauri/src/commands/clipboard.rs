@@ -4,7 +4,24 @@
 //! The terminal half — what a right-click does, and the paste itself, through
 //! xterm's own `paste` so that a program that asked for bracketed paste gets it
 //! bracketed — is src/lib/terminalRightClick.js. `clipboard_read` reads the
-//! clipboard: its text, and whether an image is on it.
+//! clipboard: its text, whether an image is on it, and the files on it.
+//!
+//! The files (bundle 7, F7) are for Settings ▸ Terminal ▸ Paste Copied Files
+//! as Paths: files copied in Finder or Explorer paste as their paths, written
+//! for the tab's shell as a drop of the same files is (src/lib/pasteFiles.js).
+//! Neither webview hands a page the paths of files on the clipboard — WebKit
+//! even empties a paste's text when the pasteboard holds file names, so as
+//! not to show the page where they are — so they are read here:
+//!
+//! - macOS: the pasteboard's file URLs (`files_on`), what Finder's Copy
+//!   writes, a Finder file reference (`file:///.file/id=…`) resolved to its
+//!   path;
+//! - Windows: CF_HDROP, what Explorer's Copy puts there, through arboard's
+//!   `file_list` (clipboard-win underneath);
+//! - Linux: X11's `text/uri-list` through the same `file_list` (arboard 3.6.1,
+//!   already here; Wayland goes through XWayland, as the text does).
+//!
+//! A failure to read them is no files, not an error: the text still pastes.
 //!
 //! Read here rather than in the webview, because the webview cannot be relied
 //! on to answer a right-click:
@@ -32,6 +49,7 @@
 //! user's: it is checked for size here before the clipboard is touched, and it
 //! is never logged nor put into an error.
 
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use serde::Serialize;
@@ -45,6 +63,25 @@ pub struct ClipboardContents {
     /// Claude Code — reads one for itself when it is handed an empty
     /// bracketed paste.
     pub has_image: bool,
+    /// The absolute paths of the files on it, in the order they were copied;
+    /// empty when it holds none. When there are any, a paste writes these and
+    /// not `text` (Finder's text is only the files' names) unless the user
+    /// turned that off.
+    pub files: Vec<String>,
+}
+
+/// The paths a file-list read gives, as the frontend takes them: absolute,
+/// and text — a name that is not UTF-8 (Linux) could not be written back to
+/// the shell as the same file, so it is left out. One `\r` at the end goes:
+/// `text/uri-list` ends its lines with CRLF, and arboard splits at the LF. A
+/// failed read is no files: the text still pastes.
+fn paths_from(read: Result<Vec<PathBuf>, arboard::Error>) -> Vec<String> {
+    read.unwrap_or_default()
+        .into_iter()
+        .filter_map(|path| path.into_os_string().into_string().ok())
+        .map(|path| path.strip_suffix('\r').map(str::to_owned).unwrap_or(path))
+        .filter(|path| Path::new(path).is_absolute())
+        .collect()
 }
 
 /// What a text read means for a paste. No text is an answer — an image, or
@@ -57,7 +94,7 @@ fn text_from(read: Result<String, arboard::Error>) -> Result<String, String> {
     }
 }
 
-/// The clipboard's text, and whether an image is on it.
+/// The clipboard's text, whether an image is on it, and the files on it.
 ///
 /// Off the event loop (`async`): Windows lets one window at a time open the
 /// clipboard, and arboard waits for whoever has it — a wait that, on the event
@@ -73,7 +110,71 @@ pub fn clipboard_read() -> Result<ClipboardContents, String> {
     Ok(ClipboardContents {
         text,
         has_image: has_image(),
+        files: files(&mut clipboard),
     })
+}
+
+/// The files on the general pasteboard — see `files_on`.
+#[cfg(target_os = "macos")]
+fn files(_clipboard: &mut arboard::Clipboard) -> Vec<String> {
+    // A pool of its own: this runs on a worker thread, which has none.
+    objc2::rc::autoreleasepool(|_| files_on(&objc2_app_kit::NSPasteboard::generalPasteboard()))
+}
+
+/// The files on `pasteboard`: its file URLs as paths, what Finder's Copy
+/// writes. Read as NSURLs with file URLs only, so a web link copied from a
+/// browser, or text that merely looks like `file:///…`, is no file. A Finder
+/// file reference (`file:///.file/id=…`) comes back as the file's path, and
+/// a name is kept exactly as the pasteboard holds it — Finder's Hangul
+/// decomposed (NFD) included, which src/lib/dropPaths.js composes, as it does
+/// for a drop.
+#[cfg(target_os = "macos")]
+fn files_on(pasteboard: &objc2_app_kit::NSPasteboard) -> Vec<String> {
+    use objc2::ClassType;
+    use objc2_app_kit::NSPasteboardURLReadingFileURLsOnlyKey;
+    use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSURL};
+
+    let classes = NSArray::from_slice(&[NSURL::class()]);
+    // SAFETY: AppKit's own option name, which lives as long as the process,
+    // with the NSNumber it is documented to take.
+    let options = NSDictionary::from_slices(
+        &[unsafe { NSPasteboardURLReadingFileURLsOnlyKey }],
+        &[NSNumber::new_bool(true).as_ref()],
+    );
+    // SAFETY: an array of classes that conform to NSPasteboardReading (NSURL),
+    // and an options dictionary of the documented key and value types.
+    let Some(objects) = (unsafe { pasteboard.readObjectsForClasses_options(&classes, Some(&options)) })
+    else {
+        return Vec::new();
+    };
+    let paths = objects
+        .iter()
+        .filter_map(|object| object.downcast::<NSURL>().ok())
+        .filter_map(|url| url.path())
+        .map(|path| PathBuf::from(path.to_string()))
+        .collect();
+    paths_from(Ok(paths))
+}
+
+/// The files Explorer's Copy put on the clipboard (CF_HDROP), read through
+/// arboard (clipboard-win's file list underneath). Asked first without
+/// opening the clipboard, so a paste of text — nearly every paste — opens it
+/// no more often than before.
+#[cfg(windows)]
+fn files(clipboard: &mut arboard::Clipboard) -> Vec<String> {
+    use clipboard_win::{formats, is_format_avail};
+    if !is_format_avail(formats::CF_HDROP) {
+        return Vec::new();
+    }
+    paths_from(clipboard.get().file_list())
+}
+
+/// The files a file manager copied, as X11's `text/uri-list`, read through
+/// arboard's own connection; `file://host/…` from another machine is no
+/// path here (`paths_from` keeps absolute ones only).
+#[cfg(not(any(windows, target_os = "macos")))]
+fn files(clipboard: &mut arboard::Clipboard) -> Vec<String> {
+    paths_from(clipboard.get().file_list())
 }
 
 /// The most text a program may put on the clipboard: 128 KiB, as UTF-8. The
@@ -205,13 +306,156 @@ mod tests {
 
     #[test]
     fn the_answer_has_the_field_names_the_frontend_reads() {
-        // src/lib/terminalRightClick.js reads `text` and `has_image`.
+        // src/lib/terminalRightClick.js reads `text`, `has_image` and — since
+        // bundle 7, F7, which added the field — `files`.
         let value = serde_json::to_value(ClipboardContents {
             text: "hello".into(),
             has_image: true,
+            files: vec!["/Users/me/a b.txt".into()],
         })
         .expect("serialises");
-        assert_eq!(value, serde_json::json!({ "text": "hello", "has_image": true }));
+        assert_eq!(
+            value,
+            serde_json::json!({ "text": "hello", "has_image": true, "files": ["/Users/me/a b.txt"] })
+        );
+        let none = serde_json::to_value(ClipboardContents {
+            text: String::new(),
+            has_image: false,
+            files: Vec::new(),
+        })
+        .expect("serialises");
+        assert_eq!(none, serde_json::json!({ "text": "", "has_image": false, "files": [] }));
+    }
+
+    #[test]
+    fn a_file_list_read_keeps_absolute_text_paths_and_a_failed_one_is_no_files() {
+        #[cfg(windows)]
+        let (a, b) = (r"C:\Users\me\a b.txt", r"\\server\share\x.txt");
+        #[cfg(not(windows))]
+        let (a, b) = ("/home/me/a b.txt", "/tmp/한글.txt");
+        assert_eq!(
+            paths_from(Ok(vec![PathBuf::from(a), PathBuf::from("relative/x.txt"), PathBuf::from(b)])),
+            vec![a.to_string(), b.to_string()],
+            "a relative path names no file the shell can find"
+        );
+        // text/uri-list's CRLF, split at the LF by arboard.
+        assert_eq!(paths_from(Ok(vec![PathBuf::from(format!("{a}\r"))])), vec![a.to_string()]);
+        for error in [
+            arboard::Error::ContentNotAvailable,
+            arboard::Error::ClipboardOccupied,
+            arboard::Error::ConversionFailure,
+        ] {
+            assert_eq!(paths_from(Err(error)), Vec::<String>::new(), "no files, and the text still pastes");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let not_utf8 = PathBuf::from(std::ffi::OsString::from_vec(b"/tmp/\xff.txt".to_vec()));
+            assert_eq!(paths_from(Ok(vec![not_utf8])), Vec::<String>::new(), "not writable back as the same file");
+        }
+    }
+
+    /// A pasteboard made with `pasteboardWithUniqueName`, released when it is
+    /// dropped — at the end of the test, and also when an assertion fails
+    /// first — so a failed run leaves no pasteboard in pboard until logout.
+    #[cfg(target_os = "macos")]
+    struct UniquePasteboard(objc2::rc::Retained<objc2_app_kit::NSPasteboard>);
+
+    #[cfg(target_os = "macos")]
+    impl UniquePasteboard {
+        fn new() -> Self {
+            Self(objc2_app_kit::NSPasteboard::pasteboardWithUniqueName())
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl std::ops::Deref for UniquePasteboard {
+        type Target = objc2_app_kit::NSPasteboard;
+        fn deref(&self) -> &Self::Target {
+            &self.0
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Drop for UniquePasteboard {
+        fn drop(&mut self) {
+            // SAFETY: `releaseGlobally` takes no arguments and returns nothing;
+            // the pasteboard is not used after it.
+            let () = unsafe { objc2::msg_send![&*self.0, releaseGlobally] };
+        }
+    }
+
+    /// AC-F7-1: the macOS file read, against a pasteboard of its own — never
+    /// the user's clipboard. File URLs are written as Finder writes them (one
+    /// pasteboard item each), for real files in a directory of the test's own.
+    /// (The Windows read asks the one, global clipboard, which a test may not
+    /// write to; WINDOWS_VERIFICATION.md V79 checks it by hand.)
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn file_urls_on_the_pasteboard_are_read_back_as_absolute_paths() {
+        use objc2::runtime::ProtocolObject;
+        use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString, NSPasteboardWriting};
+        use objc2_foundation::{NSArray, NSString, NSURL};
+
+        let dir = std::env::temp_dir().join(format!("nexterm-clipboard-files-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a directory of the test's own");
+        // A space, and Hangul decomposed into jamo (NFD), as Finder names it.
+        let names = ["a b.txt", "\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF}.txt"];
+        let paths: Vec<PathBuf> = names.iter().map(|name| dir.join(name)).collect();
+        for path in &paths {
+            std::fs::write(path, b"").expect("a file of the test's own");
+        }
+        let urls: Vec<_> = paths
+            .iter()
+            .map(|path| NSURL::fileURLWithPath(&NSString::from_str(path.to_str().expect("UTF-8"))))
+            .collect();
+        let write = |pasteboard: &NSPasteboard, urls: &[&NSURL]| {
+            let objects: Vec<&ProtocolObject<dyn NSPasteboardWriting>> =
+                urls.iter().map(|url| ProtocolObject::from_ref(*url)).collect();
+            pasteboard.clearContents();
+            assert!(pasteboard.writeObjects(&NSArray::from_slice(&objects)), "written");
+        };
+
+        // Released when dropped, even if an assertion below fails.
+        let pasteboard = UniquePasteboard::new();
+        // SAFETY: AppKit's own type name, which lives as long as the process.
+        let string = unsafe { NSPasteboardTypeString };
+
+        pasteboard.clearContents();
+        assert_eq!(files_on(&pasteboard), Vec::<String>::new(), "an empty pasteboard");
+
+        write(&pasteboard, &urls.iter().map(|u| &**u).collect::<Vec<_>>());
+        let read = files_on(&pasteboard);
+        let expected: Vec<String> = paths.iter().map(|p| p.to_str().unwrap().to_string()).collect();
+        assert_eq!(read, expected, "both files, in order, as absolute paths");
+        assert!(read[0].ends_with("/a b.txt"), "the space kept, unquoted: quoting is the shell's");
+        assert!(
+            read[1].contains('\u{1112}') && !read[1].contains('\u{D55C}'),
+            "the pasteboard gives the name as written, decomposed — dropPaths.js composes it"
+        );
+
+        // Finder's Copy also puts the names on as text; the files are still read.
+        pasteboard.setString_forType(&NSString::from_str("a b.txt"), string);
+        assert_eq!(files_on(&pasteboard), expected, "files beside text");
+
+        // A Finder file reference, file:///.file/id=…, comes back as a path.
+        let reference = urls[0].fileReferenceURL().expect("a reference to a real file");
+        write(&pasteboard, &[&reference]);
+        let canonical = std::fs::canonicalize(&paths[0]).expect("exists");
+        assert_eq!(files_on(&pasteboard), vec![canonical.to_str().unwrap().to_string()], "resolved");
+
+        // Text alone — even text that looks like a file URL — is no file.
+        for text in ["echo hi", "file:///tmp/x.txt"] {
+            pasteboard.clearContents();
+            pasteboard.setString_forType(&NSString::from_str(text), string);
+            assert_eq!(files_on(&pasteboard), Vec::<String>::new(), "text only: {text}");
+        }
+        // A web link, as a browser's Copy Link writes it, is no file either.
+        let web = NSURL::URLWithString(&NSString::from_str("https://example.com/a.txt")).expect("a URL");
+        write(&pasteboard, &[&web]);
+        assert_eq!(files_on(&pasteboard), Vec::<String>::new(), "a web link");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The macOS probe, against a pasteboard of its own — never the user's
@@ -299,6 +543,10 @@ mod tests {
         match clipboard_read() {
             Ok(contents) => {
                 let _ = contents.has_image;
+                assert!(
+                    contents.files.iter().all(|path| Path::new(path).is_absolute()),
+                    "only absolute paths go to the frontend"
+                );
             }
             Err(e) => assert!(e.starts_with("could not"), "{e}"),
         }

@@ -6,12 +6,18 @@
  * write, which may be a paste, a downloaded file's name, or a server's reply.
  * So it is narrow on purpose, in three independent places:
  *
- *   1. `terminalLinks.js` only ever matches `http` and `https`, and xterm
- *      offers a program's OSC 8 hyperlink only for those two (the registry's
- *      `hyperlinkHandler` keeps `allowNonHttpProtocols` off), so a
- *      `file:///…` or `javascript:…` in the output is never offered as a link;
+ *   1. only http and https reach it from the terminal. `terminalLinks.js`
+ *      only ever matches those two as addresses printed as text. A program's
+ *      OSC 8 hyperlink is offered by xterm whatever its scheme — the only way
+ *      to offer `ls --hyperlink`'s `file://` links — and the registry's
+ *      `hyperlinkHandler` decides on the click: http and https come here, a
+ *      `file:` URI that `fileLinkTarget` (terminalLinks.js) takes as a file
+ *      on this machine opens in NexTerm's own editor and never here or
+ *      anywhere in the operating system, and every other scheme —
+ *      `javascript:`, `mailto:`, a `file://` to another host — does nothing;
  *   2. this function refuses anything else again, because it is exported and
- *      the next caller may not have come through that matcher;
+ *      the next caller may not have come through that handler — a `file:`
+ *      URI above all, which is not openable here;
  *   3. the backend's capability scopes `opener:allow-open-url` to the same two
  *      schemes, so even a compromised frontend cannot ask for more.
  *

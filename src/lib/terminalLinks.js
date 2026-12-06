@@ -25,6 +25,8 @@
  * rendered line and must not touch the disk.
  */
 import { withoutVerbatimPrefix } from './terminalCompat.js';
+// The tooltip cut of a web link, for the tooltip of a file link (`fileLinkTitle`).
+import { HYPERLINK_TITLE_LIMIT } from './openExternal.js';
 
 /**
  * path:line[:column]
@@ -402,4 +404,129 @@ export function linksAtRow(buffer, row) {
     .map((link) => ({ ...link, range: rangeOf(link.start, link.start + link.length) }));
 }
 
-export default { findLinks, resolveLinkPath, isNetworkPath, linksAtRow, rowCells, readAroundRow };
+/**
+ * Characters a `file:` hyperlink may run to. A real path is at most a few
+ * thousand characters (PATH_MAX is 4096 on Linux, 1024 on macOS), and three
+ * times that percent-encoded; anything longer is not a file on this machine,
+ * and it is decoded on every hover.
+ */
+export const MAX_FILE_URI_LENGTH = 16384;
+
+/**
+ * Characters a file name may hold but a link to it may not: C0 and C1
+ * controls and DEL, which a terminal would act on if the path were ever
+ * printed; the line and paragraph separators U+2028 and U+2029, which break
+ * the tooltip's line; and every default-ignorable character
+ * (`\p{Default_Ignorable_Code_Point}`, as dropPaths.js IGNORABLE) — the bidi
+ * marks, embeddings, overrides and isolates and the Arabic letter mark
+ * U+061C, which would turn the path round on screen in the tooltip that is
+ * meant to say where the link goes, and the zero-width spaces and joiners,
+ * the byte order mark and the Hangul fillers, which draw nothing. A name
+ * holding one — an emoji sequence joined by U+200D or ending in a variation
+ * selector among them — gets a link that does nothing.
+ */
+const UNSAFE_PATH_CHAR = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\p{Default_Ignorable_Code_Point}]/u;
+
+/** `#L10`, `#L10C5`, `#L10-20`, `#L10-L20`, `#L10C5-L20C3`: the first line (and column) is where the caret goes. */
+const LINE_FRAGMENT = /^L(\d+)(?:C(\d+))?(?:-L?\d+(?:C\d+)?)?$/;
+
+/** A 1-based position, or null for anything that is not one. */
+function positionOf(digits) {
+  if (digits === undefined) return null;
+  const n = Number(digits);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+/**
+ * The local file a program's OSC 8 `file:` hyperlink names, or null.
+ *
+ * `ls --hyperlink`, gcc, ripgrep and delta draw a file name over the address
+ * `file://<host>/<percent-encoded path>`, and NexTerm opens it in its own
+ * editor — never through the operating system (openExternal.js says why).
+ * The address is whatever the program printed, so this takes only what
+ * names a file on THIS machine and refuses everything else:
+ *
+ *   - **The host** must be empty (`file:///x`), `localhost`, or `hostname`,
+ *     the machine's own name as the backend reports it — compared without
+ *     regard to case, and as written: a host with a user, a port or a
+ *     percent sign in it is no host of this machine. Before the backend has
+ *     answered (`hostname` null), only the first two count. Any other host
+ *     is another machine, and on Windows opening a file on another machine
+ *     signs in to it with the user's credentials.
+ *   - **The path** is percent-decoded once, as UTF-8. A malformed escape is
+ *     refused rather than guessed at, and so is a control or bidi character
+ *     the decoding produced (`UNSAFE_PATH_CHAR`). A decoded path that names
+ *     another machine after all — `file:////host/share`, `file:///%5C%5Chost`,
+ *     a device namespace — is refused by `isNetworkPath`, checked on the
+ *     DECODED path, since that is the one that would be opened.
+ *   - **A drive letter** — `file:///C:/a/b.ts` — loses the slash in front
+ *     of it: `C:/a/b.ts`, which `resolveLinkPath` and the editor take as the
+ *     Windows path it is.
+ *   - **The fragment** says where the caret goes: `#L10` line 10, `#L10C5`
+ *     line 10 column 5, `#L10-20` the first line of the range. Any other
+ *     fragment, and the query, are ignored: the file still opens, at the
+ *     top.
+ *
+ * Only the `file://host/path` form programs print is read; `file:/x` and
+ * `file:x` are not. Pure: no stores, no disk — whether the file exists is
+ * the editor's question, asked on the click.
+ *
+ * Returns `{ path, line, column }`, line and column 1-based or null.
+ */
+export function fileLinkTarget(uri, { hostname = null } = {}) {
+  if (typeof uri !== 'string' || uri.length > MAX_FILE_URI_LENGTH) return null;
+  const head = /^file:\/\//i.exec(uri);
+  if (!head) return null;
+
+  let rest = uri.slice(head[0].length);
+  let fragment = '';
+  const hash = rest.indexOf('#');
+  if (hash !== -1) {
+    fragment = rest.slice(hash + 1);
+    rest = rest.slice(0, hash);
+  }
+  const query = rest.indexOf('?');
+  if (query !== -1) rest = rest.slice(0, query);
+
+  const slash = rest.indexOf('/');
+  if (slash === -1) return null;
+  const host = rest.slice(0, slash).toLowerCase();
+  const own = typeof hostname === 'string' && hostname ? hostname.toLowerCase() : null;
+  if (host !== '' && host !== 'localhost' && host !== own) return null;
+
+  let path;
+  try {
+    path = decodeURIComponent(rest.slice(slash));
+  } catch {
+    return null;
+  }
+  if (UNSAFE_PATH_CHAR.test(path)) return null;
+  if (/^\/[A-Za-z]:[\\/]/.test(path)) path = path.slice(1);
+  if (isNetworkPath(path)) return null;
+
+  // A fragment of the right shape whose line or column is no position
+  // (`#L0`, `#L10C0`) is just another fragment: the file opens at the top.
+  const at = LINE_FRAGMENT.exec(fragment);
+  const line = at ? positionOf(at[1]) : null;
+  const column = at ? positionOf(at[2]) : null;
+  if (line === null || (at[2] !== undefined && column === null)) return { path, line: null, column: null };
+  return { path, line, column };
+}
+
+/**
+ * What the tooltip of a file link says: the decoded local path it opens
+ * (`fileLinkTarget`), or null for none. A program can make that path as long
+ * as MAX_FILE_URI_LENGTH allows, so past HYPERLINK_TITLE_LIMIT characters —
+ * the cut of a web link's tooltip (openExternal.js) — it is cut at the FRONT,
+ * after an ellipsis: the end, the file's own name, is the part that says
+ * which file it is. Never half of a surrogate pair.
+ */
+export function fileLinkTitle(path) {
+  if (typeof path !== 'string' || !path) return null;
+  if (path.length <= HYPERLINK_TITLE_LIMIT) return path;
+  let tail = path.slice(path.length - (HYPERLINK_TITLE_LIMIT - 1));
+  if (/^[\uDC00-\uDFFF]/.test(tail)) tail = tail.slice(1);
+  return `\u2026${tail}`;
+}
+
+export default { findLinks, resolveLinkPath, isNetworkPath, linksAtRow, rowCells, readAroundRow, fileLinkTarget, fileLinkTitle };

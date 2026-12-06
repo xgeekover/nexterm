@@ -726,7 +726,9 @@ Reporting in Full-Screen Apps* in the same section takes the mouse away from
 every program. Paste with `⌘V` on macOS, `Ctrl+V` on Windows — see the table in
 [Keyboard shortcuts](#keyboard-shortcuts). A program that asked for bracketed
 paste gets the text bracketed, so a
-multi-line paste into a shell or an agent is not run line by line.
+multi-line paste into a shell or an agent is not run line by line. Files
+copied in Finder or Explorer paste as their paths (see *Paste copied files
+as their paths* below).
 
 **Copy the last lines of a terminal, secrets masked.** Right-click a
 terminal's tab, or its row in TERMINALS, and pick *Copy Last 200 Lines (Secrets
@@ -893,9 +895,41 @@ compiler's `--> src/main.rs:10:5`, a Python traceback's `File "x.py", line 9` �
 click it and the file opens in the editor above with the caret on that line.
 Relative paths are read against the terminal's current directory, not the
 workspace root, so a `cargo` run inside `src-tauri/` lands on the right file.
-`http://` and `https://` addresses open in your browser; nothing else is ever
-offered as a link, and a path without a line number is left as plain text so
-ordinary output does not fill up with underlines.
+`http://` and `https://` addresses open in your browser; no other address
+printed as text is offered as a link, and a path without a line number is
+left as plain text so ordinary output does not fill up with underlines. The
+file must be inside the open folder, as for every file NexTerm opens: a
+missing file, a folder, or a file outside the open folder leaves the notice
+`could not open <path>` in the terminal, and nothing else happens.
+
+**Links a program draws (OSC 8).** A program can print a name over an
+address it does not show: `ls --hyperlink` does it for every file it lists,
+and gcc, ripgrep and delta can. An `http://` or `https://` link opens in your
+browser, as above. A `file://` link opens in NexTerm's own editor, never in
+the operating system or another app, when it names a file on this machine.
+Its host must be empty (`file:///…`), `localhost`, or this computer's own
+name in any letter case, which is what `ls --hyperlink` writes. NexTerm asks
+the system for that name once at start; until the answer comes, only the
+first two count. A `#L10` at the end puts the caret on line 10, `#L10C5` on
+line 10, column 5, and `#L10-20` on the first line of the range. Any other
+fragment, and a query, are ignored, and the file opens at the top. A Windows
+drive path (`file:///C:/…`) opens as `C:/…`. Pointing at a file link shows
+the local path it opens. As with the names above, the file must be inside
+the open folder; otherwise the click leaves `could not open <path>` in the
+terminal. These links open nothing:
+
+- a link to another host or to a share (`file:////server/…`);
+- a link with a malformed `%` escape, or one that decodes to a control or
+  bidi character;
+- every other kind of address: `mailto:`, `javascript:`, `vscode:`.
+
+xterm.js still underlines them when the pointer is over them. It offers
+links of every scheme or of `http` and `https` only, with nothing in
+between, and file links need every scheme. They get no tooltip, and a click
+does nothing. On Windows, a link that spells its path the way Git Bash or WSL
+does (`/c/…`, `/mnt/c/…`, `/home/…`) is not translated to a Windows path, so
+it does not open
+([WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V80).
 
 **Show a listed file or folder in Explorer or Finder.** Hold `Ctrl` (`⌘` on
 macOS) and point at a name in the output — from `ls`, `ls -l`, `dir`, `find`
@@ -925,9 +959,80 @@ typed, because in a shell without bracketed paste it would run whatever
 followed. In a shell NexTerm does not recognise, only paths that need no
 quoting are typed.
 
+**Paste copied files as their paths.** Copy files or folders in Finder or
+Explorer and paste them into a terminal with `⌘V`, `Ctrl+V` or another paste
+key, *Edit ▸ Paste*, or a right-click paste. Their paths go in exactly as a
+drop of the same files would type them: quoted for that terminal's shell,
+one space between them, as one paste (bracketed when the program asked),
+never held by the multi-line question, and nothing run. The files win over
+any text the clipboard holds beside them. A path that cannot be written for
+the shell, such as one with a control character in its name, is left out,
+and the terminal says how many were left out, never which. A read-only
+terminal refuses the paste before the clipboard is read. Settings ▸
+Terminal ▸ *Paste Copied Files as Paths* is **on by default**. With it off,
+a paste is text, exactly as before.
+
+- **macOS and Windows.** NexTerm reads the file URLs on the macOS
+  pasteboard and the file list Explorer puts on the Windows clipboard
+  (CF_HDROP).
+- **Linux.** NexTerm reads the X11 file list (`text/uri-list`) through the
+  clipboard library it already uses (arboard). Under Wayland this works only
+  through XWayland, as text paste does. It has not been tried on Linux, and
+  whether each file manager offers that list when it copies has not been
+  checked.
+- **Which paste asks.** A right-click paste always reads the clipboard
+  through NexTerm. A paste key asks only when the webview says the paste
+  holds files (`Files` among its types), so a text paste is never slowed
+  down. WebKit's source says it does so for Finder's copies. Whether WebView2
+  does for Explorer's is checked by hand
+  ([WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V79). WebKitGTK has not
+  been checked.
+- **A Finder copy with the setting off.** WebKit's source shows that WebKit
+  empties a paste's text whenever the pasteboard holds file names. So `⌘V`
+  of files copied in Finder pastes nothing, as it did before this setting
+  existed; a program that asked for bracketed paste gets an empty one. That
+  is what the source shows; it has not been watched happen in NexTerm (H26).
+  Explorer puts no text beside copied files, so on Windows a paste with the
+  setting off pastes nothing either.
+
 **Make the text bigger.** `⌘=` and `⌘-` step the terminal and editor font
 together, `⌘0` puts them back. While the size is not the default, the status bar
 says so and clicking it resets.
+
+The suites test the file-link rules, real xterm 6 links clicked in headless
+Chromium, and both paste paths against the browser mock
+(`terminal_links`, `osc8_file_links_headless`, `paste_files`); macOS's own
+webview, Finder and real programs' links are not in them. These checks still
+need a person, and none has been made yet:
+
+- **H25** — the macOS app, with a folder open and a zsh terminal at its
+  root. GNU `ls --hyperlink=always` (`gls` from Homebrew's coreutils; macOS's
+  own `ls` has no such option): pointing at a file's name shows its path, and
+  a click opens it in the editor; a folder's name leaves `could not open
+  <path>`. This command (any file of the folder in place of `README.md`)
+  draws a link that opens that file with the caret on line 10:
+  `printf '\e]8;;file://%s%s/README.md#L10\e\\line 10\e]8;;\e\\\n' "$(hostname)" "$PWD"`.
+  The same with `otherhost` in
+  place of `$(hostname)`, and a `mailto:` link: underlined under the
+  pointer, no tooltip, and a click does nothing and opens nothing outside
+  NexTerm. An `https` link still opens the browser (on Windows,
+  [WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V80).
+- **H26** — the macOS app (WKWebView), a zsh terminal. Copy in Finder one
+  file; then three at once, one with a space in its name and one with a
+  Hangul name (`한글 파일.txt`); then a folder. Paste each with `⌘V`, with
+  *Edit ▸ Paste* and with a right-click (Settings ▸ Terminal ▸ *Right Click*
+  at *Copy or Paste*). Each gives the quoted paths on one line, the Hangul
+  composed, nothing run and no multi-line question; into Claude Code or
+  OpenCode it is one paste. If the right-click pastes the paths and `⌘V`
+  pastes nothing, WKWebView did not report `Files`: write that down with the
+  macOS version. Then turn *Paste Copied Files as Paths* off and write down
+  what `⌘V` and the right-click paste for the same copies (by WebKit's
+  source, `⌘V` pastes nothing). Two things to expect, not findings: with
+  the setting on, a paste whose clipboard lists files waits for the
+  backend's answer, so keys typed in that moment land before the paste;
+  and a screenshot copied with `⌘⌃⇧4` is listed as `Files` too, so it takes
+  the same wait and pastes what it pasted before (on Windows,
+  [WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V79).
 
 #### macOS text-editing keys
 
@@ -2382,6 +2487,60 @@ Ctrl+C, NexTerm types `Y` for you — only for cmd's own question (its `^C` besi
 it, or its English or Korean wording), only one that appeared after the Ctrl+C,
 and only until you type something else. Settings ▸ Terminal turns it off.
 
+**What NexTerm types is not taken by a start-up question.** NexTerm types
+into some new terminals by itself: a new OpenCode or Claude Code terminal,
+the startup commands of a layout template or a saved workspace, a resumed or
+forked conversation, *Resume* in a restored terminal that offers its
+conversation back, `nexterm-cli new-split` with a command, and a project
+command run in a new split or a new tab. It types once the shell has drawn
+its first prompt, or after 3 seconds. Oh My Zsh's "Update Oh My Zsh? [Y/n]"
+and powerlevel10k's configuration wizard come up while `.zshrc` runs, before
+that first prompt. Without the variables below, the wait runs out and the
+question takes the first character of the line as its answer: `codex` runs
+as `odex`, and a command starting with `y` (`yarn dev`) starts an update. So
+NexTerm starts:
+
+- **every terminal** with `POWERLEVEL9K_DISABLE_CONFIGURATION_WIZARD=true`:
+  powerlevel10k's wizard does not start by itself in NexTerm (run
+  `p10k configure` to set it up);
+- **a terminal it will type into** also with `DISABLE_AUTO_UPDATE=true`: Oh
+  My Zsh does not check for updates in it. Every other terminal checks, and
+  asks, as it would anywhere.
+
+NexTerm leaves either one alone when the shell would inherit a variable of
+that name: any value of yours wins, the empty one too. On Windows the names
+NexTerm sets are added to `WSLENV`, so a WSL shell gets them too
+([WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V80). They stay in that
+shell for as long as it runs, and whatever it starts inherits them: a `zsh`
+started inside it skips the same question. `DISABLE_UPDATE_PROMPT` is never
+set, because Oh My Zsh reads it as "update without asking". **The limit:**
+Oh My Zsh honours `DISABLE_AUTO_UPDATE` only while `.zshrc` sets no
+`zstyle ':omz:update' mode`. With none, which is how Oh My Zsh's template
+ships, it would ask, and the variable stops it; the modes `auto`, `reminder`
+and `disabled` never ask. But a `.zshrc` that says
+`zstyle ':omz:update' mode prompt` still asks in every terminal, and the
+question still takes the first character of what NexTerm types. Use
+`reminder` there to be told about updates without being asked. bash, fish
+and a zsh without Oh My Zsh or powerlevel10k are not affected.
+
+A Rust test runs NexTerm's real zsh start-up against a stand-in `.zshrc`
+that asks the way Oh My Zsh does, and shows the first character lost without
+the variable and kept with it; Oh My Zsh and powerlevel10k themselves were
+not run. This check still needs a person, and none has been made yet:
+
+- **H27** — on a test account, where Oh My Zsh may really update, with zsh
+  as the default shell. Make an update due (`LAST_EPOCH=0` in
+  `$ZSH_CACHE_DIR/.zsh-update`) and leave `zstyle ':omz:update' mode` unset.
+  Save a group whose one terminal has the startup command
+  `yes nexterm | head -n 1`, and open it: the terminal prints `nexterm`,
+  asks nothing and updates nothing, while a plain New Terminal beside it
+  still asks (answer `n`). Then add `zstyle ':omz:update' mode prompt` to
+  `.zshrc`, make the update due again and open the group: write down what
+  happens. Expected: it asks, takes the `y` as its answer and updates, and
+  zsh then reports `es` as not found; that is the known limit. With
+  powerlevel10k and no `~/.p10k.zsh`, neither a new terminal nor the group's
+  starts the wizard, and `p10k configure` still does.
+
 ### Settings and themes
 
 **Change settings.** The gear in the activity bar opens a VS Code-style settings
@@ -2393,7 +2552,10 @@ scrollbar; on by default), and *Claude Code on the Normal Screen* (starts
 terminals with `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1` unless it is set
 already; on by default), and *Kitty Keyboard Protocol* (answers a program
 that asks for the kitty keyboard protocol and sends its first level's keys;
-on by default, see [Keyboard shortcuts](#keyboard-shortcuts)), and *Copy Context Lines* (how many lines *Copy Last N Lines (Secrets
+on by default, see [Keyboard shortcuts](#keyboard-shortcuts)), and *Paste
+Copied Files as Paths* (files copied in Finder or Explorer paste as their
+paths; on by default, see [Working in a terminal](#working-in-a-terminal)),
+and *Draw Bold Text in Bright Colors* (on by default, below), and *Copy Context Lines* (how many lines *Copy Last N Lines (Secrets
 Masked)* copies; 200 by default, 1 to 10000; very long output is cut at
 `read-screen`'s 512 KiB cap, the oldest lines dropped), and *Keep the Computer Awake
 While an Agent Works* (off by default: while a Claude Code terminal is
@@ -2434,6 +2596,39 @@ a file that is too large, has a colour NexTerm cannot read, or carries XML
 declarations other than the one iTerm2 always writes. The import says which.
 Imported themes are settings, so *Reset All* removes them too, and asks first
 when there are any.
+
+**Bold in bright colours.** Bold text in one of the eight basic colours is
+drawn in that colour's bright version (bold red as bright red), as most
+terminals do and as NexTerm always has. Settings ▸ Terminal ▸ *Draw Bold
+Text in Bright Colors*, right under the colour theme, is **on by default**.
+Turn it off and bold text keeps its own colour and is told apart by weight
+alone, for programs that use bold red and bright red for different things.
+A change applies to every open terminal at once, without restarting it: its
+rows are drawn again.
+
+The suites test the setting, the option on new and open terminals, the
+colour a bold red cell keeps in xterm's buffer, and that the installed
+renderers redraw when the option changes (`bold_bright_colors`). The colour
+as drawn is covered automatically in headless Chromium
+(`bold_bright_colors_headless`), in xterm's DOM renderer and in the app's
+own WebGL renderer: bold red is drawn bright red with the setting on, the
+palette red with it off, and a live change redraws the cell with no new
+output, both ways. The WebGL check (BH-05) reads the pixels drawn, and it
+is what found that a live change to off drew bold red darker than plain
+red: xterm kept the contrast adjustment it had worked out for bright red.
+NexTerm now has xterm work it out again, and redraw its glyphs, whenever
+the setting changes. What no suite drives is the WebGL renderer inside the
+app's own web views, WKWebView on macOS and WebView2 on Windows, so only
+that needs a person, and none has checked it yet:
+
+- **H28** — in the app on macOS (WebGL renderer, WKWebView), run
+  `printf '\e[1;31mBOLD\e[0m \e[31mred\e[0m \e[91mbright\e[0m\n'`. With
+  *Draw Bold Text in Bright Colors* on, `BOLD` has the colour of `bright`.
+  Turn it off: with no new output, `BOLD` at once has the colour of `red`,
+  still bold, in that terminal and in one in another pane. Turn it on and it
+  goes back. Do the same on Windows (WebView2) and Linux whenever their
+  builds are checked. **Not performed yet** for the real web views; headless
+  Chromium's WebGL renderer passes the same steps in BH-05.
 
 ### Keyboard shortcuts
 
@@ -2486,7 +2681,8 @@ too. `Ctrl+V` pastes text rather than sending `^V` — Claude Code pastes an ima
 with `Alt+V` there, and vim's block selection is `Ctrl+Q`, as in gvim.
 
 **Right-click copies or pastes**, as in Windows Terminal: with a selection on
-screen it copies it and clears it, otherwise it pastes — text as `Ctrl+V` does,
+screen it copies it and clears it, otherwise it pastes — copied files as their
+paths while *Paste Copied Files as Paths* is on, text as `Ctrl+V` does,
 and an image alone as the empty paste that tells OpenCode to attach it. It does
 so inside Claude Code, OpenCode and vim as well, which never see the click.
 `Shift`+right-click passes the click on to the program instead — on macOS;
@@ -2663,6 +2859,15 @@ re-wrapped twice and does not lose lines.
   elevated `powercfg /requests` lists NexTerm under SYSTEM while it holds.
 - Dropped files arrive as `C:/…` in Git Bash and `/mnt/c/…` in WSL; from WSL
   the control tool is `nexterm-cli.exe`.
+- Files copied in Explorer paste as their paths, quoted as a drop quotes
+  them ([Working in a terminal](#working-in-a-terminal);
+  [WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V79).
+- A program's `file://` link (OSC 8) opens in the editor when it names a
+  drive path (`file:///C:/…`). Git Bash's and WSL's own spellings (`/c/…`,
+  `/mnt/c/…`, `/home/…`) are not translated. Whether ConPTY passes these
+  links on at all, and whether a WSL shell gets the variables that keep
+  Oh My Zsh's update question away, has not been checked:
+  [WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V80.
 - **Korean (and other IME) input** goes through xterm.js's own composition
   handling, with a guard in front of it. In headless Chromium the guard
   fixes two bugs. A Backspace in the middle of a syllable that reaches the
@@ -2692,6 +2897,9 @@ macOS keeps its traffic lights and the system menu bar.
   Notification* another key in Settings ▸ Keyboard Shortcuts.
 - Desktop notifications need a running notification service.
 - A lock marks a password prompt, as on macOS.
+- Files copied in a file manager paste as their paths only from the X11
+  file list (`text/uri-list`); under Wayland only through XWayland. Not
+  tried on Linux yet ([Working in a terminal](#working-in-a-terminal)).
 - **Korean (and other IME) input:** the composition guard described under
   Windows is also active on Linux. It has not been checked with WebKitGTK
   and IBus or fcitx. If Korean input misbehaves, record an IME trace
@@ -2778,6 +2986,12 @@ the shell's end of input; split right is `Ctrl+Alt+D` there.
 **Text inside vim, htop or tmux will not select.** A full-screen program that
 asked for the mouse gets it. Hold `Shift` while dragging (on macOS `⌥` works
 too), or turn off *Mouse Reporting in Full-Screen Apps*.
+
+**Oh My Zsh still asks to update in a terminal NexTerm types into, and the
+first character goes missing.** Your `.zshrc` sets
+`zstyle ':omz:update' mode prompt`, which Oh My Zsh obeys over
+`DISABLE_AUTO_UPDATE`. Change it to `reminder` (or `auto`, or `disabled`),
+or remove the line; see [Safety nets](#safety-nets).
 
 **A pasted command asked before it ran.** On purpose: a program that did not
 ask for bracketed paste — cmd never does — would run each line as it arrives.

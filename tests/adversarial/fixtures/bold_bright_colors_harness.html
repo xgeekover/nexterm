@@ -1,0 +1,252 @@
+<!doctype html>
+<!--
+  Headless-Chromium harness for tests/adversarial/bold_bright_colors_headless.test.js
+  (bundle 7, F3; AC-F3-3).
+
+  REAL `@xterm/xterm` 6 terminals made by the app's own `getOrCreateTerminal`
+  (src/components/terminal/terminalRegistry.js), with the app's own options —
+  the theme, minimumContrastRatio 4.5 and `drawBoldTextInBrightColors` from
+  Settings ▸ Terminal ▸ Draw Bold Text in Bright Colors — drawn by xterm's
+  DOM renderer. No pane shows them, so `ensureGpuRenderer` never runs and no
+  WebGL renderer is made: `renderer()` says which renderer drew, for the test
+  to check. Until `gpu()` (BH-05): it gives the current terminal the app's
+  real WebGL renderer through the registry's own `ensureGpuRenderer`, as a
+  pane showing it would, and says where its cells are on the page.
+
+  Row 0 of each terminal is SAMPLE: a bold red `B` (SGR 1;31), a plain red
+  `r` (SGR 31) and a bright red `b` (SGR 91). `drawn()` hands back how each
+  was drawn: the span's `xterm-fg-N` class (null when the minimum contrast
+  drew it with an inline colour instead) and its computed colour, so the
+  bold one can be compared with the palette red and the bright red the same
+  terminal drew.
+
+  The WebGL renderer draws on a canvas, with no spans to read, so for it the
+  test takes a CDP screenshot and `inked(png)` decodes it here, in the page
+  (createImageBitmap and an OffscreenCanvas, no PNG library): for each of the
+  three cells, the colour most of its inked pixels have. `make(bright, 40)`
+  makes the glyphs big enough for their strokes to reach the full colour.
+
+  `toggle(value)` sets the setting through the store's own `setSetting`, as
+  the Settings window does, and writes nothing to the terminal: whatever is
+  drawn after it was drawn again by xterm from the buffer it had.
+
+  Not part of the app's own routes; loaded only by that test, over the vite
+  dev server it starts on its own scratch config.
+-->
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      html, body { margin: 0; background: #111; }
+      #app { position: fixed; left: 0; top: 0; width: 760px; height: 300px; overflow: hidden; }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module">
+      import '@xterm/xterm/css/xterm.css';
+      import { useSettingsStore } from '../../../src/stores/settingsStore.js';
+      import { getOrCreateTerminal, disposeTerminal, ensureGpuRenderer } from '../../../src/components/terminal/terminalRegistry.js';
+
+      const COLS = 40;
+      const ROWS = 6;
+      const SAMPLE = '\x1b[1;31mB\x1b[0m \x1b[31mr\x1b[0m \x1b[91mb\x1b[0m\r\n';
+
+      useSettingsStore.setState({ terminalFontFamily: 'monospace', terminalFontSize: 14, terminalLineHeight: 1 });
+
+      let made = 0;
+      let tabId = null;
+      let entry = null;
+      // What `ensureGpuRenderer` handed back, while `gpu()` shows the terminal.
+      let stopShowing = null;
+      // Where the cells are on the page, from `gpu()`, for `inked`.
+      let geometry = null;
+      // Every write that reached the terminal since `make`, so the test can
+      // see that a toggle redrew without new output.
+      let writes = 0;
+
+      /** Two animation frames, or half a second if the page gets none: xterm's renderer draws on a frame. */
+      const frames = () =>
+        new Promise((resolve) => {
+          const timer = setTimeout(resolve, 500);
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => {
+              clearTimeout(timer);
+              resolve();
+            })
+          );
+        });
+
+      const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+      /** The current terminal shown on no pane any more, and gone. */
+      function dispose() {
+        if (stopShowing) stopShowing();
+        stopShowing = null;
+        geometry = null;
+        if (tabId) disposeTerminal(tabId);
+      }
+
+      /** A new terminal, made with the setting at `bright` (true, false) at `fontSize` px, SAMPLE written to it. */
+      async function make(bright, fontSize = 14) {
+        dispose();
+        useSettingsStore.setState({ terminalBoldBrightColors: bright, terminalFontSize: fontSize });
+        tabId = `bold-bright-harness-${(made += 1)}`;
+        entry = getOrCreateTerminal(tabId, {});
+        document.getElementById('app').replaceChildren(entry.container);
+        entry.term.resize(COLS, ROWS);
+        writes = 0;
+        entry.term.onWriteParsed(() => {
+          writes += 1;
+        });
+        await new Promise((resolve) => entry.term.write(SAMPLE, resolve));
+        await frames();
+        return entry.term.options.drawBoldTextInBrightColors;
+      }
+
+      /** How each letter of row 0 is drawn. */
+      async function drawn() {
+        await frames();
+        const row = entry.term.element.querySelector('.xterm-rows')?.children[0];
+        const out = { writes, option: entry.term.options.drawBoldTextInBrightColors };
+        for (const span of row ? row.querySelectorAll('span') : []) {
+          const letter = span.textContent;
+          if (!['B', 'r', 'b'].includes(letter)) continue;
+          const fg = [...span.classList].find((c) => /^xterm-fg-\d+$/.test(c)) ?? null;
+          out[letter] = { fg, color: getComputedStyle(span).color, bold: span.classList.contains('xterm-bold') };
+        }
+        return out;
+      }
+
+      /**
+       * The current terminal shown, as a pane would show it: the app's own
+       * `ensureGpuRenderer` gives it a WebGL renderer. Says whether it got
+       * one, whether this browser can make a WebGL2 context at all (so the
+       * test can tell "no WebGL here" from "the renderer did not attach"),
+       * and where the screen and its cells are, in CSS px.
+       */
+      async function gpu() {
+        let webgl2Available = false;
+        try {
+          webgl2Available = Boolean(document.createElement('canvas').getContext('webgl2'));
+        } catch {
+          webgl2Available = false;
+        }
+        stopShowing = ensureGpuRenderer(entry);
+        for (let i = 0; i < 20 && !entry.gpu; i++) await sleep(100);
+        await frames();
+        await sleep(300);
+        const screen = entry.term.element.querySelector('.xterm-screen');
+        const rect = screen.getBoundingClientRect();
+        geometry = {
+          x: rect.x,
+          y: rect.y,
+          cellWidth: rect.width / entry.term.cols,
+          cellHeight: rect.height / entry.term.rows,
+        };
+        return {
+          webgl2Available,
+          gpu: Boolean(entry.gpu),
+          screenCanvases: screen.querySelectorAll('canvas').length,
+          webgl2Canvas: [...screen.querySelectorAll('canvas')].some((c) => {
+            try {
+              return Boolean(c.getContext('webgl2'));
+            } catch {
+              return false;
+            }
+          }),
+          ...geometry,
+        };
+      }
+
+      /**
+       * Row 0 of a CDP screenshot of the page (base64 PNG), cell by cell: for
+       * B (column 0), r (2) and b (4), the colour most of its inked pixels
+       * have — a pixel is inked when it is more than 40 away (RGB distance)
+       * from the background, read in row 3, which is empty — and how many
+       * pixels were inked. The most common colour is the stroke's own: the
+       * anti-aliased edges are spread over many colours each.
+       */
+      async function inked(png) {
+        const blob = await (await fetch(`data:image/png;base64,${png}`)).blob();
+        const bmp = await createImageBitmap(blob);
+        const canvas = new OffscreenCanvas(bmp.width, bmp.height);
+        const g = canvas.getContext('2d', { willReadFrequently: true });
+        g.drawImage(bmp, 0, 0);
+        const data = g.getImageData(0, 0, bmp.width, bmp.height).data;
+        const k = bmp.width / window.innerWidth;
+        const px = (X, Y) => {
+          const i = (Y * bmp.width + X) * 4;
+          return [data[i], data[i + 1], data[i + 2]];
+        };
+        const { x, y, cellWidth: w, cellHeight: h } = geometry;
+        const bg = px(Math.round((x + 2) * k), Math.round((y + h * 3.5) * k));
+        const cell = (col) => {
+          const counts = new Map();
+          for (let Y = Math.floor(y * k); Y < Math.floor((y + h) * k); Y++) {
+            for (let X = Math.floor((x + col * w) * k); X < Math.floor((x + (col + 1) * w) * k); X++) {
+              const p = px(X, Y);
+              if (Math.hypot(p[0] - bg[0], p[1] - bg[1], p[2] - bg[2]) <= 40) continue;
+              const key = p.join(',');
+              counts.set(key, (counts.get(key) || 0) + 1);
+            }
+          }
+          const top = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
+          return { rgb: top ? top[0] : null, n: top ? top[1] : 0, inked: [...counts.values()].reduce((a, b) => a + b, 0) };
+        };
+        return {
+          bg: bg.join(','),
+          B: cell(0),
+          r: cell(2),
+          b: cell(4),
+          writes,
+          option: entry.term.options.drawBoldTextInBrightColors,
+        };
+      }
+
+      window.__b = {
+        make,
+        drawn,
+        gpu,
+        inked,
+        /** Time for the WebGL renderer to draw a change, before a screenshot: two frames and 300 ms. */
+        settle: async () => {
+          await frames();
+          await sleep(300);
+          return true;
+        },
+        toggle: async (value) => {
+          useSettingsStore.getState().setSetting('terminalBoldBrightColors', value);
+          return entry.term.options.drawBoldTextInBrightColors;
+        },
+        /**
+         * Which renderer drew: no WebGL addon on the entry, the DOM
+         * renderer's rows, and no canvas in the screen (addon-webgl draws on
+         * one there; the overview ruler's canvas is outside it).
+         */
+        renderer: () => ({
+          gpu: Boolean(entry.gpu),
+          domRows: Boolean(entry.term.element.querySelector('.xterm-screen .xterm-rows')),
+          screenCanvases: entry.term.element.querySelectorAll('.xterm-screen canvas').length,
+        }),
+        /** The same Terminal object as before a toggle: nothing recreated. */
+        sameTerminal: (() => {
+          let held = null;
+          return (hold) => {
+            if (hold) held = entry.term;
+            return held === entry.term;
+          };
+        })(),
+        teardown: () => {
+          dispose();
+          tabId = null;
+          entry = null;
+          return true;
+        },
+        ready: false,
+      };
+      await make(true);
+      window.__b.ready = true;
+    </script>
+  </body>
+</html>

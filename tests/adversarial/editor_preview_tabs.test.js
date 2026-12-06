@@ -1764,7 +1764,9 @@ describe('Preview tabs: an SVG opens as a picture, with Open as Text, and at a l
     }
 
     // A terminal link, opened as terminalRegistry.js opens one, and a search result (SearchPanel.jsx).
-    assert.match(registrySource(), /editor\.openFileAt\(resolved, match\.line, match\.column\)/);
+    // Bundle 7 (F2) moved the call into openPathLink, shared with OSC 8 file links: the same three values, one hop further.
+    assert.match(registrySource(), /openPathLink\(tabId, resolved, match\.line, match\.column\)/);
+    assert.match(registrySource(), /function openPathLink\(tabId, path, line, column\) \{[\s\S]{0,200}?useEditorStore\.getState\(\)\.openFileAt\(path, line, column\)/);
     assert.match(searchSource(), /onClick=\{\(\) => openFileAt\(file\.path, match\.line, match\.column\)\}/);
     const rel = path.slice('/workspace/'.length);
     for (const [printed, line, column] of [[`${rel}:12`, 12, 1], [`./${rel}:7:5`, 7, 5]]) {

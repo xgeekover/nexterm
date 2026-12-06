@@ -122,6 +122,17 @@ export const SETTINGS_DEFAULTS = {
    */
   terminalOptionAsMeta: false,
   /**
+   * Bundle 7, F3: xterm's `drawBoldTextInBrightColors`. Bold text in one of
+   * the eight basic colours (SGR 1 with 30-37) is drawn in that colour's
+   * bright twin, as xterm, Terminal.app and VS Code do by default — which is
+   * why it stays on. Off: bold keeps its own colour and is shown by weight
+   * alone, for programs that use bold red and bright red for different
+   * things. Applied to every open terminal when it changes; a restored
+   * screen is redrawn under the current value, since the scrollback keeps
+   * SGR 1 and the colour apart (scrollbackSnapshot.js).
+   */
+  terminalBoldBrightColors: true,
+  /**
    * Bundle 4, A1: the kitty keyboard protocol, its first flag
    * ("disambiguate") only. A program that pushes it gets Shift+Enter,
    * Ctrl+Enter, Esc and Ctrl/Alt chords as keys of their own (`CSI 13;2u`,
@@ -169,6 +180,15 @@ export const SETTINGS_DEFAULTS = {
    * src/lib/pasteWarning.js.
    */
   terminalMultiLinePasteWarning: 'auto',
+  /**
+   * Bundle 7, F7 (the user's decision, 2026-12-06: a setting, on by
+   * default): files copied in Finder or Explorer paste as their paths —
+   * written for the tab's shell exactly as a drop of the same files is, and
+   * ahead of the clipboard's text — by a right-click paste, ⌘V, Ctrl+V and
+   * the Edit menu's Paste. Off: a paste is text, as before. Read at every
+   * paste. See src/lib/pasteFiles.js.
+   */
+  terminalPasteFilesAsPaths: true,
   /**
    * After a Ctrl+C in a cmd terminal, answer cmd's "Terminate batch job
    * (Y/N)?" with Y (VS Code's `terminal.integrated.autoReplies`, which ships

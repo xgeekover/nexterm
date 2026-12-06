@@ -494,8 +494,14 @@ export function createControlDispatcher({
       const direction = args.direction === 'down' ? 'vertical' : 'horizontal';
       // Beside the caller's pane, and continuing the CALLER — its folder and
       // its shell — not whichever tab its pane happens to show (integration
-      // review 3): the program asked from its own terminal.
-      const paneId = await store.getState().splitPane(place.paneId, direction, place.group.id, { cwd, sourceTabId: caller.id });
+      // review 3): the program asked from its own terminal. With a command
+      // the new shell is typed into on its own (`autoTyped`, the store's
+      // `spawnTab`); without one it is a plain shell.
+      const paneId = await store.getState().splitPane(place.paneId, direction, place.group.id, {
+        cwd,
+        sourceTabId: caller.id,
+        autoTyped: Boolean(command),
+      });
       const made = paneId
         ? (store.getState().groups || []).flatMap((g) => leavesOf(g.tree)).find((leaf) => leaf.id === paneId)
         : null;

@@ -22,6 +22,9 @@ import {
   resolveLinkPath,
 } from '../../src/lib/terminalLinks.js';
 import { isOpenable } from '../../src/lib/openExternal.js';
+// The namespace for what bundle 7 (F2) added, so that on code without it the
+// FL cases fail one by one instead of the file failing to load.
+import * as terminalLinks from '../../src/lib/terminalLinks.js';
 
 const { Terminal: HeadlessTerminal } = headless;
 
@@ -438,5 +441,201 @@ describe('Terminal links: never a path on another machine', () => {
     const started = performance.now();
     findLinks(`${'file:///'.repeat(8000)}x.js:1`);
     assert.ok(performance.now() - started < 30, 'a long run of file URIs is read once');
+  });
+});
+
+/**
+ * A program's OSC 8 `file:` hyperlink (bundle 7, F2; decision Q2, 2026-12-06):
+ * `fileLinkTarget` takes the address only as a file on THIS machine — host
+ * empty, `localhost`, or the machine's own name, without regard to case —
+ * and says where the caret goes. Everything else is null, and a null is a
+ * link that does nothing. AC-F2-1.
+ */
+describe('File links: the local file an OSC 8 file: hyperlink names', () => {
+  const target = (uri, options) => {
+    assert.equal(typeof terminalLinks.fileLinkTarget, 'function', 'terminalLinks.js reads file: hyperlinks');
+    return terminalLinks.fileLinkTarget(uri, options);
+  };
+  const HOST = 'Build-Mac.local';
+
+  test('FL-01: file:///path is the local path, at no line', () => {
+    assert.deepEqual(target('file:///Users/a/b.txt'), { path: '/Users/a/b.txt', line: null, column: null });
+    assert.deepEqual(target('file:///Users/a/b.txt', { hostname: HOST }), { path: '/Users/a/b.txt', line: null, column: null });
+    // The scheme is case-blind, as every URL scheme is.
+    assert.deepEqual(target('FILE:///Users/a/b.txt'), { path: '/Users/a/b.txt', line: null, column: null });
+  });
+
+  test('FL-02: localhost and the machine\'s own name are this machine, whatever their case', () => {
+    assert.equal(target('file://localhost/Users/a/b.txt')?.path, '/Users/a/b.txt');
+    assert.equal(target('file://LocalHost/Users/a/b.txt')?.path, '/Users/a/b.txt');
+    assert.equal(target('file://Build-Mac.local/Users/a/b.txt', { hostname: HOST })?.path, '/Users/a/b.txt');
+    assert.equal(target('file://build-mac.LOCAL/Users/a/b.txt', { hostname: HOST })?.path, '/Users/a/b.txt');
+  });
+
+  test('FL-03: any other host is another machine, and refused', () => {
+    for (const [uri, hostname] of [
+      ['file://otherhost/x', HOST],
+      ['file://otherhost/x', null],
+      ['file://fileserver/share/payload.exe', HOST],
+      // Only the name as the backend reports it: not a shortened one.
+      ['file://Build-Mac/Users/a/b.txt', HOST],
+      // Before the backend has said, the machine's own name is not known.
+      ['file://Build-Mac.local/Users/a/b.txt', null],
+      ['file://Build-Mac.local/Users/a/b.txt', undefined],
+      ['file://Build-Mac.local/Users/a/b.txt', ''],
+      // A user, a port or an escape is no host of this machine.
+      ['file://user@localhost/x', HOST],
+      ['file://localhost:80/x', HOST],
+      ['file://loc%61lhost/x', HOST],
+      ['file://localhost./x', HOST],
+    ]) {
+      assert.equal(target(uri, { hostname }), null, `${uri} with hostname ${JSON.stringify(hostname)}`);
+    }
+  });
+
+  test('FL-04: file:////host/share and a decoded network path are refused — the decoded path is the one checked', () => {
+    for (const uri of [
+      'file:////host/share/x',
+      'file://localhost//host/share/x',
+      'file:///%5C%5Chost%5Cshare%5Cx',
+      'file:///%5c%5chost/share/x',
+      'file://%5C%5Chost/share/x',
+      'file:///%2F%2Fhost/share/x',
+      'file:///%2Fhost/share/x',
+      'file:///%5C%5C.%5Cpipe%5Cx',
+      'file:///%5C%3F%3F%5CUNC%5Chost%5Cshare',
+      'file:///%5C%5C%3F%5CUNC%5Chost%5Cshare%5Cx',
+    ]) {
+      assert.equal(target(uri), null, uri);
+    }
+  });
+
+  test('FL-05: percent-encoding is decoded once — spaces, Hangul, an encoded percent', () => {
+    assert.equal(target('file:///Users/a/my%20notes.txt')?.path, '/Users/a/my notes.txt');
+    assert.equal(target('file:///Users/a/%ED%95%9C%EA%B8%80%20%EB%AC%B8%EC%84%9C.md')?.path, '/Users/a/한글 문서.md');
+    assert.equal(target('file:///tmp/100%2541.txt')?.path, '/tmp/100%41.txt', 'decoded once, not twice');
+    assert.equal(target('file:///tmp/a%23b.txt')?.path, '/tmp/a#b.txt', 'an encoded # is part of the name');
+  });
+
+  test('FL-06: a malformed escape is refused rather than guessed at', () => {
+    for (const uri of ['file:///tmp/%zz.txt', 'file:///tmp/%', 'file:///tmp/%2', 'file:///tmp/%E0%A4.txt', 'file:///tmp/%ED%A0%80.txt', 'file:///tmp/%FF.txt']) {
+      assert.equal(target(uri), null, uri);
+    }
+  });
+
+  test('FL-07: a control or bidi character the decoding produced is refused', () => {
+    for (const code of ['%00', '%07', '%0A', '%0D', '%1B', '%7F', '%C2%85', '%C2%9B', '%E2%80%AE', '%E2%80%8F', '%E2%81%A6']) {
+      assert.equal(target(`file:///tmp/a${code}b.txt`), null, code);
+    }
+  });
+
+  test('FL-08: a Windows drive loses the slash in front of it, as resolveLinkPath expects', () => {
+    assert.deepEqual(target('file:///C:/a/b.ts'), { path: 'C:/a/b.ts', line: null, column: null });
+    assert.equal(target('file://localhost/c:/a/b.ts')?.path, 'c:/a/b.ts');
+    assert.equal(target('file:///C:%5Ca%5Cb.ts')?.path, 'C:\\a\\b.ts');
+    assert.equal(target('file:///C:/Program%20Files/x.txt')?.path, 'C:/Program Files/x.txt');
+    // Taken by resolveLinkPath as the absolute Windows path it is, whatever the cwd.
+    assert.equal(resolveLinkPath(target('file:///C:/a/b.ts').path, '/Users/me'), 'C:/a/b.ts');
+    assert.equal(resolveLinkPath(target('file:///C:/a/b.ts').path, 'D:\\work'), 'C:/a/b.ts');
+    assert.equal(resolveLinkPath(target('file:///Users/a/b.txt').path, null), '/Users/a/b.txt');
+  });
+
+  test('FL-09: #L10, #L10-20 and #L10C5 say where the caret goes; anything else, nowhere', () => {
+    const at = (fragment) => {
+      const t = target(`file:///src/app.js${fragment}`);
+      return t && [t.line, t.column];
+    };
+    assert.deepEqual(at('#L10'), [10, null]);
+    assert.deepEqual(at('#L10-20'), [10, null]);
+    assert.deepEqual(at('#L10C5'), [10, 5]);
+    assert.deepEqual(at('#L10-L20'), [10, null]);
+    assert.deepEqual(at('#L10C5-L20C3'), [10, 5]);
+    for (const fragment of ['', '#', '#top', '#L', '#Lx', '#L0', '#L-3', '#l10', '#L10C', '#L10C0', '#L10x', '#L 10', '#L99999999999999999999']) {
+      assert.deepEqual(at(fragment), [null, null], fragment);
+    }
+    // The query is ignored, the file still opens; the fragment after it still counts.
+    assert.deepEqual(target('file:///src/app.js?plain=1#L3'), { path: '/src/app.js', line: 3, column: null });
+    assert.deepEqual(target('file:///src/app.js?plain=1'), { path: '/src/app.js', line: null, column: null });
+  });
+
+  test('FL-10: only the file://host/path form, and only strings of a sane length', () => {
+    for (const uri of [
+      'https://example.com/a.txt',
+      'javascript:alert(1)',
+      'mailto:a@b.c',
+      'vscode://file/x',
+      'file:/Users/a/b.txt',
+      'file:Users/a/b.txt',
+      'file://',
+      'file://localhost',
+      ' file:///Users/a/b.txt',
+      `file:///${'a'.repeat(terminalLinks.MAX_FILE_URI_LENGTH)}`,
+      '',
+      null,
+      undefined,
+      42,
+    ]) {
+      assert.equal(target(uri), null, JSON.stringify(uri)?.slice(0, 60));
+    }
+  });
+
+  test('FL-11: pure — the same answer every time, and openExternal still refuses every file: URI', () => {
+    assert.deepEqual(target('file:///a/b.txt#L2'), target('file:///a/b.txt#L2'));
+    // AC-F2-3: file links go to the editor, never to the opener.
+    for (const uri of ['file:///x', 'file:///Users/a/b.txt', 'file://localhost/x', 'file:///C:/a/b.ts']) {
+      assert.equal(isOpenable(uri), false, uri);
+    }
+  });
+
+  // Review R1: characters that draw nothing or turn the tooltip round, one
+  // case per kind. Each would reach the tooltip that says where the link goes.
+  const refusedIn = (codes) => {
+    for (const code of codes) {
+      assert.equal(target(`file:///tmp/a${code}b.txt`), null, code);
+      assert.equal(target(`file://localhost/${code}x/b.txt`), null, `${code} at the start of a folder`);
+    }
+  };
+
+  test('FL-12: the Arabic letter mark U+061C, a bidi mark, is refused', () => {
+    refusedIn(['%D8%9C']);
+  });
+
+  test('FL-13: the line and paragraph separators U+2028 and U+2029 are refused', () => {
+    refusedIn(['%E2%80%A8', '%E2%80%A9']);
+  });
+
+  test('FL-14: the zero-width space, non-joiner and joiner U+200B to U+200D are refused', () => {
+    refusedIn(['%E2%80%8B', '%E2%80%8C', '%E2%80%8D']);
+  });
+
+  test('FL-15: the byte order mark U+FEFF is refused', () => {
+    refusedIn(['%EF%BB%BF']);
+    // Next to them, a name that only looks unusual still opens.
+    assert.equal(target('file:///tmp/%ED%95%9C%EA%B8%80%E2%80%93%C3%A9.txt')?.path, '/tmp/한글\u2013é.txt');
+  });
+
+  test('FL-16: a file link\'s tooltip is its path, cut at the front past the web tooltip\'s length, its end kept', async () => {
+    assert.equal(typeof terminalLinks.fileLinkTitle, 'function', 'terminalLinks.js says what a file link\'s tooltip shows');
+    const { HYPERLINK_TITLE_LIMIT } = await import('../../src/lib/openExternal.js');
+    const title = terminalLinks.fileLinkTitle;
+    assert.equal(title('/Users/a/b.txt'), '/Users/a/b.txt', 'a short path whole');
+    const exact = `/${'a'.repeat(HYPERLINK_TITLE_LIMIT - 1)}`;
+    assert.equal(title(exact), exact, 'exactly the limit: whole');
+    const long = `/${'a'.repeat(HYPERLINK_TITLE_LIMIT)}/name.txt`;
+    const cut = title(long);
+    assert.equal(cut.length, HYPERLINK_TITLE_LIMIT);
+    assert.equal(cut, `\u2026${long.slice(-(HYPERLINK_TITLE_LIMIT - 1))}`, 'an ellipsis, then the end');
+    assert.ok(cut.endsWith('/name.txt'));
+    // Never half of a surrogate pair at the cut.
+    const emoji = `/${'\u{1F600}'.repeat(HYPERLINK_TITLE_LIMIT)}`;
+    const cutEmoji = title(emoji);
+    assert.ok(cutEmoji.length <= HYPERLINK_TITLE_LIMIT);
+    assert.ok(!/^\u2026[\uDC00-\uDFFF]/.test(cutEmoji), 'a lone low surrogate after the ellipsis');
+    assert.equal(cutEmoji.slice(1), '\u{1F600}'.repeat((cutEmoji.length - 1) / 2));
+    // As the tooltip of what fileLinkTarget read, at most MAX_FILE_URI_LENGTH long.
+    const uri = `file:///${'d/'.repeat(5000)}x.txt`;
+    assert.ok(uri.length <= terminalLinks.MAX_FILE_URI_LENGTH);
+    assert.ok(title(target(uri).path).endsWith('/d/x.txt'));
+    for (const none of [null, undefined, '', 42]) assert.equal(title(none), null, JSON.stringify(none));
   });
 });
