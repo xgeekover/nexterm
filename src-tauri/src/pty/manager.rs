@@ -3653,7 +3653,10 @@ mod quiet_start_tests {
 /// question and reads one key with `read -r -k 1`, as OMZ does. OMZ itself is
 /// not needed: the read is the whole mechanism. HOME and the user's ZDOTDIR
 /// both point into the temp directory, so no real rc file of the user's is
-/// ever read.
+/// ever read. zsh runs with `-d` (NO_GLOBAL_RCS), so neither is the system's
+/// /etc/zprofile, /etc/zshrc or /etc/zlogin (/etc/zshenv always is): on
+/// Ubuntu /etc/zsh/zshrc runs compinit, whose "Ignore insecure directories
+/// and continue [y] or abort compinit [n]?" took the typed `c` on CI.
 ///
 /// Then it types as typeStartupCommand does (terminalStore.js): wait for the
 /// first D or AGENT_PROMPT_WAIT_MS (3 s), then `codex-probe` and CR. Without
@@ -3685,6 +3688,10 @@ fi
         let integration = shell_integration::prepare_zsh_dir().expect("the zsh integration directory");
 
         let mut cmd = CommandBuilder::new("/bin/zsh");
+        // No global rc files: a system zshrc (Ubuntu's runs compinit, which
+        // can ask about insecure directories) would read the typed `c` before
+        // the fixture's question does. The fixture is the only reader.
+        cmd.arg("-d");
         cmd.arg("-i");
         cmd.env_clear();
         cmd.env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
