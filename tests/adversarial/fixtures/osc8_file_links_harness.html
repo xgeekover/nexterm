@@ -1,0 +1,140 @@
+<!doctype html>
+<!--
+  Headless-Chromium harness for tests/adversarial/osc8_file_links_headless.test.js
+  (bundle 7, F2).
+
+  One REAL `@xterm/xterm` 6 terminal made by the app's own
+  `getOrCreateTerminal` (src/components/terminal/terminalRegistry.js), so a
+  program's OSC 8 hyperlink goes through xterm's own OSC 8 parser and link
+  provider into the registry's `hyperlinkHandler`, under real CDP mouse
+  events. Each row of ROWS_TEXT is one hyperlink, starting at column 0.
+
+  What a click reached is recorded, not performed:
+    openFileAt     the editor store's openFileAt, replaced by a recorder
+                   (`setMode`: 'record' resolves, 'reject' rejects, 'throw'
+                   throws, 'real' calls the store's own, which reads through
+                   the browser mock src/lib/ipc.js)
+    windowOpen     window.open: openExternal's browser path (no Tauri here)
+    openerInvokes  invoke('plugin:opener|open_url'), through the mock
+    externalWarns  openExternal's "[openExternal] ..." warnings: a URL that
+                   reached it and was refused
+
+  The machine's own name is `Harness-Host.local` (useSystemStore.hostname).
+  Not part of the app's own routes; loaded only by that test, over the vite
+  dev server it starts on its own scratch config.
+-->
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      html, body { margin: 0; background: #111; }
+      #app { position: fixed; left: 0; top: 0; width: 760px; height: 460px; overflow: hidden; }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module">
+      import '@xterm/xterm/css/xterm.css';
+      import { useSettingsStore } from '../../../src/stores/settingsStore.js';
+      import { useEditorStore } from '../../../src/stores/editorStore.js';
+      import { useSystemStore } from '../../../src/stores/systemStore.js';
+      import { getOrCreateTerminal, disposeTerminal } from '../../../src/components/terminal/terminalRegistry.js';
+      import { mockBridge } from '../../../src/lib/ipc.js';
+
+      const COLS = 80;
+      const ROWS = 20;
+      const OSC8 = (uri, text) => `\x1b]8;;${uri}\x1b\\${text}\x1b]8;;\x1b\\`;
+      // [uri, text]; the row index is the case's name in the test.
+      const LINKS = [
+        ['file:///workspace/src/app.js#L12C3', 'app.js-line-12'],
+        ['file://localhost/workspace/notes%20%ED%95%9C.md#L4', 'notes-localhost'],
+        ['file://harness-host.LOCAL/workspace/own.txt', 'own-hostname'],
+        ['https://example.com/docs', 'web-docs'],
+        ['javascript:alert(1)', 'javascript-link'],
+        ['mailto:a@b.c', 'mailto-link'],
+        ['file://otherhost/share/x.txt', 'other-host'],
+        ['file:////host/share/x.txt', 'unc-share'],
+        ['file:///workspace/missing.txt', 'missing-file'],
+        ['file:///workspace/src', 'a-folder'],
+        ['vscode://file/workspace/x.txt', 'vscode-link'],
+      ];
+
+      useSettingsStore.setState({ terminalFontFamily: 'monospace', terminalFontSize: 14, terminalLineHeight: 1 });
+      useEditorStore.setState({ rootPath: '/workspace' });
+      useSystemStore.setState({ hostname: 'Harness-Host.local' });
+
+      const calls = { openFileAt: [], windowOpen: [], openerInvokes: [], externalWarns: [] };
+      let mode = 'record';
+      const ownOpenFileAt = useEditorStore.getState().openFileAt;
+      useEditorStore.setState({
+        openFileAt: (path, line, column) => {
+          calls.openFileAt.push([path, line, column]);
+          if (mode === 'reject') return Promise.reject(new Error('refused by the harness'));
+          if (mode === 'throw') throw new Error('thrown by the harness');
+          if (mode === 'real') return ownOpenFileAt(path, line, column);
+          return Promise.resolve({ filePath: path });
+        },
+      });
+      window.open = (...args) => {
+        calls.windowOpen.push(args);
+        return null;
+      };
+      const invoke = mockBridge.invoke.bind(mockBridge);
+      mockBridge.invoke = async (command, args) => {
+        if (command === 'plugin:opener|open_url') calls.openerInvokes.push(args);
+        return invoke(command, args);
+      };
+      const warn = console.warn.bind(console);
+      console.warn = (...args) => {
+        if (typeof args[0] === 'string' && args[0].startsWith('[openExternal]')) calls.externalWarns.push(String(args[1]));
+        warn(...args);
+      };
+
+      let made = 0;
+      let tabId = null;
+      let entry = null;
+      const write = (text) => new Promise((resolve) => entry.term.write(text, resolve));
+
+      async function reset() {
+        if (tabId) disposeTerminal(tabId);
+        tabId = `osc8-file-links-harness-${(made += 1)}`;
+        entry = getOrCreateTerminal(tabId, {});
+        document.getElementById('app').replaceChildren(entry.container);
+        entry.term.resize(COLS, ROWS);
+        await write(LINKS.map(([uri, text]) => OSC8(uri, text)).join('\r\n'));
+        return true;
+      }
+
+      await reset();
+
+      window.__o = {
+        reset,
+        setMode: (m) => {
+          mode = m;
+          return true;
+        },
+        clear: () => {
+          for (const k of Object.keys(calls)) calls[k] = [];
+          return true;
+        },
+        calls: () => JSON.parse(JSON.stringify(calls)),
+        title: () => entry.container.getAttribute('title') ?? '',
+        /** Every row of the buffer, as text: the notices land below the links. */
+        text: () => {
+          const b = entry.term.buffer.active;
+          const out = [];
+          for (let y = 0; y < b.length; y += 1) out.push(b.getLine(y)?.translateToString(true) ?? '');
+          return out.join('\n');
+        },
+        /** Where row `row`, column `col` (0-based, viewport) is drawn, in CSS px. */
+        cellPoint: (col, row) => {
+          const r = entry.term.element.querySelector('.xterm-screen').getBoundingClientRect();
+          const w = r.width / entry.term.cols;
+          const h = r.height / entry.term.rows;
+          return { x: Math.round(r.left + (col + 0.5) * w), y: Math.round(r.top + (row + 0.5) * h) };
+        },
+        ready: true,
+      };
+    </script>
+  </body>
+</html>

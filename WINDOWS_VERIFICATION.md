@@ -2732,6 +2732,124 @@ and the browser deleted the syllable. Typing that stays blocked with
 `keyCode` 229 keydowns and no composition events in between is the stuck
 state the guard does not handle yet. Write that down.
 
+### V79 — files copied in Explorer paste as their paths (bundle 7, F7; AC-F7-4; README H26)
+
+Covered by `cargo test` in src-tauri: commands::clipboard (the answer's
+`files` field, the file-list read keeping absolute paths only, and, on
+macOS, file URLs on a pasteboard of the test's own). Covered by the JS
+suites: paste_files (the right-click and the Ctrl+V paths, the setting, a
+read-only terminal), terminal_right_click, paste_warning, settings and
+settings_window. The Windows read itself (CF_HDROP, through arboard and
+clipboard-win) only compiles in the Windows CI job: it asks the one, global
+clipboard, which no test may write to. Whether WebView2 reports `Files` in
+a Ctrl+V paste event for an Explorer copy is not known from any suite
+either, and the Ctrl+V half depends on it. Both are checked only here.
+Write down the Windows build and the WebView2 runtime version. On a release
+build, with Settings ▸ Terminal ▸ *Paste Copied Files as Paths* on (the
+default):
+
+Make a folder `C:\v79` holding four empty files: `plain.txt`, `a b.txt`,
+`한글 파일.txt` and `it's.txt`. Select all four in Explorer and press
+Ctrl+C. Explorer lists them on the clipboard in its own order (usually the
+order shown); the order is not a finding, the quoting is.
+
+1. **V79-1 (Ctrl+V into cmd):** In a cmd terminal, press Ctrl+V. The line
+   reads `C:\v79\plain.txt "C:\v79\a b.txt" "C:\v79\한글 파일.txt" "C:\v79\it's.txt"`,
+   one line with nothing run and no *Paste N lines?* question. Press Esc to
+   clear it.
+2. **V79-2 (right-click paste into cmd):** With Settings ▸ Terminal ▸
+   *Right Click* at *Copy or Paste* (the Windows default) and nothing
+   selected, right-click in the same terminal. The same line appears.
+3. **V79-3 (pwsh):** V79-1 and V79-2 in a PowerShell 7 terminal. The line
+   reads `C:\v79\plain.txt 'C:\v79\a b.txt' 'C:\v79\한글 파일.txt' "C:\v79\it's.txt"`.
+   Type `Get-Item ` in front of it and press Enter: all four files are
+   listed.
+4. **V79-4 (WSL):** V79-1 and V79-2 in a WSL terminal. The line reads
+   `/mnt/c/v79/plain.txt '/mnt/c/v79/a b.txt' '/mnt/c/v79/한글 파일.txt' "/mnt/c/v79/it's.txt"`.
+   Type `ls -l ` in front of it and press Enter: all four files are listed.
+5. **V79-5 (text stays text):** Copy a line of text in Notepad. Ctrl+V and
+   a right-click paste it as text, as before, with the setting on.
+6. **V79-6 (setting off):** Turn *Paste Copied Files as Paths* off, copy
+   the four files again, and repeat V79-1 and V79-2 in cmd. They behave as
+   in v0.39.0: Explorer puts no text beside the files, so nothing is
+   pasted. Turn the setting back on.
+7. **V79-7 (read-only):** Make the cmd terminal read-only (its tab's
+   context menu) and press Ctrl+V and right-click: nothing is pasted, and
+   the terminal shows its read-only notice.
+
+8. **V79-8 (typed during the paste):** With the four files copied, press
+   Ctrl+V in cmd and at once type `x`. The `x` may land before the paths:
+   a Ctrl+V whose clipboard lists files waits for the backend's answer, and
+   keys typed in that moment are not held back. Write down where the `x`
+   landed; before the paths is expected, not a finding.
+9. **V79-9 (a screenshot):** Take a screenshot with Win+Shift+S and press
+   Ctrl+V in cmd. WebView2 lists an image as `Files` too, so the paste
+   takes the same round trip to the backend; what it pastes is unchanged
+   from v0.39.0. Write down what appeared.
+
+If V79-2 pastes the paths but V79-1 pastes nothing, WebView2 did not report
+`Files` for the Explorer copy. Write that down with the WebView2 version:
+Ctrl+V would then need another way to find out that files are on the
+clipboard.
+
+### V80 — quiet start through WSL, and a program's file links (bundle 7, P1 and F2; README H25, H27)
+
+Covered by `cargo test` in src-tauri: pty::manager `quiet_start_tests`
+(which of `POWERLEVEL9K_DISABLE_CONFIGURATION_WIZARD` and
+`DISABLE_AUTO_UPDATE` a shell gets, an inherited value kept, and, in a
+`cfg(windows)` test first run by the Windows CI job, the names set added to
+`WSLENV`) and commands::system (the machine's name). Covered by the JS
+suites: auto_typed_spawn (which terminals are started for typing),
+terminal_links FL-01 to FL-11 (the file-link rules, `file:///C:/a/b.ts`
+included) and osc8_file_links_headless (real xterm 6 links clicked in
+headless Chromium). None of them runs `wsl.exe`, which has to pass the
+variables on, or sends an OSC 8 link through ConPTY, which may drop it. The
+Windows machine name (`COMPUTERNAME`) is first compiled by the Windows CI
+job. All three are checked only here. Write down the Windows build. On a
+release build, open the folder `C:\v80`, holding a `notes.txt` of at least
+ten lines:
+
+1. **V80-1 (WSLENV, every terminal):** In a PowerShell terminal,
+   `$env:WSLENV` lists `POWERLEVEL9K_DISABLE_CONFIGURATION_WIZARD` among its
+   names, and not `DISABLE_AUTO_UPDATE`. Then
+   `wsl -e sh -c 'echo $POWERLEVEL9K_DISABLE_CONFIGURATION_WIZARD/${DISABLE_AUTO_UPDATE-unset}'`
+   prints `true/unset` (no double quotes in it: Windows PowerShell 5.1
+   mangles them on the way to a program).
+2. **V80-2 (a terminal NexTerm types into):** With Settings ▸ Terminal ▸
+   Default Shell at PowerShell, save a group whose one terminal has the
+   startup command
+   `wsl -e sh -c 'echo $POWERLEVEL9K_DISABLE_CONFIGURATION_WIZARD/${DISABLE_AUTO_UPDATE-unset}'`,
+   and open it. It prints `true/true`.
+3. **V80-3 (a drive-letter link):** In a PowerShell terminal in `C:\v80`,
+   run
+   `Write-Host "$([char]27)]8;;file:///C:/v80/notes.txt#L5$([char]27)\notes, line 5$([char]27)]8;;$([char]27)\"`.
+   Pointing at *notes, line 5* underlines it and shows `C:/v80/notes.txt`; a
+   click opens `notes.txt` with the caret on line 5. With `gone.txt` in place
+   of `notes.txt`, the click leaves `could not open C:/v80/gone.txt` in the
+   terminal. If nothing is underlined at all, ConPTY dropped the link: write
+   that down with the build.
+4. **V80-4 (this machine's name):** V80-3 with
+   `file://$env:COMPUTERNAME/C:/v80/notes.txt#L5`, then with
+   `file://$($env:COMPUTERNAME.ToLower())/C:/v80/notes.txt#L5`. Both open the
+   file at line 5.
+5. **V80-5 (another machine):** V80-3 with
+   `file://otherpc/C:/v80/notes.txt` and with
+   `file:////otherpc/share/notes.txt`. Each is underlined under the pointer,
+   with no tooltip; a click opens no editor tab and no Explorer window, and
+   Windows asks for no sign-in.
+6. **V80-6 (a web link; Git Bash and WSL):** V80-3 with
+   `https://example.com` opens the browser, as before. Then run
+   `ls --hyperlink=always` in Git Bash in `/c/v80` and in WSL in
+   `/mnt/c/v80`, and write down what pointing at `notes.txt` and clicking it
+   does. Their links spell the path the way Git Bash or WSL does, and NexTerm
+   does not translate it, so the expected result is no editor tab (at most
+   `could not open …`). A link that opens the file anyway is a finding too.
+
+If V80-1 lists the names but WSL prints `/unset` or an empty first half,
+`wsl.exe` did not pass them on. Write that down: the same would then hold
+for `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN`, which goes through `WSLENV` the
+same way.
+
 ## What the first run found
 
 Run on 2026-09-20 against the v0.5.4 portable build, Windows 10 Pro

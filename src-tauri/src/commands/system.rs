@@ -22,6 +22,7 @@ pub fn system_get_info() -> Result<SystemInfo, String> {
         arch: Some(arch),
         app_version: Some(env!("CARGO_PKG_VERSION").to_string()),
         os_build: os_build(),
+        hostname: hostname(),
     })
 }
 
@@ -50,6 +51,54 @@ fn os_build() -> Option<u32> {
 #[cfg(not(windows))]
 fn os_build() -> Option<u32> {
     None
+}
+
+/// This machine's name as programs print it in a `file://<host>/…` hyperlink:
+/// `ls --hyperlink`, gcc and the rest ask gethostname(3), so this asks the
+/// same. Std has no gethostname, and libc is already a dependency here.
+/// None when it cannot be read, and then only an empty host and `localhost`
+/// count as this machine.
+#[cfg(unix)]
+fn hostname() -> Option<String> {
+    let mut buf = [0u8; 256];
+    // SAFETY: the buffer is valid for its whole length, and one byte is kept
+    // back so the name is NUL-terminated even when it was truncated.
+    let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len() - 1) };
+    if rc != 0 {
+        return None;
+    }
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    let name = std::str::from_utf8(&buf[..end]).ok()?.trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+/// Windows sets COMPUTERNAME for every process: the name MSYS and Cygwin
+/// tools put in a `file://` hyperlink, compared without regard to case.
+#[cfg(windows)]
+fn hostname() -> Option<String> {
+    let name = std::env::var("COMPUTERNAME").ok()?;
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn hostname() -> Option<String> {
+    None
+}
+
+#[cfg(all(test, unix))]
+mod hostname_tests {
+    use super::*;
+
+    #[test]
+    fn reports_the_name_gethostname_gives() {
+        let name = hostname().expect("gethostname answers on every unix this builds for");
+        assert!(!name.is_empty() && !name.contains('\0'), "implausible hostname {name:?}");
+        let info = system_get_info().expect("system_get_info answers");
+        assert_eq!(info.hostname.as_deref(), Some(name.as_str()));
+        let json = serde_json::to_value(&info).expect("SystemInfo serialises");
+        assert_eq!(json["hostname"], serde_json::Value::String(name), "sent to the frontend as `hostname`");
+    }
 }
 
 #[cfg(all(test, windows))]

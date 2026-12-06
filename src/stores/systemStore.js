@@ -17,6 +17,7 @@ function browserFallback() {
     homeDir: null,
     defaultShell: null,
     appVersion: null,
+    hostname: null,
   };
 }
 
@@ -26,6 +27,14 @@ export const useSystemStore = create((set, get) => ({
   homeDir: null,
   defaultShell: null,
   appVersion: null,
+  /**
+   * This machine's own name, as gethostname(3) gives it (COMPUTERNAME on
+   * Windows), or null until the backend has said. A program's OSC 8
+   * `file://<host>/…` hyperlink opens in the editor only when its host is
+   * empty, `localhost` or this (`fileLinkTarget`, terminalLinks.js); read
+   * from here on hover and click, so neither waits on the backend.
+   */
+  hostname: null,
   isLoaded: false,
 
   /**
@@ -63,6 +72,7 @@ export const useSystemStore = create((set, get) => ({
           appVersion: info.app_version ?? null,
           // Windows build number; terminals need it to know how ConPTY wraps.
           osBuild: info.os_build ?? null,
+          hostname: typeof info.hostname === 'string' && info.hostname ? info.hostname : null,
           isLoaded: true,
         });
         return;

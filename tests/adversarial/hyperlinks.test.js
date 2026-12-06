@@ -19,6 +19,7 @@ import { describe, test, assert } from '../e2e/harness/testFramework.js';
 // The namespace, not the names: on code without the new export these cases
 // fail one by one instead of the file failing to load.
 import * as external from '../../src/lib/openExternal.js';
+import * as terminalLinks from '../../src/lib/terminalLinks.js';
 
 // As written, whatever line endings the checkout gave it: on Windows git
 // writes CRLF, and a function's end is looked for by "\n}\n".
@@ -61,16 +62,36 @@ function clickEvent() {
 
 /**
  * The registry's `hyperlinkHandler` for one terminal, run with the real
- * `openExternal` and `hyperlinkTitle`; `opened` is what reached the browser.
+ * `openExternal`, `isOpenable`, `hyperlinkTitle`, `fileLinkTarget` and
+ * `fileLinkTitle`;
+ * `opened` is what reached the browser. Since bundle 7 (F2) a local `file:`
+ * hyperlink goes to the editor through `openPathLink`, stood in for here by
+ * `files`, which records what it was asked to open; the machine's name is
+ * not known (`hostname` null). osc8_file_links_headless.test.js runs the
+ * real `openPathLink`.
  */
 function realHandler() {
   const container = fakeContainer();
+  const files = [];
   const make = new Function(
     'openExternal',
+    'isOpenable',
     'hyperlinkTitle',
+    'fileLinkTarget',
+    'fileLinkTitle',
+    'useSystemStore',
+    'openPathLink',
     `${cut('openWebLink')}\n${cut('hyperlinkHandler')}\nreturn hyperlinkHandler;`
-  )(external.openExternal, external.hyperlinkTitle);
-  return { handler: make(container), container };
+  )(
+    external.openExternal,
+    external.isOpenable,
+    external.hyperlinkTitle,
+    terminalLinks.fileLinkTarget,
+    terminalLinks.fileLinkTitle,
+    { getState: () => ({ hostname: null }) },
+    (...args) => files.push(args)
+  );
+  return { handler: make(container, 'tab-hy'), container, files };
 }
 
 /** Run `fn` as the browser build does: a `window` whose `open` is watched, and no Tauri. */
@@ -147,14 +168,21 @@ describe('Hyperlinks: what a terminal does with one', () => {
   test('HY-04: every terminal the app makes has the handler, from the moment it is created', () => {
     const create = registry.slice(registry.indexOf('export function getOrCreateTerminal('));
     const options = create.slice(create.indexOf('new Terminal({'), create.indexOf('});'));
-    assert.match(options, /linkHandler: hyperlinkHandler\(container\),/, 'given to xterm with the rest of its options');
+    // Bundle 7 (F2): a local file: hyperlink opens in the editor, and one that
+    // cannot open writes its notice to this tab, so the handler is given the
+    // tab as well as the element (was `hyperlinkHandler(container)`).
+    assert.match(options, /linkHandler: hyperlinkHandler\(container, tabId\),/, 'given to xterm with the rest of its options');
     assert.ok(create.indexOf('const container = ') < create.indexOf('new Terminal({'), 'on the element made for it');
   });
 
   test('HY-05: a click opens it in the browser through openExternal — http and https, nothing else', async () => {
     await inBrowser(async (opened) => {
-      const { handler } = realHandler();
-      assert.equal(handler.allowNonHttpProtocols, false, 'xterm offers no other scheme as a link at all');
+      const { handler, files } = realHandler();
+      // Bundle 7 (F2, decision Q2): xterm offers a file: hyperlink only when it
+      // offers every scheme (was `false`, which kept every file: link plain
+      // text), so every scheme is offered and the handler decides — still
+      // http and https only to the browser, as the rest of this case checks.
+      assert.equal(handler.allowNonHttpProtocols, true, 'every scheme is offered; the handler decides');
 
       const click = clickEvent();
       handler.activate(click, 'https://example.com/docs');
@@ -167,6 +195,8 @@ describe('Hyperlinks: what a terminal does with one', () => {
       }
       await Promise.resolve();
       assert.equal(opened.length, 1, `opened ${JSON.stringify(opened.slice(1))}`);
+      // Bundle 7 (F2): the local file goes to the editor, the other machine's nowhere.
+      assert.deepEqual(files, [['tab-hy', '/etc/passwd', null, null]]);
     });
   });
 
@@ -214,7 +244,14 @@ describe('Hyperlinks: what a terminal does with one', () => {
   test('HY-07: an address printed as text and a hyperlink open by one rule', () => {
     const provider = cut('registerLinks');
     assert.match(provider, /if \(match\.kind === 'url'\) \{\s*openWebLink\(event, match\.href\);/);
-    assert.match(cut('hyperlinkHandler'), /activate: \(event, uri\) => openWebLink\(event, uri\),/);
+    // Bundle 7 (F2): the handler no longer sends every hyperlink to
+    // openWebLink (was `activate: (event, uri) => openWebLink(event, uri),`).
+    // A web address still opens by the one rule, and a local file by the
+    // one rule a path printed as text opens by (`openPathLink`).
+    const handler = cut('hyperlinkHandler');
+    assert.match(handler, /if \(isOpenable\(uri\)\) \{\s*openWebLink\(event, uri\);/);
+    assert.match(handler, /openPathLink\(tabId, file\.path, file\.line, file\.column\);/);
+    assert.match(provider, /openPathLink\(tabId, resolved, match\.line, match\.column\);/);
     // openWebLink is the one way the registry reaches the browser.
     assert.equal(registry.match(/openExternal\(/g).length, 1, 'a second way to open an address');
     assert.match(cut('openWebLink'), /openExternal\(href\);/);

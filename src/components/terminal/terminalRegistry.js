@@ -61,7 +61,7 @@ import { setTerminalOutputBarrier, tabRunsCmd, useTerminalStore } from '../../st
 import { attachInputGate, setAgentLaunchObserver } from '../../stores/terminalStore.js';
 import { installInputGate, isReadOnly } from '../../lib/readOnly.js';
 import { useEditorStore } from '../../stores/editorStore.js';
-import { linksAtRow, resolveLinkPath } from '../../lib/terminalLinks.js';
+import { fileLinkTarget, fileLinkTitle, linksAtRow, resolveLinkPath } from '../../lib/terminalLinks.js';
 import { createKindLookup } from '../../lib/outputPaths.js';
 import { trackDirectories } from '../../lib/outputContext.js';
 import { createModifierTracker, installRevealLinks } from '../../lib/revealLinks.js';
@@ -72,13 +72,13 @@ import { listenForPrompts, mergeMarks, promptJumpLine, trackPromptMarks } from '
 import { createScanScheduler, noteTerminalInput, trackAgentMessageMarks } from '../../lib/agentMessageMarks.js';
 import { agentRuns } from '../../lib/terminalStatus.js';
 import { submitsLine } from '../../lib/tabActivity.js';
-import { hyperlinkTitle, openExternal } from '../../lib/openExternal.js';
+import { hyperlinkTitle, isOpenable, openExternal } from '../../lib/openExternal.js';
 import { hangulImeFor, installHangulInlineIme } from '../../lib/hangulInlineIme.js';
 import { installImeCompositionGuard } from '../../lib/imeCompositionGuard.js';
 import { installImeTrace } from '../../lib/imeTrace.js';
 import { typingHidden } from '../../lib/secretInput.js';
 import { installTerminalClipboard } from '../../lib/terminalClipboard.js';
-import { installTerminalRightClick } from '../../lib/terminalRightClick.js';
+import { installTerminalRightClick, readClipboard } from '../../lib/terminalRightClick.js';
 import { installPasteWarning, withoutPasteMarkers } from '../../lib/pasteWarning.js';
 import { usePastePromptStore } from '../../stores/pastePromptStore.js';
 import { installModifyOtherKeys } from '../../lib/modifyOtherKeys.js';
@@ -864,6 +864,37 @@ function ensureSettingsSubscriptionStarted() {
       const macOptionIsMeta = macOptionIsMetaFor(state, { mac: isMac });
       for (const entry of instances.values()) if (!entry.disposed) entry.term.options.macOptionIsMeta = macOptionIsMeta;
     }
+    // Draw Bold Text in Bright Colors (bundle 7, F3): set on every open
+    // terminal, nothing recreated and nothing refitted. xterm's RenderService
+    // repaints every row when this option changes, and addon-webgl 0.19 keys
+    // its glyph atlas on it (CharAtlasUtils `configEquals`). That alone left
+    // the WebGL renderer wrong after a live change to off: xterm's
+    // minimum-contrast cache (ThemeService; NexTerm asks for a ratio of 4.5)
+    // is keyed by a cell's colours, not by this option. With the option on,
+    // bold red resolves to bright red, which needs no adjustment, and that
+    // "none" stays cached, so once it was off bold red was drawn as the raw
+    // palette red (204,0,0) instead of the adjusted red a plain red cell gets
+    // (219,70,70). The DOM renderer happened to be right. Re-assigning the
+    // theme, the same colours as a new object, is xterm's public way to clear
+    // that cache; `clearTextureAtlas()` then drops the glyphs addon-webgl had
+    // already drawn from it. Neither is enough alone (BH-05 in
+    // bold_bright_colors_headless.test.js draws it with the real WebGL
+    // renderer). Only on a terminal whose option really changes: like every
+    // theme change in NexTerm, the re-assign also drops colours a program set
+    // with OSC 4/10/11. Terminals that shared one theme object (as
+    // `applyShownTerminalTheme` hands it out) share its one copy.
+    if (state.terminalBoldBrightColors !== prevState.terminalBoldBrightColors) {
+      const bright = state.terminalBoldBrightColors !== false;
+      const copies = new Map();
+      for (const entry of instances.values()) {
+        if (entry.disposed || entry.term.options.drawBoldTextInBrightColors === bright) continue;
+        entry.term.options.drawBoldTextInBrightColors = bright;
+        const theme = entry.term.options.theme;
+        if (!copies.has(theme)) copies.set(theme, { ...theme });
+        entry.term.options.theme = copies.get(theme);
+        entry.term.clearTextureAtlas();
+      }
+    }
   });
 }
 
@@ -916,20 +947,14 @@ function registerLinks(term, tabId) {
               return;
             }
             event?.preventDefault?.();
-            const tab = useTerminalStore.getState().tabs.find((t) => t.id === tabId);
+            const tab = useTerminalStore.getState().tabs?.find((t) => t.id === tabId);
             const editor = useEditorStore.getState();
             // Null when there is nothing to resolve against, or when the path
             // is on another machine: opening one signs in to that machine,
             // and the backend would do so before it refused the read.
             const resolved = resolveLinkPath(match.path, tab?.cwd || editor.rootPath);
             if (!resolved) return;
-            // A path a tool printed may not exist, may sit outside the
-            // workspace the backend confines reads to, or may have been
-            // deleted since it was printed. Say so in the terminal and carry
-            // on — a click that cannot land must not take the window down.
-            editor.openFileAt(resolved, match.line, match.column).catch(() => {
-              writeNotice(tabId, `could not open ${resolved}`);
-            });
+            openPathLink(tabId, resolved, match.line, match.column);
           },
         }))
       );
@@ -1022,6 +1047,28 @@ function openWebLink(event, href) {
 }
 
 /**
+ * What a click on a file in the output does — the same whichever way the
+ * output made it one: a `path:line` printed as text (`registerLinks`, once
+ * resolved against the tab's directory) or a program's OSC 8 `file://`
+ * hyperlink (`hyperlinkHandler`, once `fileLinkTarget` has taken it as a
+ * file on this machine). It opens in NexTerm's own editor, at the line and
+ * column when there are any — never through the operating system.
+ *
+ * A path a tool printed may not exist, may be a folder, may sit outside the
+ * workspace the backend confines reads to, or may have been deleted since it
+ * was printed; the editor's read refuses all of them. Say so in the terminal
+ * and carry on — a click that cannot land must not take the window down.
+ */
+function openPathLink(tabId, path, line, column) {
+  const failed = () => writeNotice(tabId, `could not open ${path}`);
+  try {
+    Promise.resolve(useEditorStore.getState().openFileAt(path, line, column)).catch(failed);
+  } catch {
+    failed();
+  }
+}
+
+/**
  * xterm's handler for OSC 8 hyperlinks — text a program has made a link,
  * `ESC ] 8 ; ; <address> ST <text> ESC ] 8 ; ; ST`: `ls --hyperlink`, gcc's
  * diagnostics, delta, the links OpenCode and Claude Code print.
@@ -1029,22 +1076,49 @@ function openWebLink(event, href) {
  * With no handler xterm opens one itself, with `window.confirm` and then
  * `window.open`: a dialog of the webview's, then the page handed to the
  * webview rather than to the browser. Here it opens on the same click, and
- * the same way, as every other link in the terminal (`openWebLink`).
+ * the same way, as every other link in the terminal.
+ *
+ * xterm offers a hyperlink of every scheme or of http and https only
+ * (`allowNonHttpProtocols`), nothing in between, and a `file://` hyperlink
+ * — what `ls --hyperlink` prints — is only offered with every scheme. So
+ * every scheme is offered, and this decides, on the click:
+ *
+ *   - http and https (`isOpenable`) go to the browser as every web address
+ *     in the terminal does (`openWebLink`, through openExternal);
+ *   - `file:` goes to the editor (`openPathLink`) only when `fileLinkTarget`
+ *     takes it as a file on THIS machine — an empty host, `localhost` or the
+ *     machine's own name (`hostname`, from the backend once at startup; null
+ *     before that, and then only the first two) — and is never handed to the
+ *     operating system: on Windows a `file://` naming a share on another
+ *     machine signs in to that machine when opened;
+ *   - anything else — `javascript:`, `mailto:`, `vscode:`, a `file://` to
+ *     another host — does nothing at all.
  *
  * What a hyperlink shows is not where it goes, so while the pointer is on one
- * the terminal's tooltip says where (`hyperlinkTitle`). And only http and
- * https are links at all: xterm drops every other scheme before offering one
- * — `allowNonHttpProtocols` is stated here rather than left to its default —
- * so a `file://` hyperlink, which on Windows can name a share on another
- * machine that opening would sign in to, stays plain text; `openExternal`
- * would refuse it anyway.
+ * the terminal's tooltip says where: the address as the browser would get it
+ * (`hyperlinkTitle`), or the decoded local path a file link opens
+ * (`fileLinkTitle`: past HYPERLINK_TITLE_LIMIT characters only its end, the
+ * file's name, with an ellipsis in front). One that does nothing gets no
+ * tooltip. xterm still underlines it, as it underlines
+ * every hyperlink it offers; the tooltip is the one thing this can withhold,
+ * and naming a place the click will not go would be the misleading part.
  */
-function hyperlinkHandler(container) {
+function hyperlinkHandler(container, tabId) {
+  const fileOf = (uri) => fileLinkTarget(uri, { hostname: useSystemStore.getState().hostname });
   return {
-    allowNonHttpProtocols: false,
-    activate: (event, uri) => openWebLink(event, uri),
+    allowNonHttpProtocols: true,
+    activate: (event, uri) => {
+      if (isOpenable(uri)) {
+        openWebLink(event, uri);
+        return;
+      }
+      const file = fileOf(uri);
+      if (!file) return;
+      event?.preventDefault?.();
+      openPathLink(tabId, file.path, file.line, file.column);
+    },
     hover: (_event, uri) => {
-      const title = hyperlinkTitle(uri);
+      const title = hyperlinkTitle(uri) ?? fileLinkTitle(fileOf(uri)?.path);
       if (title) container.title = title;
     },
     leave: () => container.removeAttribute('title'),
@@ -1454,8 +1528,13 @@ export function getOrCreateTerminal(tabId, { sessionId, onData } = {}) {
     // ⌥ as Meta (Esc and the key) when Use Option as Meta is on, macOS only;
     // xterm's default, false, otherwise. See optionAsMeta.js.
     macOptionIsMeta: macOptionIsMetaFor(settingsState, { mac: isMac }),
-    // A program's OSC 8 hyperlinks open as the terminal's other links do.
-    linkHandler: hyperlinkHandler(container),
+    // Bold in the eight basic colours drawn bright (xterm's default, true)
+    // unless Draw Bold Text in Bright Colors is off. Only a real `false`
+    // turns it off, so a missing value keeps today's look.
+    drawBoldTextInBrightColors: settingsState.terminalBoldBrightColors !== false,
+    // A program's OSC 8 hyperlinks open as the terminal's other links do: a
+    // web address in the browser, a file on this machine in the editor.
+    linkHandler: hyperlinkHandler(container, tabId),
   });
   // The read-only gate (bundle 4, A3): told by xterm which `onData` chunk is
   // the user's, before any other listener hears it — so this comes before
@@ -1634,9 +1713,29 @@ export function getOrCreateTerminal(tabId, { sessionId, onData } = {}) {
     useTerminalStore.getState().noteReadOnlyInput?.(tabId);
     return true;
   };
+  // Files copied in Finder or Explorer paste as their paths, as a drop of
+  // them writes them: for this tab's shell (`shellPathOf`, as the drop and
+  // the reveal links ask it), with a notice for any left out. Settings ▸
+  // Terminal ▸ Paste Copied Files as Paths, read at every paste. Both the
+  // right-click and the browser's paste below use it — src/lib/pasteFiles.js.
+  const pasteFilesAsPaths = {
+    enabled: () => useSettingsStore.getState().terminalPasteFilesAsPaths !== false,
+    shell: () => {
+      const system = useSystemStore.getState();
+      const tab = useTerminalStore.getState().tabs?.find((t) => t.id === tabId);
+      const shellPath = shellPathOf(tab, {
+        defaultShell: useSettingsStore.getState().terminalDefaultShell,
+        systemShell: system.defaultShell,
+      });
+      return { shellPath, platform: system.os };
+    },
+    notice: (message) => writeNotice(tabId, message),
+    read: readClipboard,
+  };
   installTerminalRightClick(term, container, {
     settings: useSettingsStore,
     refuse: refusePaste,
+    files: pasteFilesAsPaths,
     isFindOpen: () => {
       const find = useTerminalStore.getState().find;
       return Boolean(find?.open && find?.tabId === tabId);
@@ -1656,6 +1755,8 @@ export function getOrCreateTerminal(tabId, { sessionId, onData } = {}) {
     settings: useSettingsStore,
     // A read-only terminal's paste: refused, never asked about (readOnly.js).
     refuse: refusePaste,
+    // A paste whose types list 'Files': their paths, when the setting is on.
+    files: pasteFilesAsPaths,
     ask: (question) => usePastePromptStore.getState().ask(tabId, question),
     withdraw: () => usePastePromptStore.getState().withdraw(tabId),
   });
@@ -2239,7 +2340,7 @@ function allMarks(entry) {
 
 /** Whether NexTerm believes Claude Code runs in `tabId`'s terminal (`agentRuns`, the agent record agentDone goes by). */
 function claudeRunsIn(tabId) {
-  const tab = useTerminalStore.getState().tabs.find((t) => t.id === tabId);
+  const tab = useTerminalStore.getState().tabs?.find((t) => t.id === tabId);
   return Boolean(tab) && tab.agent?.kind === 'claude' && agentRuns(tab);
 }
 

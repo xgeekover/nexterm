@@ -546,6 +546,60 @@ describe('Settings: bundle 2 rows', () => {
   });
 });
 
+describe('Settings: Draw Bold Text in Bright Colors (bundle 7, F3)', () => {
+  test('SW-B7-01: one checkbox row in Terminal on every platform, right after Color Theme, on by default, saying what it changes', async () => {
+    const buildItems = await exported('buildItems');
+    const { SETTINGS_DEFAULTS } = await import('../../src/stores/settingsStore.js');
+    for (const mac of [true, false]) {
+      const items = buildItems('', [], '', null, { mac });
+      const rows = items.filter((r) => r.key === 'terminalBoldBrightColors' || r.id === 'terminalBoldBrightColors');
+      assert.equal(rows.length, 1, `one row for the setting (mac: ${mac})`);
+      const [row] = rows;
+      assert.deepEqual(
+        [row.id, row.section, row.key, row.control, row.title, row.settingKey],
+        ['terminalBoldBrightColors', 'terminal', 'terminalBoldBrightColors', 'checkbox', 'Draw Bold Text in Bright Colors', 'terminal.integrated.drawBoldTextInBrightColors']
+      );
+      const ids = items.map((r) => r.id);
+      assert.equal(ids.indexOf('terminalBoldBrightColors'), ids.indexOf('terminalTheme') + 1, 'beside the colours');
+      for (const words of [/eight basic colors/, /bold red as bright red/, /Disabled: bold text keeps its own color/, /every open terminal at once/]) {
+        assert.match(row.description, words);
+      }
+    }
+    assert.equal(SETTINGS_DEFAULTS.terminalBoldBrightColors, true);
+    // The window hands the row its value.
+    const src = readFileSync(new URL('../../src/components/common/SettingsWindow.jsx', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+    assert.match(src, /const terminalBoldBrightColors = useSettingsStore\(\(s\) => s\.terminalBoldBrightColors\);/);
+    assert.match(src, /const values = \{[^}]*\n    terminalBoldBrightColors,\n/);
+  });
+});
+
+describe('Settings: Paste Copied Files as Paths (bundle 7, F7)', () => {
+  test('SW-B7-02: one checkbox row in Terminal on every platform, right after Multi-Line Paste Warning, on by default, saying what it does and what off means', async () => {
+    const buildItems = await exported('buildItems');
+    const { SETTINGS_DEFAULTS } = await import('../../src/stores/settingsStore.js');
+    for (const mac of [true, false]) {
+      const items = buildItems('', [], '', null, { mac });
+      const rows = items.filter((r) => r.key === 'terminalPasteFilesAsPaths' || r.id === 'terminalPasteFilesAsPaths');
+      assert.equal(rows.length, 1, `one row for the setting (mac: ${mac})`);
+      const [row] = rows;
+      assert.deepEqual(
+        [row.id, row.section, row.key, row.control, row.title, row.settingKey],
+        ['terminalPasteFilesAsPaths', 'terminal', 'terminalPasteFilesAsPaths', 'checkbox', 'Paste Copied Files as Paths', 'terminal.integrated.pasteFilesAsPaths']
+      );
+      const ids = items.map((r) => r.id);
+      assert.equal(ids.indexOf('terminalPasteFilesAsPaths'), ids.indexOf('terminalMultiLinePasteWarning') + 1, 'beside the other paste settings');
+      for (const words of [/Finder or Explorer/, /exactly as when you drop them/, /instead of the clipboard's text/, /left out, and the terminal says so/, /Disabled: a paste is text, as before/]) {
+        assert.match(row.description, words);
+      }
+    }
+    assert.equal(SETTINGS_DEFAULTS.terminalPasteFilesAsPaths, true);
+    // The window hands the row its value.
+    const src = readFileSync(new URL('../../src/components/common/SettingsWindow.jsx', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+    assert.match(src, /const terminalPasteFilesAsPaths = useSettingsStore\(\(s\) => s\.terminalPasteFilesAsPaths\);/);
+    assert.match(src, /const values = \{[^}]*\n    terminalPasteFilesAsPaths,\n/);
+  });
+});
+
 describe('Settings: Show CPU and Memory (bundle 4, B8)', () => {
   test('SW-B8-01: one checkbox row in the terminal section, right after Sort by Attention, off by default, saying what it measures and when', async () => {
     const buildItems = await exported('buildItems');

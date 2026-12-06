@@ -21,6 +21,10 @@
  *     is what Ctrl+V sends for an image-only clipboard too (the browser's
  *     paste event carries no text), and OpenCode (measured) reads it as
  *     "attach the image on the clipboard";
+ *   - files copied in Finder or Explorer paste as their paths, written for
+ *     the tab's shell as a drop of them is, and ahead of the clipboard's
+ *     text — Settings ▸ Terminal ▸ Paste Copied Files as Paths, on unless
+ *     turned off (bundle 7, F7; src/lib/pasteFiles.js). Off, the text;
  *   - xterm hears nothing of it: no mouse report reaches a program that
  *     tracks the mouse (OpenCode, Claude Code, vim), no word is selected, no
  *     link opens, no context menu appears. Full-screen programs included —
@@ -41,7 +45,8 @@
  *     `rightClickAction` (what one press does);
  *   - the clipboard: `readClipboard` asks the backend (`clipboard_read`,
  *     src-tauri/src/commands/clipboard.rs, which says why not the webview)
- *     and `pasteClipboard` hands the answer to xterm;
+ *     and `pasteClipboard` hands the answer to xterm — files as paths first
+ *     (src/lib/pasteFiles.js);
  *   - `installTerminalRightClick`, the binding: capture-phase listeners on the
  *     terminal's container, as hangulInlineIme.js has them, so a handled
  *     click is stopped before xterm's own listeners — on its element, inside
@@ -54,6 +59,7 @@ import { invoke } from './ipc.js';
 import { currentPlatform, copyTerminalSelection, hasVisibleSelection } from './terminalClipboard.js';
 import { hangulImeFor } from './hangulInlineIme.js';
 import { pasteWarningFor, withoutPasteMarkers } from './pasteWarning.js';
+import { clipboardFiles, filePasteNow, pasteFilePaths } from './pasteFiles.js';
 
 /** The values the setting takes. Anything else acts as 'default'. */
 export const RIGHT_CLICK_BEHAVIORS = Object.freeze(['copyPaste', 'default']);
@@ -91,8 +97,9 @@ export function rightClickAction(event, { behavior = 'default', hasSelection = f
 }
 
 /**
- * What the clipboard holds, as `{ text, image }`: its text ('' when it holds
- * none) and whether an image is on it. Read by the backend, not the webview —
+ * What the clipboard holds, as `{ text, image, files }`: its text ('' when it
+ * holds none), whether an image is on it, and the paths of the files on it
+ * (bundle 7, F7 — [] when none). Read by the backend, not the webview —
  * src-tauri/src/commands/clipboard.rs says why. Rejects when the clipboard
  * cannot be read.
  */
@@ -101,14 +108,21 @@ export async function readClipboard({ invoke: call = invoke } = {}) {
   return {
     text: typeof answer?.text === 'string' ? answer.text : '',
     image: answer?.has_image === true,
+    files: clipboardFiles(answer?.files),
   };
 }
 
 /**
  * Paste what the clipboard holds into `term`, as Ctrl+V would. Returns what
- * went: 'text', 'held', 'image' or 'nothing'. `returnFocusTo` is what had the
- * keyboard before the right-click took it: Cancel on the question gives it
- * back there.
+ * went: 'files', 'text', 'held', 'image' or 'nothing'. `returnFocusTo` is what
+ * had the keyboard before the right-click took it: Cancel on the question
+ * gives it back there.
+ *
+ * Files come first when `filesAsPaths` — `{ shellPath, platform, notice }`
+ * from `filePasteNow`, null with the setting off — is given: their paths go
+ * in as a drop of them would (`pasteFilePaths`, src/lib/pasteFiles.js), never
+ * held, and the clipboard's text and image are not pasted. Without it, or
+ * with no files, the rest of this is what a paste always was.
  *
  * Text goes through xterm's own `paste`, the function Ctrl+V's paste event
  * ends in: line breaks become `\r` and the text is bracketed when the program
@@ -126,7 +140,12 @@ export async function readClipboard({ invoke: call = invoke } = {}) {
  * Bracketed paste's markers never go in with the text — one inside it would
  * end the bracket early (src/lib/pasteWarning.js).
  */
-export function pasteClipboard(term, { text = '', image = false } = {}, { returnFocusTo = null } = {}) {
+export function pasteClipboard(
+  term,
+  { text = '', image = false, files = [] } = {},
+  { returnFocusTo = null, filesAsPaths = null } = {}
+) {
+  if (filesAsPaths && Array.isArray(files) && files.length > 0) return pasteFilePaths(term, files, filesAsPaths);
   if (typeof text === 'string' && text) {
     if (pasteWarningFor(term)?.hold(text, { returnFocusTo })) return 'held';
     const clean = withoutPasteMarkers(text);
@@ -157,12 +176,13 @@ const installed = new WeakMap();
 
 /** The DOM side, as an xterm addon so it is disposed with its terminal. */
 class TerminalRightClickAddon {
-  constructor(container, { behavior, isFindOpen, read, refuse = () => false }) {
+  constructor(container, { behavior, isFindOpen, read, refuse = () => false, files = null }) {
     this._container = container;
     this._behavior = behavior;
     this._isFindOpen = isFindOpen;
     this._read = read;
     this._refuse = refuse;
+    this._files = files;
     this._term = null;
     /**
      * The handled press whose other events are still to come: its release,
@@ -313,7 +333,9 @@ class TerminalRightClickAddon {
         // does ahead of any key composing cannot absorb — the paste follows
         // what was typed.
         hangulImeFor(term)?.flush();
-        pasteClipboard(term, contents, { returnFocusTo });
+        // Paste Copied Files as Paths, read now: a change applies to the
+        // next paste.
+        pasteClipboard(term, contents, { returnFocusTo, filesAsPaths: filePasteNow(this._files) });
       })
       .catch((err) => console.warn('[Terminal] a right-click could not paste the clipboard:', err));
   }
@@ -359,11 +381,21 @@ class TerminalRightClickAddon {
  * the clipboard; the suites hand in their own. `refuse()` says whether the
  * terminal takes no paste now (read-only) and says why itself: a right-click
  * paste then reads nothing and pastes nothing; its copy still works.
+ * `files` is how files on the clipboard are pasted — `{ enabled, shell,
+ * notice }`, see `filePasteNow` in src/lib/pasteFiles.js; absent, they are
+ * not, and the text pastes as it always did.
  */
 export function installTerminalRightClick(
   term,
   container,
-  { settings = null, platform = currentPlatform(), isFindOpen = () => false, read = readClipboard, refuse = () => false } = {}
+  {
+    settings = null,
+    platform = currentPlatform(),
+    isFindOpen = () => false,
+    read = readClipboard,
+    refuse = () => false,
+    files = null,
+  } = {}
 ) {
   if (!term || !container) return null;
   const existing = installed.get(term);
@@ -379,7 +411,7 @@ export function installTerminalRightClick(
       return false;
     }
   };
-  const addon = new TerminalRightClickAddon(container, { behavior, isFindOpen: findOpen, read, refuse });
+  const addon = new TerminalRightClickAddon(container, { behavior, isFindOpen: findOpen, read, refuse, files });
   if (typeof term.loadAddon === 'function') term.loadAddon(addon);
   else addon.activate(term);
   installed.set(term, addon);

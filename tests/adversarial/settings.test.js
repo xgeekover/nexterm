@@ -54,6 +54,8 @@ const SETTINGS_KEYS = [
   'terminalMouseReporting',
   'terminalRightClick',
   'terminalMultiLinePasteWarning',
+  // Bundle 7, F7: files on the clipboard paste as their paths (on).
+  'terminalPasteFilesAsPaths',
   'terminalAutoReplyBatchJob',
   // Edited by a multi-line field of its own (a 'textarea' control): the
   // JSON of the user's own commands (stage 5, spec D8).
@@ -80,6 +82,8 @@ const SETTINGS_KEYS = [
   // Option as Meta (A7).
   'terminalMacEditingKeys',
   'terminalOptionAsMeta',
+  // Bundle 7, F3: bold text in the eight basic colours drawn bright (on).
+  'terminalBoldBrightColors',
   // Bundle 4, A1: the kitty keyboard protocol's first flag (on).
   'terminalKittyKeyboard',
   // Bundle 2, A8: programs putting text on the clipboard with OSC 52 (off).
@@ -160,6 +164,7 @@ describe('Settings store: setSetting / resetSettings contract', () => {
       terminalMouseReporting: false,
       terminalMacEditingKeys: false,
       terminalOptionAsMeta: true,
+      terminalBoldBrightColors: false,
       terminalKittyKeyboard: false,
       terminalOsc52Write: true,
       terminalProgramNotifications: false,
@@ -172,6 +177,7 @@ describe('Settings store: setSetting / resetSettings contract', () => {
       // value this platform does not start with.
       terminalRightClick: S.getState().settingsDefaults.terminalRightClick === 'copyPaste' ? 'default' : 'copyPaste',
       terminalMultiLinePasteWarning: 'never',
+      terminalPasteFilesAsPaths: false,
       terminalAutoReplyBatchJob: false,
       terminalUserCommands: '{ "version": 1, "commands": [] }',
       filesEnableTrash: false,
@@ -1036,6 +1042,56 @@ describe('Only what the user changed is saved', () => {
       assert.deepEqual(saved(), { terminalFontSize: 14 }, 'put back to its default, it stays in storage');
       writtenByAnOlderRelease({ terminalRestoreScrollback: 'no' });
       assert.equal((await launch()).useSettingsStore.getState().terminalRestoreScrollback, true, 'a value of the wrong type was trusted');
+    })
+  );
+
+  test(
+    'SET-38: Draw Bold Text in Bright Colors is on by default and is saved only once turned off \u2014 and off is read back (bundle 7, F3)',
+    withOwnStorage(async () => {
+      const store = (await launch()).useSettingsStore;
+      assert.equal(store.getState().settingsDefaults.terminalBoldBrightColors, true, 'on by default: today\'s look');
+      assert.equal(store.getState().terminalBoldBrightColors, true);
+      store.getState().setSetting('terminalFontSize', 14);
+      assert.equal('terminalBoldBrightColors' in saved(), false, 'the default was written to storage');
+      store.getState().setSetting('terminalBoldBrightColors', false);
+      assert.deepEqual(saved(), { terminalFontSize: 14, terminalBoldBrightColors: false });
+      const next = (await launch()).useSettingsStore;
+      assert.equal(next.getState().terminalBoldBrightColors, false, 'turned off, and off again at the next start');
+      next.getState().setSetting('terminalBoldBrightColors', true);
+      assert.deepEqual(saved(), { terminalFontSize: 14 }, 'put back to its default, it leaves storage');
+      for (const odd of ['no', 0, null, 'false', {}]) {
+        writtenByAnOlderRelease({ terminalBoldBrightColors: odd });
+        assert.equal(
+          (await launch()).useSettingsStore.getState().terminalBoldBrightColors,
+          true,
+          `a value of the wrong type was trusted: ${JSON.stringify(odd)}`
+        );
+      }
+    })
+  );
+
+  test(
+    'SET-39: Paste Copied Files as Paths is on by default and is saved only once turned off \u2014 and off is read back (bundle 7, F7)',
+    withOwnStorage(async () => {
+      const store = (await launch()).useSettingsStore;
+      assert.equal(store.getState().settingsDefaults.terminalPasteFilesAsPaths, true, 'on by default: the user\'s decision Q3');
+      assert.equal(store.getState().terminalPasteFilesAsPaths, true);
+      store.getState().setSetting('terminalFontSize', 14);
+      assert.equal('terminalPasteFilesAsPaths' in saved(), false, 'the default was written to storage');
+      store.getState().setSetting('terminalPasteFilesAsPaths', false);
+      assert.deepEqual(saved(), { terminalFontSize: 14, terminalPasteFilesAsPaths: false });
+      const next = (await launch()).useSettingsStore;
+      assert.equal(next.getState().terminalPasteFilesAsPaths, false, 'turned off, and off again at the next start');
+      next.getState().setSetting('terminalPasteFilesAsPaths', true);
+      assert.deepEqual(saved(), { terminalFontSize: 14 }, 'put back to its default, it leaves storage');
+      for (const odd of ['no', 0, null, 'false', {}]) {
+        writtenByAnOlderRelease({ terminalPasteFilesAsPaths: odd });
+        assert.equal(
+          (await launch()).useSettingsStore.getState().terminalPasteFilesAsPaths,
+          true,
+          `a value of the wrong type was trusted: ${JSON.stringify(odd)}`
+        );
+      }
     })
   );
 

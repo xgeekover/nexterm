@@ -953,6 +953,8 @@ describe('AGENT SESSIONS menus: items, reasons, questions, palette (F25-F30)', (
           assert.ok(shown.leaves.find((l) => l.id === paneB.id).tabIds.includes(created.id), 'in the launcher’s pane');
           assert.ok(!shown.leaves.find((l) => l.id === paneA.id).tabIds.includes(created.id), 'not in the active one');
           assert.equal(since().filter((c) => c.command === 'pty_spawn').length, 1, 'one shell started');
+          // Typed into on its own, so started as such (P1, `auto_typed`).
+          assert.equal(since().find((c) => c.command === 'pty_spawn').args.auto_typed, true, 'the agent terminal is spawned auto_typed');
           assert.deepEqual(since().filter((c) => c.command === 'pty_write'), [], 'nothing typed before its prompt');
           await prompt(tabById(created.id));
           await until(() => since().some((c) => c.command === 'pty_write'), 'the agent line');
@@ -968,6 +970,9 @@ describe('AGENT SESSIONS menus: items, reasons, questions, palette (F25-F30)', (
           assert.deepEqual(resumed, [[KEY, { paneId: paneB.id, groupId }]], 'resumeFromHistory with the key and the pane');
           await until(() => T.getState().tabs.some((t) => !tabsBefore2.has(t.id) && t.sessionId), 'the resumed terminal');
           const opened = T.getState().tabs.find((t) => !tabsBefore2.has(t.id));
+          const resumeSpawns = since().filter((c) => c.command === 'pty_spawn');
+          assert.equal(resumeSpawns.length, 2, 'one more shell, for the resume');
+          assert.deepEqual([resumeSpawns[1].args.strict_cwd, resumeSpawns[1].args.auto_typed], [true, true], 'in its folder, and auto_typed (P1)');
           shown = leavesOnScreen();
           assert.ok(shown.leaves.find((l) => l.id === paneB.id).tabIds.includes(opened.id), 'the terminal opened in that pane');
           assert.ok(!shown.leaves.find((l) => l.id === paneA.id).tabIds.includes(opened.id));

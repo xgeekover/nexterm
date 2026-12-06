@@ -36,20 +36,27 @@ pub fn pty_spawn(
     // shell gets CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 when it inherits no
     // such variable (src/pty/manager.rs). Absent means on.
     claude_normal_screen: Option<bool>,
+    // Quiet start (bundle 7, P1): true when NexTerm will type into this shell
+    // on its own — a new agent, a startup command, a resume — so it also gets
+    // DISABLE_AUTO_UPDATE=true, unless inherited, and Oh My Zsh's update
+    // question cannot eat what is typed (src/pty/manager.rs,
+    // `quiet_start_names`). Absent means false: a plain terminal.
+    auto_typed: Option<bool>,
 ) -> Result<PtySessionInfo, String> {
     let claude_normal_screen = claude_normal_screen != Some(false);
+    let auto_typed = auto_typed == Some(true);
     if strict_cwd != Some(true) {
         let cwd = state
             .workspace
             .spawn_dir(cwd.as_deref())
             .to_string_lossy()
             .to_string();
-        return state.pty_manager.spawn(app, cols, rows, Some(cwd), shell, claude_normal_screen);
+        return state.pty_manager.spawn(app, cols, rows, Some(cwd), shell, claude_normal_screen, auto_typed);
     }
     let dir = state.workspace.strict_spawn_dir(cwd.as_deref())?;
     let info = state
         .pty_manager
-        .spawn(app, cols, rows, Some(dir.to_string_lossy().to_string()), shell, claude_normal_screen)?;
+        .spawn(app, cols, rows, Some(dir.to_string_lossy().to_string()), shell, claude_normal_screen, auto_typed)?;
     // The manager starts the shell without a directory when the one given is
     // no longer one by then, and says so with no `cwd`.
     if info.cwd.is_none() {

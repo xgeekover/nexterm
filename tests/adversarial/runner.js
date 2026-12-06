@@ -120,6 +120,9 @@ import './output_context.test.js';
 import './reveal_links.test.js';
 import './reveal_links_headless.test.js';
 import './paste_warning.test.js';
+// Bundle 7, F7: files copied in Finder or Explorer paste as their paths (right-click, the browser's paste with 'Files', the setting, read-only); PF-99 tears down.
+// Here, not at the end: like paste_warning above, it imports @xterm/headless statically, before later files register the module hooks that turn `@xterm/*` into test doubles.
+import './paste_files.test.js';
 import './batch_job_reply.test.js';
 import './explorer_trash.test.js';
 import './explorer_row_menu.test.js';
@@ -249,6 +252,14 @@ import './webgl_hidden_release_headless.test.js';
 // The Windows IME composition guard, rule by rule, against an xterm 6.0.0 stand-in (IG-*), and the opt-in IME trace (IT-*; its last case turns it off and empties it) — T-20261205-073945-8a18.
 import './ime_composition_guard.test.js';
 import './ime_trace.test.js';
+// auto_typed on the shells NexTerm types into on its own, and only those (bundle 7, P1: Oh My Zsh's update question eats the first typed character); ATS-99 tears down.
+import './auto_typed_spawn.test.js';
+// Draw Bold Text in Bright Colors (bundle 7, F3): the setting on new and live terminals, SGR 1;31 in @xterm/headless (loaded long before, by agent_message_marks), the renderers' redraw hooks; BB-99 tears down.
+import './bold_bright_colors.test.js';
+// OSC 8 file: hyperlinks open in the editor (bundle 7, F2): the handler on what @xterm/headless stored (OX-*), then real xterm 6 clicked in headless Chromium (OL-*; OL-99 tears down).
+import './osc8_file_links_headless.test.js';
+// Draw Bold Text in Bright Colors as drawn (bundle 7, F3; AC-F3-3): SGR 1;31 in real xterm 6's DOM renderer under headless Chromium, per setting value and after a live toggle (BH-*; BH-99 tears down).
+import './bold_bright_colors_headless.test.js';
 
 async function run() {
   console.log('====================================================');

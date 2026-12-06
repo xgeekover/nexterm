@@ -106,9 +106,14 @@ windows-sys = { version = "0.59", features = [
 # takes for an application. NSURL's resource values keep the saved scrollback
 # out of Time Machine (src/scrollback.rs); `NSURL`, `NSValue` and `NSError`
 # are enabled in the tree already (tao, wry), so they cost no build time.
+# The files on the pasteboard (bundle 7, F7: paste copied files as paths) are
+# read as NSURLs with an options dictionary (`NSDictionary`, NSNumber from
+# `NSValue`); objc2-app-kit's `NSPasteboard` feature enables `NSDictionary`
+# already, so naming it here adds no code and no crate — Cargo.lock is
+# unchanged.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSError", "NSString", "NSURL", "NSValue"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSError", "NSString", "NSURL", "NSValue"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard", "NSWorkspace"] }
 
 # The control API's timeouts are tested on tokio's paused clock

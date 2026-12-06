@@ -174,6 +174,12 @@ pub struct SystemInfo {
     /// from one that wraps natively.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub os_build: Option<u32>,
+    /// This machine's own name (gethostname; COMPUTERNAME on Windows). A
+    /// program's OSC 8 `file://<host>/path` hyperlink opens in the editor only
+    /// when its host is empty, `localhost` or this name (terminalLinks.js
+    /// `fileLinkTarget`); asked once at startup, so a hover never waits on IPC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hostname: Option<String>,
 }
 
 #[cfg(test)]
@@ -226,10 +232,13 @@ mod tests {
             arch: Some("aarch64".to_string()),
             app_version: Some("0.1.0".to_string()),
             os_build: None,
+            hostname: None,
         };
         let json = serde_json::to_string(&sys).unwrap();
         assert!(json.contains("\"os\":\"macos\""));
         assert!(json.contains("\"default_shell\":\"/bin/zsh\""));
+        // Left out when unknown, like the other optional fields.
+        assert!(!json.contains("hostname"));
     }
 
     #[test]

@@ -2894,8 +2894,16 @@ export const useTerminalStore = create((set, get, api) => {
    * `strictCwd`: in `cwd` or not at all — no fallback here, and the backend
    * asked for none (`pty_spawn`'s `strict_cwd`); null when it cannot start
    * there. Only a resume from the agent session history asks this.
+   *
+   * `autoTyped`: NexTerm will type into this shell on its own once it is up
+   * (an agent's start or resume line, a startup or project command). The
+   * backend then also sets DISABLE_AUTO_UPDATE (`pty_spawn`'s `auto_typed`,
+   * `quiet_start_names` in src-tauri/src/pty/manager.rs): Oh My Zsh's update
+   * question reads one key while .zshrc runs, before the first prompt, and
+   * would eat the first character of the typed line. Only those shells: a
+   * terminal the user types into keeps its update checks.
    */
-  const spawnTab = async (title = null, cwd = null, shell = null, { strictCwd = false } = {}) => {
+  const spawnTab = async (title = null, cwd = null, shell = null, { strictCwd = false, autoTyped = false } = {}) => {
     // A terminal asked for while the store is starting — the empty pane's New
     // Terminal, a shortcut, the menu — is made once the start is over. Made
     // beside it, it was dropped when the restore put its layout in place, its
@@ -2915,7 +2923,9 @@ export const useTerminalStore = create((set, get, api) => {
       // A profile picked for THIS terminal wins over the default setting.
       // `resolve_shell` takes a name or a path, so a profile is just a spec.
       const shellSpec = shell || useSettingsStore.getState().terminalDefaultShell;
-      const spawnAt = (dir) => spawnPty({ cols: 80, rows: 24, cwd: dir, shell: shellSpec });
+      // Sent only when set, as `strict_cwd` is: absent is false to the backend.
+      const typedArg = autoTyped === true ? { auto_typed: true } : {};
+      const spawnAt = (dir) => spawnPty({ cols: 80, rows: 24, cwd: dir, shell: shellSpec, ...typedArg });
 
       let ptySession;
       try {
@@ -2926,7 +2936,7 @@ export const useTerminalStore = create((set, get, api) => {
           throw new Error(`not a folder a terminal can start in: ${cwd}`);
         }
         ptySession = await (strictCwd
-          ? spawnPty({ cols: 80, rows: 24, cwd: startDir, shell: shellSpec, strict_cwd: true })
+          ? spawnPty({ cols: 80, rows: 24, cwd: startDir, shell: shellSpec, strict_cwd: true, ...typedArg })
           : spawnAt(startDir));
       } catch (err) {
         // A directory can exist and still refuse the shell — no permission to
@@ -3932,11 +3942,12 @@ export const useTerminalStore = create((set, get, api) => {
     const spawned = [];
     const startups = [];
     for (const saved of entry.tabs) {
-      const tab = await spawnTab(saved.title, saved.cwd);
+      const command = startupCommandOf(saved);
+      // A slot with a command is typed into on its own (`autoTyped`, P1).
+      const tab = await spawnTab(saved.title, saved.cwd, null, { autoTyped: Boolean(command) });
       if (!tab) continue;
       spawned.push(tab);
       if (saved.slotId) bySlot.set(saved.slotId, tab.id);
-      const command = startupCommandOf(saved);
       if (command) startups.push({ tabId: tab.id, command });
     }
     if (spawned.length === 0) return null;
@@ -4099,14 +4110,18 @@ export const useTerminalStore = create((set, get, api) => {
       if (!savedTab || !savedTab.id || !referenced.has(savedTab.id)) continue;
       // Layouts saved by older builds carry `\\?\D:\…` paths; show and use the plain form.
       const wantedCwd = withoutVerbatimPrefix(savedTab.cwd) || rootPath;
+      // A terminal that will offer its agent back is typed into on a click
+      // that can come while Oh My Zsh's update question is up (`spawnTab`'s
+      // `autoTyped`, P1); a plain one is not.
+      const typedArg = serializeAgent(savedTab.agent) ? { auto_typed: true } : {};
 
       let ptySession;
       try {
-        ptySession = await spawnPty({ cols: 80, rows: 24, cwd: wantedCwd, shell });
+        ptySession = await spawnPty({ cols: 80, rows: 24, cwd: wantedCwd, shell, ...typedArg });
       } catch (_) {
         // The saved directory may no longer exist — retry at the workspace root.
         try {
-          ptySession = await spawnPty({ cols: 80, rows: 24, cwd: rootPath, shell });
+          ptySession = await spawnPty({ cols: 80, rows: 24, cwd: rootPath, shell, ...typedArg });
         } catch (err) {
           // And if even that fails, skip this one terminal. Letting it throw
           // abandoned the ENTIRE restore and the write-behind then replaced the
@@ -6127,10 +6142,11 @@ export const useTerminalStore = create((set, get, api) => {
         const spawned = [];
         const startups = [];
         for (const saved of entry.tabs) {
-          const tab = await spawnTab(saved.title, saved.cwd);
+          const command = startupCommandOf(saved);
+          // As in `materializeGroup`: a slot with a command is typed into (P1).
+          const tab = await spawnTab(saved.title, saved.cwd, null, { autoTyped: Boolean(command) });
           if (!tab) continue;
           spawned.push(tab);
-          const command = startupCommandOf(saved);
           if (command) startups.push({ tabId: tab.id, command });
         }
         if (spawned.length === 0) return null;
@@ -6176,7 +6192,7 @@ export const useTerminalStore = create((set, get, api) => {
      * A split unzooms the group: a pane made only to be hidden at once would
      * be a terminal the user cannot see, which is why tmux unzooms too.
      */
-    splitPane: async (paneId, direction = 'horizontal', groupId = null, { cwd = null, sourceTabId = null } = {}) => {
+    splitPane: async (paneId, direction = 'horizontal', groupId = null, { cwd = null, sourceTabId = null, autoTyped = false } = {}) => {
       const group = resolveGroup(get(), groupId, paneId);
       if (!group) return null;
       const targetPaneId = collectLeaves(group.tree).some((l) => l.id === paneId)
@@ -6191,7 +6207,8 @@ export const useTerminalStore = create((set, get, api) => {
       // is still the split's. `sourceTabId` names the terminal continued
       // when it is not the one the pane shows: a program's split continues
       // the terminal the program runs in (stage 7), which may be a tab
-      // behind another in its pane.
+      // behind another in its pane. `autoTyped`: the caller will type into
+      // the new shell on its own (`spawnTab`).
       const sourceLeaf = collectLeaves(group.tree).find((l) => l.id === targetPaneId);
       const sourceId = sourceTabId && get().tabs.some((t) => t.id === sourceTabId) ? sourceTabId : sourceLeaf?.activeTabId;
       const source = get().tabs.find((t) => t.id === sourceId) ?? null;
@@ -6199,7 +6216,7 @@ export const useTerminalStore = create((set, get, api) => {
         mode: useSettingsStore.getState().terminalSplitCwd,
         os: useSystemStore.getState().os,
       });
-      const newTab = await spawnTab(null, cwd || start.cwd, start.shell);
+      const newTab = await spawnTab(null, cwd || start.cwd, start.shell, { autoTyped });
       if (!newTab) return null;
 
       const newPaneId = makePaneId();
@@ -7317,13 +7334,16 @@ export const useTerminalStore = create((set, get, api) => {
       // folder rather than where a new terminal starts (`startDirFor`) — a
       // resume from the agent session history (`resumeFromHistory`), which
       // also asks `strictCwd: true`: there or nowhere (`spawnTab`), null
-      // when it cannot start there.
+      // when it cannot start there. `autoTyped: true` from a caller that
+      // will type into the new shell itself (`spawnTab`): a new agent
+      // terminal, a resume or fork from the history, a project command.
       let title = null;
       let paneId = null;
       let groupId = null;
       let shell = null;
       let cwd = null;
       let strictCwd = false;
+      let autoTyped = false;
       if (titleOrOptions && typeof titleOrOptions === 'object') {
         title = titleOrOptions.title ?? null;
         paneId = titleOrOptions.paneId ?? null;
@@ -7331,6 +7351,7 @@ export const useTerminalStore = create((set, get, api) => {
         shell = titleOrOptions.shell ?? null;
         cwd = titleOrOptions.cwd ?? null;
         strictCwd = titleOrOptions.strictCwd === true;
+        autoTyped = titleOrOptions.autoTyped === true;
       } else {
         title = titleOrOptions;
         paneId = options?.paneId ?? null;
@@ -7338,12 +7359,13 @@ export const useTerminalStore = create((set, get, api) => {
         shell = options?.shell ?? null;
         cwd = options?.cwd ?? null;
         strictCwd = options?.strictCwd === true;
+        autoTyped = options?.autoTyped === true;
       }
 
       const asked = typeof cwd === 'string' && cwd.trim() ? cwd : null;
       // Strict with no folder asked: nowhere to be strict about.
       if (strictCwd && asked === null) return null;
-      const newTab = await spawnTab(title, asked, shell, { strictCwd });
+      const newTab = await spawnTab(title, asked, shell, { strictCwd, autoTyped });
       if (!newTab) return null;
 
       set((state) => {
@@ -7847,7 +7869,8 @@ export const useTerminalStore = create((set, get, api) => {
         // In the entry's folder or not at all (`strictCwd`): a terminal that
         // fell back to another folder would resume that folder's
         // conversation — `claude --continue` there is another one.
-        const tab = await get().createTab({ cwd: entry.cwd, strictCwd: true, paneId, groupId });
+        // Typed into as soon as its shell is ready (`resumeAgent`): `autoTyped`.
+        const tab = await get().createTab({ cwd: entry.cwd, strictCwd: true, paneId, groupId, autoTyped: true });
         if (!tab) return say('failed', `No terminal could be started in ${entry.cwd}, so nothing was typed. The entry stays in the list.`);
         // Offered, as a restored terminal's record is, so `resumeAgent` takes
         // it with every rule it has. `agentHistoryKey` tells the history
@@ -7946,7 +7969,8 @@ export const useTerminalStore = create((set, get, api) => {
         if (!exists) {
           return say('missingFolder', `${folder ?? 'Its folder'} is not there any more, so the Claude Code conversation cannot be forked in it.`);
         }
-        const tab = await get().createTab({ cwd: folder, strictCwd: true });
+        // The fork line is typed once its shell is ready: `autoTyped` (`spawnTab`).
+        const tab = await get().createTab({ cwd: folder, strictCwd: true, autoTyped: true });
         if (!tab) return say('failed', `No terminal could be started in ${folder}, so nothing was typed.`);
         const untyped = { outcome: 'opened', tabId: tab.id, typed: false, notice: null };
         const notTypedHidden = () => {
@@ -8263,7 +8287,8 @@ export const useTerminalStore = create((set, get, api) => {
           return false;
         }
         const fromPane = get().getActivePaneId();
-        const paneId = await get().splitPane(leaf.id, 'horizontal', group.id);
+        // A new shell the line is typed into: `autoTyped` (`spawnTab`).
+        const paneId = await get().splitPane(leaf.id, 'horizontal', group.id, { autoTyped: true });
         if (!paneId) return false;
         activateLater = () => {
           if (get().getActivePaneId() === fromPane) get().setActivePane(paneId);
@@ -8273,7 +8298,7 @@ export const useTerminalStore = create((set, get, api) => {
           .find((l) => l.id === paneId);
         into = get().tabs.find((t) => t.id === made?.activeTabId) ?? null;
       } else if (target === 'new-tab') {
-        into = await get().createTab();
+        into = await get().createTab({ autoTyped: true });
       }
       if (!into) {
         activateLater?.();

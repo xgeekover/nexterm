@@ -464,7 +464,9 @@ describe('Multi-line paste: the question on screen', () => {
     const asked = [];
     // `refusePaste` since bundle 4 (A3): a read-only terminal's paste is refused, never asked about.
     const refusePaste = () => false;
-    const run = new Function('installPasteWarning', 'term', 'container', 'tabId', 'useSettingsStore', 'usePastePromptStore', 'refusePaste', registry.slice(start, end));
+    // `pasteFilesAsPaths` since bundle 7 (F7): a paste whose types list 'Files' pastes their paths.
+    const pasteFilesAsPaths = { enabled: () => true };
+    const run = new Function('installPasteWarning', 'term', 'container', 'tabId', 'useSettingsStore', 'usePastePromptStore', 'refusePaste', 'pasteFilesAsPaths', registry.slice(start, end));
     const settings = { getState: () => ({ terminalMultiLinePasteWarning: 'always' }) };
     run(
       (t, c, options) => {
@@ -475,8 +477,10 @@ describe('Multi-line paste: the question on screen', () => {
       'tab-term-9',
       settings,
       { getState: () => ({ ask: (...args) => asked.push(args) }) },
-      refusePaste
+      refusePaste,
+      pasteFilesAsPaths
     );
+    assert.equal(installed.options.files, pasteFilesAsPaths, 'the same file paste as the right-click (bundle 7, F7)');
     assert.equal(installed.t, 'the-term');
     assert.equal(installed.c, 'the-container');
     assert.equal(installed.options.settings, settings);
