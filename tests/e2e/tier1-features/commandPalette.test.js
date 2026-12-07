@@ -1,4 +1,5 @@
 import { describe, test, beforeEach, assert, AppEnvironment } from '../harness/index.js';
+import { resetToasts, setToastTimers, useToastStore } from '../../../src/stores/toastStore.js';
 
 describe('Tier 1: Command Palette (⌘K) Feature Coverage', () => {
   let app;
@@ -36,65 +37,84 @@ describe('Tier 1: Command Palette (⌘K) Feature Coverage', () => {
     assert.equal(results.commands[0].title, 'New Terminal Tab');
     assert.equal(results.commands[0].command, 'new_terminal');
 
-    const titles = app.searchPalette('').commands.map((c) => c.title);
-    assert.deepEqual(
-      titles,
-      [
-        'New Terminal Tab',
-        'Clear Terminal',
-        'Toggle Pane Zoom',
-        'Equalize Splits',
-        'Swap Pane With…',
-        'Rename Terminal…',
-        'Close Terminal',
-        // The prompt marks on the scrollbar, one prompt at a time.
-        'Terminal: Go to Previous Prompt',
-        'Terminal: Go to Next Prompt',
-        // Bundle 4, A3 (src/lib/readOnly.js): keep the active terminal's
-        // keys, pastes and drops from its program, or let them through.
-        'Terminal: Toggle Read-Only',
-        'Go to Latest Unread Notification',
-        'Mark All Notifications Read',
-        // Editor placement C2 (FC11): a file split out of its pane, as Move
-        // to New Pane does for a terminal.
-        'Move Editor to New Pane Right',
-        'Move Editor to New Pane Down',
-        // Orca bundle 5, B3 (src/lib/workbenchCommands.js): the Markdown
-        // preview of the text tab Save would save. Listed only for a Markdown
-        // tab; this harness passes no `markdownPreview`, so it is listed.
-        'Open Markdown Preview',
-        'Save All Files',
-        // Stage 5: the project commands' own three. The commands themselves
-        // are listed in a group of their own, never among these.
-        'Run Project Command…',
-        'Open Project Commands File',
-        "Stop Trusting This Folder's Commands",
-        // Stage 7: what programs in terminals asked of NexTerm through nexterm-cli.
-        'Show Control Log',
-        // T-20261205-073945-8a18 (src/lib/imeTrace.js): the opt-in IME trace,
-        // turned on and copied by hand for a Korean input problem.
-        'Toggle IME Trace (Korean Input Diagnosis)',
-        'Copy IME Trace',
-        // The agent session history (AGENT SESSIONS): the pick, and emptying it after asking.
-        'Resume Agent Session…',
-        // Bundle 1: fork the active terminal's Claude Code conversation, and
-        // copy its last lines (the Copy Context Lines setting, 200 by default)
-        // with secrets masked.
-        'Fork Conversation',
-        'Copy Last 200 Lines (Secrets Masked)',
-        // Bundle 4, A2 (src/lib/lastCommandOutput.js): what the active
-        // terminal's last command printed, masked. Listed beside Copy Context;
-        // this harness passes no `copyContext`, so both are listed.
-        'Copy Last Command Output (Secrets Masked)',
-        // Bundle 4, A4 (src/lib/agentReference.js): an @ reference typed into
-        // the agent terminal. Always listed — greyed out with the reason when
-        // it cannot send (`sendToAgent`, which this harness does not pass).
-        'Send Selection to Agent',
-        'Send File to Agent',
-        'Clear Agent Session History…',
-      ],
-      'The palette offers exactly the twenty-nine commands the app implements'
-    );
+    // Dismiss Error Toasts (follow-up item 2, after v0.40.0) is listed only
+    // while an error toast is up, as the palette passes it (`errorToasts`,
+    // read off the toast store by this harness as CommandPalette reads it).
+    // So the list is pinned exactly in both states: these twenty-nine with no
+    // error up (a confirmation alone changes nothing), and these thirty, the
+    // new one right after Mark All Notifications Read, with one up. The
+    // store is emptied first so no toast an earlier case left decides it.
+    resetToasts();
+    setToastTimers({ setTimeout: () => 0, clearTimeout: () => {} });
+    const titlesNow = () => app.searchPalette('').commands.map((c) => c.title);
+    const builtIns = [
+      'New Terminal Tab',
+      'Clear Terminal',
+      'Toggle Pane Zoom',
+      'Equalize Splits',
+      'Swap Pane With…',
+      'Rename Terminal…',
+      'Close Terminal',
+      // The prompt marks on the scrollbar, one prompt at a time.
+      'Terminal: Go to Previous Prompt',
+      'Terminal: Go to Next Prompt',
+      // Bundle 4, A3 (src/lib/readOnly.js): keep the active terminal's
+      // keys, pastes and drops from its program, or let them through.
+      'Terminal: Toggle Read-Only',
+      'Go to Latest Unread Notification',
+      'Mark All Notifications Read',
+      // Editor placement C2 (FC11): a file split out of its pane, as Move
+      // to New Pane does for a terminal.
+      'Move Editor to New Pane Right',
+      'Move Editor to New Pane Down',
+      // Orca bundle 5, B3 (src/lib/workbenchCommands.js): the Markdown
+      // preview of the text tab Save would save. Listed only for a Markdown
+      // tab; this harness passes no `markdownPreview`, so it is listed.
+      'Open Markdown Preview',
+      'Save All Files',
+      // Stage 5: the project commands' own three. The commands themselves
+      // are listed in a group of their own, never among these.
+      'Run Project Command…',
+      'Open Project Commands File',
+      "Stop Trusting This Folder's Commands",
+      // Stage 7: what programs in terminals asked of NexTerm through nexterm-cli.
+      'Show Control Log',
+      // T-20261205-073945-8a18 (src/lib/imeTrace.js): the opt-in IME trace,
+      // turned on and copied by hand for a Korean input problem.
+      'Toggle IME Trace (Korean Input Diagnosis)',
+      'Copy IME Trace',
+      // The agent session history (AGENT SESSIONS): the pick, and emptying it after asking.
+      'Resume Agent Session…',
+      // Bundle 1: fork the active terminal's Claude Code conversation, and
+      // copy its last lines (the Copy Context Lines setting, 200 by default)
+      // with secrets masked.
+      'Fork Conversation',
+      'Copy Last 200 Lines (Secrets Masked)',
+      // Bundle 4, A2 (src/lib/lastCommandOutput.js): what the active
+      // terminal's last command printed, masked. Listed beside Copy Context;
+      // this harness passes no `copyContext`, so both are listed.
+      'Copy Last Command Output (Secrets Masked)',
+      // Bundle 4, A4 (src/lib/agentReference.js): an @ reference typed into
+      // the agent terminal. Always listed — greyed out with the reason when
+      // it cannot send (`sendToAgent`, which this harness does not pass).
+      'Send Selection to Agent',
+      'Send File to Agent',
+      'Clear Agent Session History…',
+    ];
+    try {
+      assert.equal(builtIns.length, 29);
+      assert.deepEqual(titlesNow(), builtIns, 'The palette offers exactly the twenty-nine commands the app implements');
+      useToastStore.getState().show({ text: 'Path copied' });
+      assert.deepEqual(titlesNow(), builtIns, 'A confirmation alone lists no Dismiss Error Toasts');
+      useToastStore.getState().show({ kind: 'error', text: 'Path not copied' });
+      const withError = [...builtIns];
+      withError.splice(builtIns.indexOf('Mark All Notifications Read') + 1, 0, 'Dismiss Error Toasts');
+      assert.deepEqual(titlesNow(), withError, 'With an error toast up: exactly those twenty-nine and Dismiss Error Toasts');
+      useToastStore.getState().dismissAllErrors();
+      assert.deepEqual(titlesNow(), builtIns, 'The last error gone: the twenty-nine again');
+    } finally {
+      resetToasts();
+    }
   });
 
   test('TC-PAL-04: Files nested in subfolders are findable, not just top-level ones', () => {

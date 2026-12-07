@@ -186,9 +186,14 @@ NexTerm is dense, like VS Code. The sizes in `tailwind.config.js`:
   highlights on hover, after a drag too: a press focuses the separator, and
   PanelLayout lets go of that focus when the press ends
   (`src/lib/separatorFocus.js`): it blurs only a separator that the press
-  itself focused. A separator focused before the press (by Tab) keeps its
-  focus and its ring, whatever press ends elsewhere and also when it is
-  dragged itself: the user chose keyboard focus.
+  itself focused, and gives the keyboard back to what had it before the
+  press (the terminal or the editor being typed in), unless that is gone,
+  the body, another separator or a button. A press of any mouse button
+  counts, as a web view may focus a separator on a right or middle press,
+  and a drag with two fingers ends when the last one lifts. A separator
+  focused before the press (by Tab) keeps its focus and its ring, whatever
+  press ends elsewhere and also when it is dragged itself: the user chose
+  keyboard focus.
 - A strip of tabs or chips scrolls sideways and shows no scroll bar
   (`.no-scrollbar`). The side with more tabs fades out over its last 20px:
   `useEdgeFade` sets `data-edge-fade` on the scroller (`start`, `end`, `both`
@@ -361,6 +366,16 @@ says it in a toast, over the bottom right corner above the status bar
 - At most three are up, the newest at the bottom; a fourth drops the oldest.
   The same text again replaces the toast already up and starts its 3 s again,
   so it is never shown twice.
+- An error can be taken down from the keyboard without focusing it. Escape
+  takes down the newest error, one per press, only when the key is nobody
+  else's: never from a terminal (its programs live on Escape), never while
+  the palette, a dialog, a menu or the bell's list is open, and never once
+  another handler has called `preventDefault` on it (a field that closes on
+  Escape, the bell's list). The bell's list needs both: its listener and
+  the app's are both on the window, in either order. The
+  'escape' command never calls `preventDefault` itself. The palette's
+  *Dismiss Error Toasts*, listed only while an error is up, takes down every
+  error. A confirmation is never taken down this way; it goes by itself.
 - A toast never takes focus, and its Dismiss keeps focus where it was, so
   typing in the terminal goes on. Toasts sit beside the corner notices
   (OpenFailureNotice, AgentHistoryNotice), never over them: in the next 400px

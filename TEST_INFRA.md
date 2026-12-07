@@ -554,6 +554,112 @@ The settings have SET-38 and SET-39 (`settings`) and SW-B7-01 and SW-B7-02
 (`settings_window`). What needs a person is README H25 to H28 and
 [WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V79 and V80.
 
+### Follow-up fixes after v0.40.0 (T-20261207-212239-fac5)
+
+- **`separator_focus.test.js` (DV-1 to DV-18, DV-99)** — the divider focus
+  release on a fake window and document (README *Split*). DV-15 to DV-18
+  are follow-up item 5: the keyboard goes back to the element focused
+  before a press on a divider, with `preventScroll` (DV-15); only to one
+  still in the document that is not the body, a separator or a BUTTON, and
+  never over what a blur handler focused (DV-16); a right or middle press
+  that the engine focuses natively is released like a main one (DV-17,
+  review-c3 R1); presses are counted per pointerId, the release waits for
+  the last pointer, and a lost end cannot hold it off (DV-18, R2). DV-1 and
+  DV-10 were retargeted from the body to the textarea and DV-5's title from
+  "arms nothing", each with the reason in the test. DV-15, DV-17 and DV-18
+  fail with v0.40.0's `separatorFocus.js`.
+- **`workbench_focus_headless.test.js` WF-13** — a real CDP mouse drag of
+  the split divider in headless Chromium after a click into the terminal:
+  the divider moved, the keyboard is back in that terminal's own xterm
+  textarea, and what is typed reaches the PTY. The harness
+  (`fixtures/workbench_harness.html`) installs the release on its document
+  as PanelLayout does, and has `xtermHasKeyboard(tabId)`. It fails at
+  v0.40.0 (the keyboard on the page body) and skips without agent-browser,
+  like WF-01.
+- **`markdown_preview.test.js` MP-16** — follow-up item 3, the pure walk
+  `imagePathsToSize` (markdownPreview.js) that picks the image paths whose
+  size the preview asks. Unknown and shown images count per occurrence. A
+  refused size (none, negative, not an integer, past IMAGE_MAX_BYTES or past
+  the bytes left) counts nothing and makes room for the next path. It stops
+  at 50 counted or `MARKDOWN_MAX_SIZE_ASKS` (200) paths. Settled round by
+  round as the preview settles it, the paths only grow in each of its five
+  documents (one of them near the 50 MB cap). Asked again, with
+  only their own sizes kept or with every size known, they are the same,
+  and planned from their sizes alone they read what a plan with every size
+  known reads.
+- **`markdown_preview_live.test.js` ML-23 to ML-26** — the preview mounted
+  with many images. ML-23 (the 10th image's size rejected) and ML-24 (the
+  10th past IMAGE_MAX_BYTES): the 51st image is sized in the same round,
+  read and drawn from its data: URI. ML-25 (120 images, every size fine):
+  only the first 50 are sized, and 51 to 120 are 'count' boxes from the
+  first frame, never 'loading'. ML-26 (300 images, every size rejected):
+  exactly the first 200 paths are sized, each once, and the rest are 'count'
+  boxes, never 'loading'. With v0.40.0's MarkdownPreview.jsx all four fail,
+  ML-23 and ML-24 with "the 51st image: loading". ML-22 still pins the
+  full-plan guard, which is now inside the size loop.
+- **`toast_store.test.js` TO-13 and TO-14** — follow-up item 2. TO-13: the
+  store's `dismissNewestError` takes down the newest error only, says
+  whether it did, and leaves a confirmation and its timer alone;
+  `dismissAllErrors` takes down every error and keeps the confirmations.
+  TO-14: Escape through `dispatchKeydownCapture` and `dispatchKeydown` with
+  the context useKeybindings builds (its lines for `isInTerminal`,
+  `defaultPrevented`, `dismissNewestErrorToast`, the dialog and menu checks
+  are pinned): the newest error goes outside a terminal and in the editor,
+  never from a terminal, nor over the palette (which closes instead, whether
+  its own Escape, played first, already closed it or not; CommandPalette's
+  `preventDefault` on Escape is pinned), a dialog or a menu, nor once
+  another handler took the key; the command never calls `preventDefault`.
+  TO-14 fails with v0.40.0's 'escape' command, and with each of its checks
+  taken out.
+- **`toast_store.test.js` TO-15** — follow-up item 2, the bell's list. With
+  the list open, Escape closes it and takes no error down, with the list's
+  own window listener (NotificationCenter `onKey`, played by `bellListener`)
+  and the hook's in both orders, and the list either still in the page or
+  already gone when the second one runs (React 18 commits `setOpen(false)`
+  in a microtask, which a real keypress runs between listeners). The list
+  closed, the next Escape takes the newest error. `bellListOpen` (in
+  `src/lib/keybindings.js`, beside the 'escape' command; workspaceFocus.js is
+  as v0.40.0 had it) is asked directly: the list in the page, not, `null`,
+  no document. Pinned: the hook's `isBellListOpen` line and its import from
+  keybindings.js, NotificationCenter's `preventDefault` before it closes, its
+  bubble-phase listener and `data-bell-list`. Fails with the 'escape'
+  command's bell-list check taken out, with the `preventDefault` taken out,
+  with the hook's line taken out, and with `bellListOpen` always false or
+  asking the wrong selector.
+- **`palette_mounted.test.js` PM-21** — the palette mounted with the real
+  toast store: *Dismiss Error Toasts* is not listed with only a
+  confirmation up, is listed with errors up, and Enter on it takes down
+  every error, keeps the confirmation and its timer, closes the palette and
+  gives the keyboard back to the terminal it was opened from. The row goes
+  from the open list when the last error goes.
+- **`elapsed_time.test.js` MIN-14 to MIN-16** — follow-up item 4, the minute
+  clock after a sleep. The fake clock gained `sleep(ms)` (the wall clock
+  and every pending timer moved on together, nothing fired) and
+  `fakeTargets` (a document and window to listen on). MIN-14: after a
+  5-minute sleep, `visibilitychange` (to visible), `focus` or `pageshow`,
+  alone or all three, tells the subscriber once of the new minute at once
+  and leaves one timer set afresh; to hidden tells nobody. MIN-15: the
+  three listeners (none in capture) come with the first subscriber and go
+  with the last, none when the clock is made, and a wake in the same minute
+  tells nobody. MIN-16: with no event, the sleep is noticed by the next
+  look, within `MINUTE_CHECK_MS` (10 s), and a normal minute with a look
+  every 10 s is told exactly once at its boundary. MIN-8 is retargeted from
+  the boundary-only delays to the exact delays with the 10 s look (reason in
+  the test), and MIN-11 also checks that the global document and window are
+  looked up at the first subscribe, never when the clock is made. MIN-8,
+  MIN-11, MIN-14, MIN-15 and MIN-16 fail with v0.40.0's `minuteClock.js`.
+- **`tests/e2e/tier1-features/commandPalette.test.js` TC-PAL-03** — the
+  palette's exact list is now pinned in both states, since *Dismiss Error
+  Toasts* is listed only while an error toast is up: the twenty-nine
+  built-ins with no toast or a confirmation alone, the same thirty with an
+  error up (the new entry right after Mark All Notifications Read), and the
+  twenty-nine again once the errors are dismissed. The harness's
+  `searchPalette` reads `errorToasts` off the toast store, as
+  CommandPalette does.
+
+What needs a person is README H29 and
+[WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V81.
+
 ## Adding a test
 
 Write the test first and **watch it fail**. A test added after the fix, that

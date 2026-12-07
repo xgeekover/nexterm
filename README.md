@@ -171,6 +171,34 @@ copying a terminal's selection, do not show a toast yet; that is later work.
 Send to Agent says what it typed and where, and a read-only terminal says
 why it dropped what you typed, the same way.
 
+An error toast can be dismissed from the keyboard too. **Escape** takes down
+the newest one, one per press, when nothing else wants the key: not in a
+terminal (Claude Code, vim and the shell keep their Escape), and not while the
+command palette, a dialog, a menu or the notification bell's list is open, or
+a field such as the Explorer's
+filter or a terminal's find bar is using it, since those close on Escape
+themselves. *Dismiss Error Toasts* in the command palette, listed only while
+an error toast is up, takes down every error at once. Neither touches a
+confirmation, and neither moves the keyboard. The suites check this through
+the keyboard table with the context the app builds (`toast_store` TO-13,
+TO-14, TO-15) and in the palette mounted on a stand-in page (`palette_mounted`
+PM-21). What none drives is the app's own web view and its editor, so that
+needs a person, and none has checked it yet:
+
+- **H30** — in the app on macOS (WKWebView), make an error toast appear (for
+  example, make a terminal read-only from the command palette and type a
+  letter in it: a toast says why nothing was typed), then click an empty
+  part of the status bar, so no terminal has the keyboard, and press Escape:
+  the error goes. Make two, press Escape twice: the newer goes first. Make one, click
+  into the editor and press Escape: it goes, and the editor keeps the
+  keyboard. Make one, click into another terminal (not read-only) running
+  `vim` (or Claude Code) and press Escape: the error stays and the program gets the Escape. Make one,
+  open the command palette and press Escape: the palette closes and the error
+  stays. Make one, open the bell's list in the status bar and press Escape: the
+  list closes and the error stays. With an error and a confirmation up, run *Dismiss Error Toasts* from
+  the palette: the error goes, the confirmation fades as usual, and the
+  keyboard is back where it was. **Not performed yet.**
+
 The words this README uses:
 
 - **Terminal** — one shell, shown as one tab.
@@ -318,7 +346,11 @@ No click in a preview can take the window away from the app.
 
 **Images in Markdown.** A relative image inside the open folder is read
 from disk and drawn inline, at most 50 images and 50 MB of them per
-document. Each image also has the image-tab limits above. Remote images
+document. Each image also has the image-tab limits above. Images past the
+first 50 shown are drawn as boxes. An image that is missing or too large is
+a box that does not count toward the 50, and the next image is shown in its
+place. The preview checks the size of at most 200 image files per document;
+any image after those is a box too. Remote images
 (`http`, `https`) are **never fetched**. They, and images given as an
 absolute path, `file:` or `data:`, or a path out of the folder, are drawn as
 a dimmed box with their alt text and address. When an image changes on
@@ -503,6 +535,29 @@ on from the terminal being split: it opens in that terminal's current folder,
 in the same shell — a Git Bash split stays Git Bash, in the same directory.
 Settings ▸ Terminal ▸ *Split Directory* makes splits start like any new
 terminal instead (VS Code's `terminal.integrated.splitCwd`).
+
+Dragging a divider does not take the keyboard away: once you let go, what
+you type goes where it went before the press, the terminal or the editor
+you were typing in, with no click needed. That holds for a right or middle
+press on a divider too, and for a drag with two fingers, which ends when the
+last one lifts. A program that asked to be told about focus sees the
+terminal lose it for the drag and get it back after. A divider you reached
+with Tab keeps the keyboard and its ring, even when you drag it. The suites
+check this on a stand-in page (`separator_focus` DV-15 to DV-18) and with a
+real mouse drag in headless Chromium (`workbench_focus_headless` WF-13).
+What none drives is the app's own web views, or whether they focus a
+divider on a right or middle press, so that needs a person, and none has
+checked it yet:
+
+- **H29** — in the app on macOS (WKWebView), click into a terminal and type
+  a few letters, drag a divider of the split and let go, and type again
+  without clicking: the letters reach the same terminal, and the divider's
+  highlight is back to the plain line. Then right-click a divider (and
+  middle-click it, if the mouse has a middle button) and type again: the
+  letters still reach that terminal, and the divider shows no focus ring.
+  Then drag that divider with the main button: the highlight follows the
+  pointer across its whole hit area. Do the same after typing in the
+  editor: the keys go back to the editor. **Not performed yet.**
 
 **Even out and rearrange panes.** *Equalize Splits* in the command palette
 gives every pane of the group the same share, nested splits included, and
@@ -1413,7 +1468,21 @@ what it is doing right now:
   that is also what a screen reader says. Every row moves on together, once a
   minute on the minute, from one clock that runs only while a row has a time
   to count; a plain shell's row, and every row with Show Agent and Status
-  off, shows no time and is not redrawn for it.
+  off, shows no time and is not redrawn for it. After the computer wakes from
+  sleep, or a window that was in the background comes to the front, the time
+  is right within 10 seconds: the clock reads the wall clock again when the
+  window shows or gets focus, and looks at it every 10 seconds while a row
+  has a time to count, still redrawing a row only when the minute changed.
+  The suites check it on a fake clock (`elapsed_time` MIN-14 to MIN-16). What
+  none drives is a real sleep, and whether the app's web view tells the
+  window it is back, so that needs a person, and none has checked it yet:
+  - **H31** — in the app on macOS, start Claude Code in a terminal and give
+    it work so its row says *Working*; close the lid or choose Sleep for at
+    least 5 minutes, wake the Mac, and read the row at once: within 10
+    seconds it says the minutes that really passed (sleep included), not
+    the number from before the sleep. Do it once with NexTerm in front and
+    once with another app in front, switching back after the wake. **Not
+    performed yet.**
 - **The git branch of its folder**, or *detached* and the commit when the head
   is detached.
 - **The last notification**, dimmed once read. Hover it for the whole text

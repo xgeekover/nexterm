@@ -16,6 +16,13 @@ import { create } from 'zustand';
  *   so copying twice reads as one "Path copied" that stays its full time.
  * - Every toast that goes, by its timer, by `dismiss`, by being replaced or
  *   dropped, has its timer cleared with it.
+ * - An error can also be taken down from the keyboard, since a toast never
+ *   takes focus and its Dismiss button needs the mouse. Escape outside a
+ *   terminal takes down the newest error (`dismissNewestError`, run by the
+ *   'escape' command in src/lib/keybindings.js), one per press, as a stack
+ *   of errors is read from the bottom. The palette's "Dismiss Error Toasts"
+ *   takes down every error at once (`dismissAllErrors`). Neither touches a
+ *   confirmation: it goes by itself, its timer left running.
  *
  * The timer functions are the global ones, looked up when used; the suites
  * hand in their own (`setToastTimers`) and put everything back with
@@ -82,6 +89,33 @@ export const useToastStore = create((set, get) => ({
     stopTimer(id);
     const toasts = get().toasts;
     if (toasts.some((t) => t.id === id)) set({ toasts: toasts.filter((t) => t.id !== id) });
+  },
+
+  /**
+   * Take the newest error down (Escape), and nothing else. True when one was
+   * up and is gone; false, with nothing set, when no error is up.
+   */
+  dismissNewestError: () => {
+    const toasts = get().toasts;
+    for (let i = toasts.length - 1; i >= 0; i -= 1) {
+      if (toasts[i].kind !== 'error') continue;
+      get().dismiss(toasts[i].id);
+      return true;
+    }
+    return false;
+  },
+
+  /**
+   * Take every error down (the palette's "Dismiss Error Toasts") and keep the
+   * confirmations, their timers running. Returns how many went; with none up
+   * nothing is set.
+   */
+  dismissAllErrors: () => {
+    const toasts = get().toasts;
+    const kept = toasts.filter((t) => t.kind !== 'error');
+    if (kept.length === toasts.length) return 0;
+    set({ toasts: kept });
+    return toasts.length - kept.length;
   },
 }));
 

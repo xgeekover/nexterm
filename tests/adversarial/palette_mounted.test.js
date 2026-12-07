@@ -14,6 +14,10 @@
  * stores are real zustand stores holding what a case puts there, the bridge
  * answers what a case says, and every icon counts how often it is drawn —
  * which is how a row drawn again shows.
+ *
+ * The toast store is the bundle's own real copy (exported with it): PM-20's
+ * copy confirms through it, and PM-21's Dismiss Error Toasts (follow-up
+ * item 2, after v0.40.0) is listed and run from what it holds.
  */
 import { build } from 'esbuild';
 // Imported here, with the suite, not with import() in PM-20: in the
@@ -783,6 +787,58 @@ describe('Command palette, mounted: Copy Context', () => {
       if (before) Object.defineProperty(globalThis, 'navigator', before);
       else delete globalThis.navigator;
       term.dispose();
+    }
+  });
+});
+
+describe('Command palette, mounted: Dismiss Error Toasts', () => {
+  beforeEach(fresh);
+
+  test('PM-21: "Dismiss Error Toasts" is listed only while an error toast is up; Enter on it takes down every error, keeps the confirmation and its timer, and gives the keyboard back where it was', async () => {
+    const timers = { set: 0, cleared: 0 };
+    ui.setToastTimers({ setTimeout: () => (timers.set += 1), clearTimeout: () => (timers.cleared += 1) });
+    const toasts = () => ui.useToastStore.getState().toasts.map((t) => [t.kind, t.text]);
+    const TITLE = 'Dismiss Error Toasts';
+    try {
+      await onPage(async (p) => {
+        const { terminal } = workspace(p);
+        terminal.focus();
+        p.render(h(ui.CommandPalette));
+        // Only a confirmation up: not listed.
+        p.settled(() => ui.useToastStore.getState().show({ text: 'Path copied' }));
+        await openPalette(p, 'all');
+        assert.ok(rowTitles(p).length > 0, 'precondition: the palette lists its commands');
+        assert.equal(rowTitles(p).includes(TITLE), false, `listed with no error up: ${rowTitles(p).join(' | ')}`);
+        p.keydown('Escape');
+        assert.equal(focusIs(p, { terminal }), 'terminal');
+
+        // Two errors up: listed.
+        p.settled(() => {
+          ui.useToastStore.getState().show({ kind: 'error', text: 'A failed' });
+          ui.useToastStore.getState().show({ kind: 'error', text: 'B failed' });
+        });
+        await openPalette(p, 'all');
+        const at = rowTitles(p).indexOf(TITLE);
+        assert.ok(at >= 0, `listed: ${rowTitles(p).join(' | ')}`);
+        for (let i = 0; i < at; i += 1) p.keydown('ArrowDown');
+        p.keydown('Enter');
+        await letItRun();
+        assert.deepEqual(toasts(), [['confirm', 'Path copied']], 'every error down, the confirmation kept');
+        assert.equal(timers.cleared, 0, "the confirmation's timer left running");
+        assert.equal(rowTitles(p).length, 0, 'the palette closed');
+        assert.equal(focusIs(p, { terminal }), 'terminal', 'the keyboard is back where it was');
+
+        // Open while the last error goes some other way: the row goes with it.
+        p.settled(() => ui.useToastStore.getState().show({ kind: 'error', text: 'C failed' }));
+        await openPalette(p, 'all');
+        assert.ok(rowTitles(p).includes(TITLE));
+        p.settled(() => ui.useToastStore.getState().dismissNewestError());
+        assert.equal(rowTitles(p).includes(TITLE), false, 'no error up: no longer listed');
+        p.keydown('Escape');
+        assert.equal(focusIs(p, { terminal }), 'terminal');
+      });
+    } finally {
+      ui.resetToasts();
     }
   });
 });

@@ -34,6 +34,7 @@ import { useSystemStore } from '../../stores/systemStore.js';
 import { useProjectCommandsStore } from '../../stores/projectCommandsStore.js';
 import { useControlLogStore } from '../../stores/controlLogStore.js';
 import { useAgentHistoryStore } from '../../stores/agentHistoryStore.js';
+import { useToastStore } from '../../stores/toastStore.js';
 import { clearAgentHistory } from '../../stores/agentHistoryPromptStore.js';
 import { invoke, listen } from '../../lib/ipc.js';
 import { cn } from '../../lib/utils.js';
@@ -97,6 +98,7 @@ function iconFor(item) {
   if (item.command === 'swap_pane') return <ArrowLeftRight size={16} />;
   if (item.command === 'rename_terminal') return <Pencil size={16} />;
   if (item.command === 'close_terminal') return <X size={16} />;
+  if (item.command === 'dismiss_error_toasts') return <X size={16} />;
   if (item.command === 'show_control_log') return <ScrollText size={16} />;
   if (item.type === 'agent-session' || item.command === 'resume_agent_session') return <Bot size={16} />;
   // Send to Agent (bundle 4, A4): its two commands and its pick's terminals.
@@ -260,6 +262,9 @@ export function CommandPalette() {
   const agentGroups = useAgentHistoryStore((s) => s.groups);
   // Copy Context's N, and the terminal it would copy: the active one.
   const copyContextLines = useSettingsStore((s) => s.terminalCopyContextLines);
+  // Dismiss Error Toasts is listed only while an error toast is up, and
+  // goes from the open list when the last one does.
+  const errorToastUp = useToastStore((s) => s.toasts.some((t) => t.kind === 'error'));
   const activeTabId = useTerminalStore((s) => s.activeTabId);
 
   // The folder's commands and the user's (spec D10). Each of these changes
@@ -428,12 +433,13 @@ export function CommandPalette() {
             lastOutput: lastOutputState,
             // Listed only for a Markdown file's text tab, asked as the palette opens.
             markdownPreview: markdownPreviewTarget()?.filePath ?? null,
+            errorToasts: errorToastUp,
             agentTargets: agentPick?.targets ?? [],
             agentText: agentPick?.text ?? null,
             forkTarget,
           })
         : [],
-    [isOpen, fileTree, listing, rootPath, query, paletteMode, bindings, recentRoots, history, swap, projectCommands, agentSessions, agentGroups, forkTarget, activeTabId, copyContextLines, sendState, lastOutputState, agentPick]
+    [isOpen, fileTree, listing, rootPath, query, paletteMode, bindings, recentRoots, history, swap, projectCommands, agentSessions, agentGroups, forkTarget, activeTabId, copyContextLines, sendState, lastOutputState, agentPick, errorToastUp]
   );
   const allFiltered = useMemo(() => groups.flatMap((g) => g.items), [groups]);
   // The list can change while it is open — the backend's file list arrives,
@@ -543,6 +549,11 @@ export function CommandPalette() {
         return;
       case 'mark_notifications_read':
         markAllNotificationsRead?.();
+        return;
+      case 'dismiss_error_toasts':
+        // Every error toast; the confirmations go by themselves. Nothing
+        // here moves the keyboard: it is back where it was (`focusAfterPalette`).
+        useToastStore.getState().dismissAllErrors();
         return;
       case 'move_editor_new_pane_right':
       case 'move_editor_new_pane_down':

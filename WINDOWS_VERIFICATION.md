@@ -2850,6 +2850,96 @@ If V80-1 lists the names but WSL prints `/unset` or an empty first half,
 for `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN`, which goes through `WSLENV` the
 same way.
 
+### V81 — the keyboard after a press on a split divider (follow-up item 5; README H29)
+
+Covered by the JS suites: separator_focus DV-1 to DV-18 (the release and
+the keyboard's return on a stand-in page: any mouse button, touch and pen,
+per pointer, and where the keyboard does not go back) and
+workbench_focus_headless WF-13 (a real mouse drag of a divider in headless
+Chromium, then typing into the terminal). None of them runs WebView2,
+which may or may not focus a divider on a right or middle press, or sends a
+real touch. Checked only here. **Not performed yet.** Write down the
+Windows build and the WebView2 runtime version. On a release build, with a
+group split into two terminals side by side:
+
+1. **V81-1 (a drag while typing):** Click into the left terminal and type
+   `echo one` without Enter. Drag the divider some way and let go. Without
+   clicking, type ` two` and press Enter: the terminal prints `one two`,
+   and the divider is back to its plain 1px line.
+2. **V81-2 (right and middle press):** Click into the left terminal,
+   right-click the divider, press Escape if a menu opened, and type
+   `echo three`: the letters reach that terminal, and the divider shows no
+   focus ring. Do the same with the middle button, if the mouse has one.
+3. **V81-3 (the editor):** Open a file, click into the editor and type a
+   letter, drag a divider of its pane and let go, and type again: the
+   letters go into the file.
+4. **V81-4 (touch, on a touch screen):** Touch into the left terminal, then
+   drag the divider with one finger, and once with two fingers, the second
+   landing on the divider while the first is down. After the last finger
+   lifts, type on the keyboard: the letters reach the left terminal.
+5. **V81-5 (Tab):** Press Tab until the divider shows its focus ring, then
+   drag it with the mouse: the ring stays, and the arrow keys still move it.
+
+If V81-2 leaves the letters going nowhere (no terminal gets them) or the
+divider keeps a ring, WebView2 focused the divider in a way the release did
+not see: write that down with the build.
+
+### V82 — Escape on an error toast (follow-up item 2; README H30)
+
+Covered by the JS suites: toast_store TO-13 (the store takes down the newest
+error, or every error, and never a confirmation) and TO-14 (Escape through
+the keybinding table with the context the app builds: taken outside a
+terminal, never from one, nor over the palette, a dialog or a menu, nor once
+another handler took the key), TO-15 (the bell's list open: its own window
+listener and the app's in both orders, the list still in the page or already
+gone), and palette_mounted PM-21 (*Dismiss Error
+Toasts* listed only while an error is up, and run from the palette). None of
+them runs WebView2, its Monaco or a real terminal program. Checked only
+here. **Not performed yet.** Write down the Windows build and the WebView2
+runtime version. On a release build, with an error toast up (make a terminal
+read-only with *Terminal: Toggle Read-Only* in the palette and type a letter
+in it):
+
+1. **V82-1 (outside a terminal):** Click an empty part of the status bar and
+   press Escape: the error goes. With two errors up, Escape twice: the newer
+   goes first.
+2. **V82-2 (the editor):** Click into an open file and press Escape: the
+   error goes, and the editor keeps the keyboard.
+3. **V82-3 (a terminal):** Click into another terminal, not read-only,
+   running `vim` (or Claude Code) and press Escape: the error stays, and the program gets the Escape
+   (vim leaves insert mode).
+4. **V82-4 (the palette):** Open the command palette and press Escape: the
+   palette closes and the error stays.
+5. **V82-5 (Dismiss Error Toasts):** With an error and a confirmation up (a
+   Copy Path just before), run *Dismiss Error Toasts* from the palette: the
+   error goes, the confirmation fades as usual, and the keyboard is back
+   where it was. With no error up, the palette does not list it.
+6. **V82-6 (the bell's list):** With an error up and a notification in the
+   bell, open the bell's list in the status bar and press Escape: the list
+   closes and the error stays. Press Escape again: the error goes.
+
+### V83 — the elapsed time after a sleep (follow-up item 4; README H31)
+
+Covered by the JS suite elapsed_time MIN-14 to MIN-16 (on a fake clock and
+fake timers: a wake the window is told of, when the clock listens, and a
+wake nothing tells it of, caught by the 10 s look) and MIN-8 (the 10 s look
+on the way to each minute). None of them sleeps a real machine, or knows
+whether WebView2 fires `visibilitychange`, `focus` or `pageshow` on a wake.
+Checked only here. **Not performed yet.** Write down the Windows build and
+the WebView2 runtime version. On a release build, with Claude Code working
+in a terminal so its row says *Working* and a number of minutes:
+
+1. **V83-1 (NexTerm in front):** Put the machine to sleep (Start ▸ Power ▸
+   Sleep) for at least 5 minutes, wake it, and read the row at once: within
+   10 seconds it shows the minutes that really passed, sleep included.
+2. **V83-2 (another app in front):** The same with another window in front
+   during the sleep, switching back to NexTerm after the wake.
+3. **V83-3 (minimised):** Minimise NexTerm for 3 minutes, then restore it:
+   the row is right within 10 seconds.
+
+If a row stays behind for longer than 10 seconds after a wake, write down
+how long, the build, and whether NexTerm was in front.
+
 ## What the first run found
 
 Run on 2026-09-20 against the v0.5.4 portable build, Windows 10 Pro
