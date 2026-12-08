@@ -809,6 +809,10 @@ impl PtyManager {
         let issued = IssuedToken { control: self.control.as_deref().filter(|_| control_env.is_some()), session_id: &session_id };
         set_session_env(&mut cmd, control_env.as_ref(), claude_normal_screen, auto_typed);
         let integration = shell_integration::for_shell(&shell_path);
+        // Only once the hooks are in can the shell print its first D: one
+        // whose rc files could not be written starts plainly and never does,
+        // and the page would otherwise wait for it.
+        let reports_prompt = integration.hooks && shell_integration::reports_first_prompt(&shell_path);
         for (key, value) in integration.env {
             cmd.env(key, value);
         }
@@ -1022,6 +1026,7 @@ impl PtyManager {
             shell: shell_path,
             created_at,
             cwd: started_in,
+            reports_prompt,
         })
     }
 
@@ -1256,6 +1261,10 @@ impl PtyManager {
                 shell: s.shell.clone(),
                 created_at: s.created_at,
                 cwd: None,
+                // From the shell's path, as spawn decided it. Spawn also
+                // says `false` when the hooks could not be written; that is
+                // not kept, and the page reads the spawn result, not this.
+                reports_prompt: shell_integration::reports_first_prompt(&s.shell),
             })
             .collect()
     }

@@ -92,6 +92,7 @@ import { usePathDropStore } from '../../stores/pathDropStore.js';
 import { pathDropLabel } from '../../lib/terminalFileDrop.js';
 import { ControlledBadge, LockBadge, ReadOnlyBadge, StripHandle, StripOverlay } from './HiddenStrip.jsx';
 import { ReadOnlyStrip } from './ReadOnlyStrip.jsx';
+import { PromptWaitStrip } from './PromptWaitStrip.jsx';
 import { headerCloseGestures, stripShown, useRefocusAfterMenu, useStripOverlay } from './stripReveal.js';
 import { displayTitle } from '../../lib/tabTitle.js';
 import { useEdgeFade } from '../../hooks/useEdgeFade.js';
@@ -1466,6 +1467,10 @@ function TerminalPane({
             {/* A row of its own too, for the same reason: the terminal is
                 read-only, with Turn Off (bundle 4, A3). */}
             <ReadOnlyStrip tabId={boundTab.id} />
+            {/* And one for lines held for the shell's first prompt, with Type
+                Now and Cancel (task A, item 1): over the terminal it would
+                hide the rc file's question it waits behind. */}
+            <PromptWaitStrip tabId={boundTab.id} />
             <div className="relative flex-1 min-h-0">
               <TerminalView tabId={boundTab.id} active={isActivePane} />
             </div>

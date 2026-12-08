@@ -1175,6 +1175,21 @@ With it on, the rules are:
 - **Live output only.** Output a terminal received before you first looked at
   it, and restored scrollback, is ignored: what a program copied an hour ago
   in a background tab is not what you want on the clipboard now.
+- **At most 4 copies in 2 seconds per terminal.** A program that copies
+  faster does not make the clipboard flicker: the copies beyond that are
+  merged, and only the latest is put on the clipboard once the 2 seconds
+  allow it, so the clipboard still ends with the program's last copy — up to
+  2 seconds late. Anything you copy yourself in that gap can be overwritten
+  by it. Just before that late copy, NexTerm checks again that the setting
+  is still on; if you turned it off meanwhile, the copy is dropped.
+- **A flood stops copies.** More than 50 copy requests within 10 seconds is
+  not copying — it is output nobody meant as copies, such as a replayed log
+  or a file shown with `cat`. NexTerm then takes no copies from that
+  terminal, the waiting one included, until it has gone 10 seconds without a
+  request. The first time, it prints one notice in that terminal saying so
+  (it never says what the text was); it does not repeat in that terminal
+  until NexTerm restarts, and like the other notices it waits for a
+  full-screen program to leave the screen.
 - **Nothing is logged.** What a program copies is never written to the log,
   kept in notifications, or saved with the scrollback.
 
@@ -1655,7 +1670,11 @@ in alongside what you already have.
 layout template: open it and each terminal types its command the moment its
 shell has drawn its first prompt — the same wait NexTerm uses before typing an
 agent, so nothing is typed ahead of the prompt and echoed twice (a shell that
-never reports its prompt, like fish or sh, gets it after three seconds). It is
+never reports its prompt, like fish or sh, gets it after three seconds; one
+that reports it but is slow, or asks something first, keeps the command
+waiting for as long as it takes, with a strip above the terminal to type it
+now or cancel it: see *Held for the first prompt* under *What NexTerm types is
+not taken by a start-up question*). It is
 typed as you would type it, with `Enter`, in zsh, bash, PowerShell or cmd
 alike — in the default shell, since a saved group does not remember which
 shell each terminal ran. Right-click the saved group → *Edit Startup
@@ -1691,7 +1710,11 @@ join its group instead of rearranging the editor. Settings ▸ Text Editor ▸
 Code runs in a terminal, and that terminal comes back offering the
 conversation: *Resume* types the command that continues it. Nothing starts by
 itself — an agent spends tokens — and the terminal's scrollback is not
-restored, only the conversation inside the agent. It works for an agent you
+restored, only the conversation inside the agent. *Resume* types once the
+shell has drawn its first prompt; a shell that is slow to start, or asks
+something first, holds the command, with *Type Now* and *Cancel* on a strip
+above the terminal (see *Held for the first prompt*), and *Cancel* leaves the
+offer up. It works for an agent you
 typed yourself (`opencode`, `opencode -c`, `claude`, `claude --resume <id>`) as
 well as one started from a pane's menu (right-click the empty part of its tab
 strip → *New opencode Terminal* / *New Claude Code Terminal*); a line that
@@ -1868,6 +1891,11 @@ restored terminal's *Resume*, it checks Claude Code's transcripts:
   looking at another config folder than your shell's, for instance when
   `CLAUDE_CONFIG_DIR` is set only in your shell profile), something unreadable
   or a link, or no answer within about 2 seconds.
+
+Because the check can take that long, NexTerm looks again right after it for a
+password prompt that came up meanwhile (sudo in a shell startup file, an ssh
+key's passphrase). If there is one, nothing is typed into it, the offer to
+resume stays on screen, and the terminal says why.
 
 When the list is loaded, an entry whose conversation was never saved, by the
 same test, is removed from it, unless a terminal in this window is running or
@@ -2562,11 +2590,14 @@ the startup commands of a layout template or a saved workspace, a resumed or
 forked conversation, *Resume* in a restored terminal that offers its
 conversation back, `nexterm-cli new-split` with a command, and a project
 command run in a new split or a new tab. It types once the shell has drawn
-its first prompt, or after 3 seconds. Oh My Zsh's "Update Oh My Zsh? [Y/n]"
-and powerlevel10k's configuration wizard come up while `.zshrc` runs, before
-that first prompt. Without the variables below, the wait runs out and the
-question takes the first character of the line as its answer: `codex` runs
-as `odex`, and a command starting with `y` (`yarn dev`) starts an update. So
+its first prompt; a shell that never reports its prompt gets the line after
+3 seconds (see *Held for the first prompt* below). Oh My Zsh's "Update Oh My
+Zsh? [Y/n]" and powerlevel10k's configuration wizard come up while `.zshrc`
+runs, before that first prompt. Before NexTerm held the line for that prompt,
+the wait ran out and the question took the first character of the line as
+its answer: `codex` ran as `odex`, and a command starting with `y`
+(`yarn dev`) started an update. The line now waits for the answer, but the
+question would still stop every such terminal until it is answered. So
 NexTerm starts:
 
 - **every terminal** with `POWERLEVEL9K_DISABLE_CONFIGURATION_WIZARD=true`:
@@ -2587,8 +2618,9 @@ Oh My Zsh honours `DISABLE_AUTO_UPDATE` only while `.zshrc` sets no
 `zstyle ':omz:update' mode`. With none, which is how Oh My Zsh's template
 ships, it would ask, and the variable stops it; the modes `auto`, `reminder`
 and `disabled` never ask. But a `.zshrc` that says
-`zstyle ':omz:update' mode prompt` still asks in every terminal, and the
-question still takes the first character of what NexTerm types. Use
+`zstyle ':omz:update' mode prompt` still asks in every terminal. NexTerm
+holds what it would type until the question is answered, but *Type Now*
+pressed while it asks gives the question the line's first character. Use
 `reminder` there to be told about updates without being asked. bash, fish
 and a zsh without Oh My Zsh or powerlevel10k are not affected.
 
@@ -2605,10 +2637,68 @@ not run. This check still needs a person, and none has been made yet:
   asks nothing and updates nothing, while a plain New Terminal beside it
   still asks (answer `n`). Then add `zstyle ':omz:update' mode prompt` to
   `.zshrc`, make the update due again and open the group: write down what
-  happens. Expected: it asks, takes the `y` as its answer and updates, and
+  happens. Expected since the line is held (below): it asks, the strip above
+  the terminal names `startup command: yes nexterm | head -n 1`, and nothing
+  is typed; answer `n`, and `nexterm` is printed after the prompt. *Type
+  Now* pressed while it asks gives it the `y` as its answer: it updates, and
   zsh then reports `es` as not found; that is the known limit. With
   powerlevel10k and no `~/.p10k.zsh`, neither a new terminal nor the group's
   starts the wizard, and `p10k configure` still does.
+
+**Held for the first prompt.** zsh, bash, PowerShell and cmd tell NexTerm
+each time they draw a prompt, the first one included. In those, NexTerm
+waits for that first prompt as long as it takes before it types a line of
+its own, so a slow `.zshrc`, or one that asks something first (compinit's
+"Ignore insecure directories and continue [y] or abort compinit [n]?", a
+`read`), no longer gets the line as its answer. While a line waits, a thin
+strip above the terminal says *Waiting for the shell's first prompt to
+type:* and names what waits: *Claude Code*, *opencode (resume)*, *Claude
+Code (fork)*, `startup command: npm run dev`, `project command: make test`.
+It has two buttons:
+
+- *Type Now* types the line at once, as NexTerm used to after 3 seconds.
+  It is greyed out while the terminal asks for a password, since the line
+  would not be typed into that anyway. A later line NexTerm types into the
+  same shell does not wait again.
+- *Cancel* types nothing. A new agent terminal stays a plain shell, a
+  restored terminal offers *Resume* again, a fork's terminal is left as it
+  is, and a startup or project command is reported in the terminal as not
+  typed (`startup command not typed — cancelled: npm run dev`).
+
+The strip never takes the keyboard. Answer the question in the terminal and
+the line follows the prompt. The strip goes when the line is typed, when you
+cancel, or when the terminal closes or its shell exits or restarts. There is
+no time limit. A program's `nexterm-cli send` never waits for it.
+**The limits:** an rc file that execs tmux or another shell never lets the
+outer shell report its first prompt, so the line waits until you pick *Type
+Now* or *Cancel*. fish, sh, WSL, any other shell, and a shell whose NexTerm
+integration could not be set up still get the line after 3 seconds. On
+Windows, a `bash` in the Windows folder (System32's `bash.exe`), one
+in a `\Microsoft\WindowsApps\` folder (the Store's WSL alias) and a plain
+`bash`, whichever one `PATH` finds, count as WSL and keep the 3 seconds; Git
+Bash, given by its full path, is held.
+
+The suites check the hold on the browser mock (`prompt_hold` PH-00 to PH-09),
+the strip mounted with real React (`prompt_wait_strip_mounted` PW-01 to
+PW-06), and which shells report (`cargo test` pty::shell_integration). None
+runs a real slow rc file in the app, so that needs a person, and none has
+checked it yet:
+
+- **H32** — in the app on macOS, with zsh as the default shell, on a test
+  account or with a `.zshrc` you have a copy of. (1) Put `sleep 8` at the
+  top of `.zshrc`, save a group whose one terminal has the startup command
+  `echo held`, and open it: for about 8 seconds the strip names
+  `startup command: echo held` and nothing is typed, then `held` is printed
+  once, after the prompt, and the strip goes. (2) Make compinit ask: create
+  a folder, make it group-writable (`chmod g+w`), and add it to `fpath`
+  before `compinit` runs in `.zshrc`. Open a New Claude Code Terminal:
+  compinit asks whether to ignore insecure directories, the strip names
+  *Claude Code*, and the question gets no letter; answer `y`, and `claude`
+  is typed after the prompt. (3) Do (2) again and click *Type Now* while it
+  asks: the line goes in at once, and the question takes its first letter.
+  (4) Do (2) again and click *Cancel*: nothing is typed, the strip goes, and
+  the terminal stays a plain shell. Each time, the keyboard stays in the
+  terminal: what you type after a click reaches it. **Not performed yet.**
 
 ### Settings and themes
 

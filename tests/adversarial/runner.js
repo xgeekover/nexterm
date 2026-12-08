@@ -254,6 +254,10 @@ import './ime_composition_guard.test.js';
 import './ime_trace.test.js';
 // auto_typed on the shells NexTerm types into on its own, and only those (bundle 7, P1: Oh My Zsh's update question eats the first typed character); ATS-99 tears down.
 import './auto_typed_spawn.test.js';
+// Lines NexTerm types on its own held for a shell that reports its first prompt, with no time limit: Type Now, Cancel, close, exit, several waiters (task A, item 1; PH-*).
+import './prompt_hold.test.js';
+// The strip that shows that hold, mounted with real React: only during a hold, Type Now (disabled while typing is hidden) and Cancel, no focus taken, above the terminal (task A, item 1, AC8; PW-*).
+import './prompt_wait_strip_mounted.test.js';
 // Draw Bold Text in Bright Colors (bundle 7, F3): the setting on new and live terminals, SGR 1;31 in @xterm/headless (loaded long before, by agent_message_marks), the renderers' redraw hooks; BB-99 tears down.
 import './bold_bright_colors.test.js';
 // OSC 8 file: hyperlinks open in the editor (bundle 7, F2): the handler on what @xterm/headless stored (OX-*), then real xterm 6 clicked in headless Chromium (OL-*; OL-99 tears down).

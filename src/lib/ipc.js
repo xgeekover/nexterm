@@ -904,6 +904,12 @@ class BrowserMockBridge {
   constructor() {
     this.sessionCounter = 1;
     this.ptySessions = new Map();
+    // Whether `pty_spawn` says the new shell reports its first prompt
+    // (`reports_prompt`). Off unless a test turns it on (prompt_hold): the
+    // backend says yes for zsh, and the mock's default shell is '/bin/zsh',
+    // so mirroring it would hold every line dozens of suites type at the
+    // prompt wait into a shell that never draws a prompt here.
+    this.reportsPrompt = false;
     this.eventListeners = new Map();
     this.files = new Map(Object.entries(DEFAULT_PROJECT_FILES));
     this.directories = new Set(['/workspace', '/workspace/src', '/workspace/tests']);
@@ -1437,6 +1443,9 @@ class BrowserMockBridge {
           active: true,
           created_at: Date.now(),
         };
+        // Only when a test asked for it (see the constructor): absent, as
+        // from a backend that predates the field, is "does not report".
+        if (this.reportsPrompt === true) sessionInfo.reports_prompt = true;
         this.ptySessions.set(sessionId, sessionInfo);
         return sessionInfo;
       }

@@ -541,7 +541,9 @@ the webview ahead of xterm, and ConPTY has to pass the resize on both ways.
 Never run on Windows: the suites hold the typing against a mock shell, and on
 macOS it was checked with zsh only. The command is typed when the shell's first
 OSC 133 "D" arrives — which ConPTY may hold back with the next frame (see V14)
-— or three seconds after the shell started.
+— or three seconds after the shell started. (Since task A, item 1, PowerShell
+and cmd are no longer typed into at three seconds: the command is held, with
+a strip, until that D comes; V84 checks it.)
 
 - A saved group does not remember which shell each terminal ran — it opens
   every terminal in Settings ▸ Terminal ▸ Default Shell — so run this once with
@@ -2939,6 +2941,54 @@ in a terminal so its row says *Working* and a number of minutes:
 
 If a row stays behind for longer than 10 seconds after a wake, write down
 how long, the build, and whether NexTerm was in front.
+
+### V84 — lines held for the first prompt (task A, item 1; README H32)
+
+Covered by `cargo test` in src-tauri: pty::shell_integration
+`exactly_the_shells_whose_hooks_print_a_d_report_their_first_prompt` (zsh,
+bash, PowerShell and cmd report; fish, sh, WSL and others do not),
+`on_windows_only_a_bash_outside_the_windows_directory_reports` (the Windows
+bash rule as a string rule, run on every platform: System32's `bash.exe`, a
+`\Microsoft\WindowsApps\` path and a plain `bash` do not report, Git Bash's
+full path does) and, in a `cfg(windows)` test first run by the Windows CI
+job, `on_windows_the_wsl_launcher_never_reports_and_git_bash_does`; and
+models (`reports_prompt` on the spawn result). Covered by the JS suites:
+prompt_hold PH-00 to PH-09 (the hold on the browser mock) and
+prompt_wait_strip_mounted PW-01 to PW-06 (the strip). None of them runs
+PowerShell, cmd, Git Bash or WSL, so none shows that PowerShell and cmd
+really report their first prompt through ConPTY, how `PATH` finds a plain
+`bash`, or whether the Store's WSL alias is on the machine. Checked only
+here. **Not performed yet.** Write down the Windows build, the WebView2
+runtime version and what `where.exe bash` prints. On a release build, save
+a group whose one terminal has the startup command `echo held`
+(Settings ▸ Terminal ▸ Default Shell decides the shell it opens in):
+
+1. **V84-1 (PowerShell):** With the default shell PowerShell, open the
+   group: `held` is printed once, after the first prompt, and no strip
+   stays (it may show for a moment). Then back up `$PROFILE`, add
+   `Start-Sleep 8` to it and open the group again: for about 8 seconds the
+   strip says *Waiting for the shell's first prompt to type: startup
+   command: echo held* and nothing is typed, then `held` is printed after
+   the prompt and the strip goes by itself. Put `$PROFILE` back.
+2. **V84-2 (cmd):** With the default shell cmd, open the group: `held` is
+   printed once, after the prompt, and the strip goes by itself.
+3. **V84-3 (Git Bash):** With the default shell Git Bash
+   (`C:\Program Files\Git\bin\bash.exe`), open the group: `held` is printed
+   after the prompt. Then add `sleep 8` at the top of `~/.bashrc` (back it
+   up first): the strip holds the line for about 8 seconds, then it goes in
+   after the prompt. Open the group twice more and click *Type Now*, then
+   *Cancel*, while the strip shows: *Type Now* types `echo held` at once;
+   *Cancel* types nothing, the strip goes, and the terminal says
+   `startup command not typed — cancelled: echo held`. Put `~/.bashrc` back.
+4. **V84-4 (WSL and a plain bash):** Type `bash` as the default shell, then
+   `C:\Windows\System32\bash.exe`, and, if `where.exe bash` lists one under
+   `%LOCALAPPDATA%\Microsoft\WindowsApps`, that path. Each time, open the
+   group: `held` is typed about 3 seconds after the shell started, with no
+   strip. Write down which of the three exist on the machine.
+
+If a PowerShell or cmd strip stays until *Type Now*, the first prompt's
+report did not arrive: write down the shell's version. If a WSL bash shows
+a strip, the WSL rule missed that path: write down the path.
 
 ## What the first run found
 

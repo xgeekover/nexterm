@@ -660,6 +660,109 @@ The settings have SET-38 and SET-39 (`settings`) and SW-B7-01 and SW-B7-02
 What needs a person is README H29 and
 [WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V81.
 
+### Lines held for the first prompt (T-20261207-212239-c898, items 1 and 5a)
+
+Both new files are registered in `runner.js` right after
+`auto_typed_spawn`, `prompt_hold` first.
+
+- **`prompt_hold.test.js` (PH-00 to PH-09)** — item 1, the store's hold
+  (README *Held for the first prompt*). The browser mock reports the first
+  prompt only when a case sets `mockBridge.reportsPrompt` (PH-00 checks
+  that it is off by default, since its `/bin/zsh` would otherwise hold in
+  every suite that types). The prompt wait is shortened to 80 ms, every
+  `pty_write` is caught, and each case ends with no wait still subscribed
+  (`__typingWaitCount()`). PH-01: past the wait with no D, none of the five
+  callers (startAgent, resumeAgent, typeStartupCommand, typeProjectCommand,
+  forkConversation) types, `tab.promptHold` names each, and a later D types
+  each once, the agent watched. PH-02 and PH-03: Type Now types unwatched,
+  and never into a password prompt. PH-04: Cancel on all five (nothing
+  typed, no agent recorded, the resume offered again, the fork untyped, the
+  'cancelled' notices with the line). PH-05: close, shell exit with two
+  waiters, and restartShell. PH-06: `typeForProgram` never holds. PH-07:
+  two lines on one tab released by one Type Now. PH-08: after Type Now,
+  Resume's second look does not hold again. PH-09: a shell that does not
+  report is typed at the wait. Each of nine mutations of the store and the
+  mock turns at least one case red.
+- **`prompt_wait_strip_mounted.test.js` (PW-01 to PW-06)** — item 1, the
+  strip (`PromptWaitStrip.jsx`), rendered with real React on react_page.js
+  and bundled with esbuild with its own store and mock, as
+  `agent_sessions_rename_mounted` is. PW-01: no strip without a hold; during
+  one, only the holding terminal's strip, a thin row in the flow (not
+  `absolute`), with the words and every label as one cleaned line, gone
+  with the hold. PW-02: Type Now and Cancel call
+  `typeHeldNow` and `cancelHeldTyping` (stood in for) with their own tab id,
+  and the keyboard goes back to that pane's terminal. PW-03: Type Now is
+  disabled while that terminal's typing is hidden, with
+  `TYPING_HIDDEN_LABEL` as its tooltip, and enabled again after; Cancel
+  stays. PW-04: the strip coming, changing and going leaves focus in the
+  terminal. PW-05: on the real store, a held startup command is named,
+  Cancel drops it with its notice, and Type Now types the next. PW-06: the
+  source order in TerminalSplitContainer.jsx, as `read_only` RO-18 reads
+  it: mounted once, after the read-only strip, above the terminal's box.
+  Each fails with its part of the strip broken: the mount removed or moved
+  below the terminal (PW-06), the strip never shown or showing another
+  tab's hold, the strip laid over the terminal, Type Now never disabled,
+  the buttons swapped, Type Now with `autoFocus` (PW-04), the labels
+  dropped.
+- **`secret_input.test.js` SI-28** — item 5a: a password prompt that comes
+  up during Resume's Claude transcripts check is looked for again before
+  the line is typed, as the fork does (FK-09). The mock says
+  `pty_input_hidden` only after `claude_conversations`: nothing is typed,
+  the offer is back, and the terminal says why. SI-25 still counts five
+  store writers.
+- **`cargo test`** — pty::shell_integration
+  `exactly_the_shells_whose_hooks_print_a_d_report_their_first_prompt` and
+  `on_windows_only_a_bash_outside_the_windows_directory_reports` (System32,
+  `\Microsoft\WindowsApps\` and a plain `bash` do not report), run on every
+  platform; `on_windows_the_wsl_launcher_never_reports_and_git_bash_does` is
+  `cfg(windows)`, first run by the Windows CI job; models
+  `a_session_says_whether_its_shell_reports_its_first_prompt`.
+
+What needs a person is README H32 and
+[WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V84.
+
+### OSC 52 write rate limit (T-20261207-212239-c898, item 5b)
+
+- **`osc52.test.js` O52-11 to O52-17** — the limit in `Osc52Addon`
+  (README *Programs setting the clipboard*): 4 writes per terminal in any
+  2 s, extra writes merged into one pending write that the latest replaces,
+  and more than 50 requests in 10 s stopping writes until 10 s of quiet,
+  with one `OSC52_RATE_NOTICE`. A `manualClock` in the file passes `now`,
+  `setTimeout` and `clearTimeout` to `installOsc52`, and its `advance(ms)`
+  runs each due timer at its own time. O52-11: a burst of 4 is written at
+  once; writes 5 to 10 within 2 s give one more write, the last text, at
+  exactly the moment the window has room; the window slides; refusals take
+  no room; another terminal has its own window. O52-12: 50 requests in 10 s
+  do not flood, the 51st does (the pending write and its timer dropped, one
+  notice); every request while stopped starts the 10 s over (9999 ms is too
+  short, 10000 ms resumes); a second flood stops writes without a second
+  notice; refusals never count. O52-13: the notice waits for the normal
+  screen, once per tab id for the session, as a kind of its own next to the
+  'disabled' notice; neither notices nor the console carry the text.
+  O52-14: dispose drops the pending write and clears its timer, and a timer
+  that fires anyway writes nothing. O52-15: a pending write is dropped,
+  silently, when writes were turned off, the output became kept history, or
+  the setting throws before it is due; left alone it lands. O52-16: a copy
+  that comes once the window has room goes at once and the older pending one
+  is never written after it; a timer that fires early waits again. O52-17:
+  without a clock passed in (as terminalRegistry.js installs it, which
+  O52-10 pins) the real clock and timers hold the 5th write and land it
+  about 2 s later, and dispose cancels the real timer.
+- **The retarget of O52-01 to O52-10 (AC11).** Their `terminal()` helper
+  now passes a clock that steps past the 2 s window at every read, with a
+  timer that never fires, so none of their writes is held, and one that
+  were would never land and fail the test. Their test bodies are
+  byte-identical to before; without the retarget O52-01 (11 writes in a
+  row) fails on the limit.
+- Each of twelve mutations of `osc52.js` turns at least one of O52-11 to
+  O52-17 red: the limiter removed (O52-11 to O52-17 all fail), the first
+  held copy kept instead of the latest, no second look before the late
+  write, dispose keeping the pending write, flooding at 50, the quiet not
+  restarted by requests, the flood keeping the pending write, the notice
+  said directly instead of through `_tell`, a 1 s window, an immediate
+  write leaving the older pending one, an early timer writing anyway, and
+  refusals counted.
+
 ## Adding a test
 
 Write the test first and **watch it fail**. A test added after the fix, that

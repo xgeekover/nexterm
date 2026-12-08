@@ -35,6 +35,23 @@
 //!
 //! Every other shell falls back to plain spawning (no markers, blocks only
 //! close when the shell exits, and the tab's cwd never updates after spawn).
+//!
+//! `reports_first_prompt` says which shells announce their FIRST prompt with
+//! a D: the four above, matched by the same file name as `for_shell`. The
+//! spawn result carries it (`PtySessionInfo::reports_prompt`) because the
+//! page types lines into a new shell on its own — an agent, a resume, a
+//! template's startup command — once that D has come. For a shell that sends
+//! one, it waits for it rather than typing at a fixed timeout into whatever
+//! the user's rc file may still be asking; for one that never sends a D,
+//! that wait could only end at the timeout, so the timeout stays. Windows is
+//! the one case where the name is not enough: a bash there that is not an
+//! absolute path, or that lives in the Windows directory, is WSL's launcher,
+//! which gets the `--rcfile` arguments but cannot read a Windows path from
+//! inside the distribution, so it never reports. So is a `bash.exe` under
+//! `\Microsoft\WindowsApps\`: WSL from the Microsoft Store puts an
+//! app-execution alias for it there, in the user's own folder. Since the page
+//! holds such a line until the D comes, with no time limit, a launcher
+//! counted as reporting would wait for the user every time.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -46,11 +63,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub struct ShellIntegration {
     pub env: Vec<(String, String)>,
     pub args: Vec<String>,
+    /// NexTerm's hooks went in: the generated rc files, script or prompt are
+    /// in place. False for a shell we have nothing for, and for one whose
+    /// files could not be written, which starts plainly (perhaps still as a
+    /// login shell, so `args` alone does not say) and reports nothing.
+    pub hooks: bool,
 }
 
 impl ShellIntegration {
     fn none() -> Self {
-        ShellIntegration { env: Vec::new(), args: Vec::new() }
+        ShellIntegration { env: Vec::new(), args: Vec::new(), hooks: false }
     }
 }
 
@@ -83,19 +105,79 @@ pub fn for_shell(shell_path: &str) -> ShellIntegration {
 /// `for_shell`, told whether zsh and bash start as login shells instead of
 /// asking the platform — so that both kinds can be tested on any machine.
 fn for_shell_as(shell_path: &str, login: bool) -> ShellIntegration {
-    let file_name = Path::new(shell_path)
-        .file_name()
-        .map(|n| n.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
-    let stem = file_name.strip_suffix(".exe").unwrap_or(&file_name);
-
-    match stem {
+    match shell_stem(shell_path).as_str() {
         "zsh" => zsh_integration(login),
         "bash" => bash_integration(login),
         "pwsh" | "powershell" => pwsh_integration(),
         "cmd" => cmd_integration(),
         _ => ShellIntegration::none(),
     }
+}
+
+/// The executable's file name as `for_shell` and `reports_first_prompt`
+/// match it: lower-cased, `.exe` left off.
+fn shell_stem(shell_path: &str) -> String {
+    let file_name = Path::new(shell_path)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    match file_name.strip_suffix(".exe") {
+        Some(stem) => stem.to_string(),
+        None => file_name,
+    }
+}
+
+/// Whether the shell at `shell_path`, started with `for_shell`'s
+/// integration, sends a D (OSC 133) as it draws its first prompt: zsh, bash,
+/// PowerShell and cmd do — zsh's and bash's precmd hooks run before the first
+/// prompt, PowerShell's `prompt` and cmd's `PROMPT` are that prompt — and
+/// every other shell never does. Matched like `for_shell`, so the two cannot
+/// disagree about a name.
+///
+/// On Windows a bash only counts as an absolute path outside the Windows
+/// directory (`windows_bash_reports`). The caller also needs the hooks to
+/// have gone in (`ShellIntegration::hooks`); this asks only about the shell.
+pub fn reports_first_prompt(shell_path: &str) -> bool {
+    match shell_stem(shell_path).as_str() {
+        "zsh" | "pwsh" | "powershell" | "cmd" => true,
+        "bash" => !cfg!(windows) || windows_bash_reports(shell_path, &windows_system_root()),
+        _ => false,
+    }
+}
+
+/// Windows: whether the bash at `shell_path` is one NexTerm's `--rcfile`
+/// reaches — Git Bash, MSYS2, Cygwin — rather than WSL's launcher. That
+/// launcher is `bash.exe` in System32, and a bare `bash` is looked up on the
+/// PATH, where System32 usually comes first; it starts a Linux bash that
+/// cannot open the Windows path it is given, so no D ever comes. The
+/// Microsoft Store's WSL adds the same launcher as an app-execution alias
+/// under `%LOCALAPPDATA%\Microsoft\WindowsApps`, outside `system_root`, so
+/// any path through a `\Microsoft\WindowsApps\` folder does not count
+/// either. Only an absolute path outside both counts. A plain string check,
+/// so that it means the same on every machine the tests run on.
+fn windows_bash_reports(shell_path: &str, system_root: &str) -> bool {
+    let path = shell_path.trim().replace('/', "\\").to_lowercase();
+    let path = path.strip_prefix(r"\\?\").unwrap_or(&path);
+    let bytes = path.as_bytes();
+    let on_a_drive = bytes.len() > 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\';
+    if !on_a_drive && !path.starts_with(r"\\") {
+        return false;
+    }
+    if path.contains(r"\microsoft\windowsapps\") {
+        return false;
+    }
+    let root = system_root.trim().replace('/', "\\").to_lowercase();
+    let root = root.trim_end_matches('\\');
+    !(path.starts_with(root) && path[root.len()..].starts_with('\\'))
+}
+
+/// Where Windows keeps its own programs: `%SystemRoot%`, normally
+/// `C:\Windows`, which holds System32 and SysWOW64.
+fn windows_system_root() -> String {
+    ["SystemRoot", "windir"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok().filter(|v| !v.trim().is_empty()))
+        .unwrap_or_else(|| r"C:\Windows".to_string())
 }
 
 // ---------------------------------------------------------------------
@@ -316,11 +398,12 @@ fn zsh_integration(login: bool) -> ShellIntegration {
                     ("NEXTERM_USER_ZDOTDIR".to_string(), user_zdotdir),
                 ],
                 args,
+                hooks: true,
             }
         }
         // If we cannot write the rc files, spawn the shell plainly rather than
         // fail — still a login shell where it should be one.
-        Err(_) => ShellIntegration { env: Vec::new(), args },
+        Err(_) => ShellIntegration { env: Vec::new(), args, hooks: false },
     }
 }
 
@@ -587,9 +670,10 @@ fn bash_integration(login: bool) -> ShellIntegration {
                 path.to_string_lossy().to_string(),
                 "-i".to_string(),
             ],
+            hooks: true,
         },
         // Without the rcfile, a plain login shell still reads the profile.
-        Err(_) if login => ShellIntegration { env: Vec::new(), args: vec!["-l".to_string()] },
+        Err(_) if login => ShellIntegration { env: Vec::new(), args: vec!["-l".to_string()], hooks: false },
         Err(_) => ShellIntegration::none(),
     }
 }
@@ -710,6 +794,7 @@ fn cmd_integration_with_prompt(user: &str) -> ShellIntegration {
     ShellIntegration {
         env: vec![("PROMPT".to_string(), format!("$E]133;D$E\\$E]7;file:///$P$E\\{visible}"))],
         args: Vec::new(),
+        hooks: true,
     }
 }
 
@@ -737,6 +822,7 @@ fn pwsh_integration() -> ShellIntegration {
                     "-Command".to_string(),
                     format!(". '{quoted}'"),
                 ],
+                hooks: true,
             }
         }
         Err(_) => ShellIntegration::none(),
@@ -881,6 +967,134 @@ mod tests {
         assert!(zsh.env.iter().any(|(k, _)| k == "NEXTERM_USER_ZDOTDIR"));
         // Nothing but the login flag, and that only on macOS.
         assert!(zsh.args.iter().all(|a| a == "-l") && zsh.args.len() <= 1, "{:?}", zsh.args);
+    }
+
+    /// The page waits for a reporting shell's first D before it types an
+    /// agent, a resume or a startup command into it, with no timeout; a
+    /// shell wrongly listed here would make it wait until the user steps in,
+    /// and one wrongly left out would be typed into at 3 s as before. Every
+    /// spelling the name matching takes — bare, a path, any case, `.exe` —
+    /// and, for each shell that reports, that `for_shell` really gives it the
+    /// hooks that print the D, as a login shell and as a plain one.
+    #[test]
+    fn exactly_the_shells_whose_hooks_print_a_d_report_their_first_prompt() {
+        // On Windows a bash that is not an absolute path outside the Windows
+        // directory is WSL's launcher; see the next test.
+        let bash = !cfg!(windows);
+        let table: &[(&str, bool)] = &[
+            ("zsh", true),
+            ("ZSH", true),
+            ("zsh.exe", true),
+            ("/bin/zsh", true),
+            ("/opt/homebrew/bin/Zsh.EXE", true),
+            ("bash", bash),
+            ("Bash.exe", bash),
+            ("/bin/bash", bash),
+            ("/usr/bin/BASH", bash),
+            ("C:/Windows/System32/bash.exe", bash),
+            ("C:/Program Files/Git/bin/bash.exe", true),
+            ("C:/msys64/usr/bin/BASH.EXE", true),
+            ("pwsh", true),
+            ("PWSH.EXE", true),
+            ("C:/Program Files/PowerShell/7/pwsh.exe", true),
+            ("powershell", true),
+            ("PowerShell.exe", true),
+            ("C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe", true),
+            ("cmd", true),
+            ("CMD.EXE", true),
+            ("C:/Windows/System32/cmd.exe", true),
+            ("fish", false),
+            ("/usr/local/bin/fish", false),
+            ("sh", false),
+            ("/bin/sh", false),
+            ("nu", false),
+            ("/opt/homebrew/bin/nu", false),
+            ("wsl", false),
+            ("wsl.exe", false),
+            ("WSL.EXE", false),
+            ("C:/Windows/System32/wsl.exe", false),
+            ("/bin/ksh", false),
+            ("zshell", false),
+            ("bash5", false),
+            ("", false),
+        ];
+        for &(shell, reports) in table {
+            assert_eq!(reports_first_prompt(shell), reports, "reports_first_prompt({shell:?})");
+            if reports {
+                for login in [false, true] {
+                    assert!(
+                        for_shell_as(shell, login).hooks,
+                        "{shell:?} reports its first prompt but gets no hooks (login: {login})"
+                    );
+                }
+            }
+        }
+        // And a shell with no hooks never claims any.
+        assert!(!for_shell("fish").hooks);
+        assert!(!for_shell("/bin/sh").hooks);
+        assert!(!ShellIntegration::none().hooks);
+    }
+
+    /// The Windows rule, as a plain string check so that it runs on every
+    /// machine: Git Bash, MSYS2 and Cygwin by their full paths report; WSL's
+    /// launcher — System32's bash.exe, or a bare `bash` that the PATH lookup
+    /// usually sends there — does not, nor does anything else under the
+    /// Windows directory, in any spelling, nor the Microsoft Store's alias
+    /// for it under `\Microsoft\WindowsApps\`.
+    #[test]
+    fn on_windows_only_a_bash_outside_the_windows_directory_reports() {
+        let root = r"C:\Windows";
+        for shell in [
+            r"C:\Program Files\Git\bin\bash.exe",
+            r"C:\Program Files\Git\usr\bin\bash.exe",
+            "C:/Program Files/Git/bin/bash.exe",
+            r"c:\msys64\usr\bin\bash.exe",
+            r"D:\cygwin64\bin\bash.exe",
+            r"\\?\C:\Program Files\Git\bin\bash.exe",
+            r"\\server\tools\git\bin\bash.exe",
+            // Only the directory itself counts, not a name that starts like it.
+            r"C:\WindowsApps\bash.exe",
+            // Nor is a WindowsApps folder that is not Microsoft's the Store's.
+            r"C:\Tools\WindowsApps\bash.exe",
+            r"C:\Users\me\AppData\Local\Microsoft\WindowsAppsX\bash.exe",
+        ] {
+            assert!(windows_bash_reports(shell, root), "{shell:?} should report");
+        }
+        for shell in [
+            "bash",
+            "bash.exe",
+            r"bin\bash.exe",
+            "/usr/bin/bash",
+            r"C:\Windows\System32\bash.exe",
+            r"c:\windows\system32\BASH.EXE",
+            "C:/Windows/System32/bash.exe",
+            r"C:\Windows\Sysnative\bash.exe",
+            r"C:\Windows\SysWOW64\bash.exe",
+            r"\\?\C:\Windows\System32\bash.exe",
+            // The Microsoft Store's WSL: an app-execution alias in the user's
+            // folder, outside the Windows directory, in any spelling.
+            r"C:\Users\me\AppData\Local\Microsoft\WindowsApps\bash.exe",
+            r"c:\users\me\appdata\local\microsoft\windowsapps\BASH.EXE",
+            "C:/Users/me/AppData/Local/Microsoft/WindowsApps/bash.exe",
+            r"\\?\C:\Users\me\AppData\Local\Microsoft\WindowsApps\bash.exe",
+            r"C:\Program Files\WindowsApps\Microsoft\WindowsApps\bash.exe",
+        ] {
+            assert!(!windows_bash_reports(shell, root), "{shell:?} should not report");
+        }
+        // A Windows installed elsewhere, and a root given with a slash at the end.
+        assert!(!windows_bash_reports(r"D:\WINNT\System32\bash.exe", r"D:\WINNT\"));
+        assert!(windows_bash_reports(r"C:\Windows\System32\bash.exe", r"D:\WINNT"));
+    }
+
+    /// Where the matching is the platform's own, on Windows itself.
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_the_wsl_launcher_never_reports_and_git_bash_does() {
+        assert!(!reports_first_prompt("bash"));
+        assert!(!reports_first_prompt("bash.exe"));
+        let system32 = std::path::Path::new(&windows_system_root()).join("System32").join("bash.exe");
+        assert!(!reports_first_prompt(&system32.to_string_lossy()));
+        assert!(reports_first_prompt(r"C:\Program Files\Git\bin\bash.exe"));
     }
 
     /// Runs a real interactive zsh with the generated ZDOTDIR and checks that

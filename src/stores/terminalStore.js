@@ -2038,19 +2038,56 @@ export function __setSubmitInfersRunning(on) {
 }
 
 /**
- * How long a new shell has to draw its first prompt before an agent is typed
- * into it anyway (see `startAgent`).
+ * How long a new shell has to draw its first prompt before a line NexTerm
+ * types on its own — an agent, a resume, a fork, a startup or project
+ * command — goes in anyway, or, for a shell that reports its first prompt,
+ * is held (see `untilPromptReady`).
  *
- * The prompt is recognised by its OSC 133 "D": every shell NexTerm integrates
- * sends one with every prompt, the first included. One with no integration —
- * fish, sh — never will, and is typed into once this is up, as it always was.
- * Counted from when the shell started, so it is only ever waited out on a
- * terminal that has just opened. Long enough for most shells to load their rc
- * files and a PowerShell its profile; one slower than that is typed into
- * early, which is how every agent was typed before there was a wait.
+ * The prompt is recognised by its OSC 133 "D". Every shell NexTerm
+ * integrates sends one with every prompt, the first included, and the
+ * backend says which shell will (`reports_prompt` on the spawn result,
+ * kept as the tab's `reportsPrompt`): zsh, bash, PowerShell, cmd. One with
+ * no integration — fish, sh, WSL's launcher — never will, and is typed into
+ * once this is up, as it always was. Counted from when the shell started, so
+ * it is only ever waited out on a terminal that has just opened.
+ *
+ * A shell that reports but has not drawn its prompt by then is not typed
+ * into early any more: an rc file that is slow, or that is asking something
+ * (compinit's insecure-directories question, a `read`), would take the line
+ * as its answer. The line is held instead, with no time limit, until the D
+ * comes, the user picks Type Now or Cancel (`typeHeldNow`,
+ * `cancelHeldTyping`), or the terminal closes or its shell exits.
  */
 export const AGENT_PROMPT_WAIT_MS = 3000;
 let agentPromptWaitMs = AGENT_PROMPT_WAIT_MS;
+
+/**
+ * Lines held for a shell's first prompt (`untilPromptReady`), by tab id:
+ * `{ sessionId, since, waiters }`, each waiter `{ label, release }`. Kept
+ * here rather than in the store, as `typingOwnLine` and `resolveTimers`
+ * are: what it holds are callbacks. The store shows only what the strip
+ * needs (`tab.promptHold`, `{ since, items }`, never saved). Every waiter on
+ * a tab shares one decision: the D, Type Now, Cancel, or the terminal gone.
+ */
+const promptHolds = new Map();
+
+/**
+ * Tabs whose user picked Type Now (`typeHeldNow`), by tab id: the session
+ * it was picked for. That shell has said nothing in time once, and the user
+ * chose to type into it anyway: a later wait in the same shell — the second
+ * look after Resume's or a fork's lookup, the next agent started there — is
+ * not held again but goes by the prompt wait, as for a shell that never
+ * reports. A new shell (`restartShell`) is held again.
+ */
+const typedWithoutPrompt = new Map();
+
+/** How many waits for a prompt are subscribed to the store right now (`__typingWaitCount`). */
+let typingWaits = 0;
+
+/** Test hook: how many waits for a prompt, or for a password prompt to go, are subscribed to the store. */
+export function __typingWaitCount() {
+  return typingWaits;
+}
 
 /** How often the typing guard asks the backend again while a terminal is asking for a password (`untilTypingSafe`). */
 const HIDDEN_RECHECK_MS = 250;
@@ -2979,6 +3016,10 @@ export const useTerminalStore = create((set, get, api) => {
         // When this shell started: how long an agent waits for its first
         // prompt is counted from here (see `untilPromptReady`).
         spawnedAt: Date.now(),
+        // Whether this shell will say when its first prompt is up (a D):
+        // then a line typed on the user's behalf is held for it rather than
+        // typed at the prompt wait (`untilPromptReady`). Missing means no.
+        reportsPrompt: ptySession.reports_prompt === true,
       };
 
       set((state) => ({ tabs: [...state.tabs, newTab] }));
@@ -3013,16 +3054,78 @@ export const useTerminalStore = create((set, get, api) => {
     }
   };
 
+  /** Show `tabId`'s hold as it is now (`tab.promptHold`), or none: what the strip draws. */
+  const showPromptHold = (tabId) => {
+    const hold = promptHolds.get(tabId);
+    const shown = hold ? { since: hold.since, items: [...hold.waiters].map((w) => w.label) } : null;
+    const tab = get().tabs.find((t) => t.id === tabId);
+    if (!tab || (!shown && !tab.promptHold)) return;
+    set((state) => ({ tabs: state.tabs.map((t) => (t.id === tabId ? { ...t, promptHold: shown } : t)) }));
+  };
+
+  /** Join `tabId`'s hold for `sessionId`, starting one if there is none. Returns the waiter. */
+  const joinPromptHold = (tabId, sessionId, label, release) => {
+    let hold = promptHolds.get(tabId);
+    if (!hold || hold.sessionId !== sessionId) {
+      hold = { sessionId, since: Date.now(), waiters: new Set() };
+      promptHolds.set(tabId, hold);
+    }
+    const waiter = { label: typeof label === 'string' && label ? label : 'a command', release };
+    hold.waiters.add(waiter);
+    showPromptHold(tabId);
+    return waiter;
+  };
+
+  /** A waiter is done, however it ended. The last one out ends the hold, and the strip goes. */
+  const leavePromptHold = (tabId, waiter) => {
+    const hold = promptHolds.get(tabId);
+    if (!hold || !hold.waiters.delete(waiter)) return;
+    if (hold.waiters.size === 0) promptHolds.delete(tabId);
+    showPromptHold(tabId);
+  };
+
+  /**
+   * End `tabId`'s hold with one decision for every waiter on it: 'timeout'
+   * (Type Now — typed as at the prompt wait, unwatched) or 'cancelled'.
+   * Returns whether there was a hold.
+   */
+  const releasePromptHold = (tabId, result) => {
+    const hold = promptHolds.get(tabId);
+    if (!hold) return false;
+    if (result === 'timeout') typedWithoutPrompt.set(tabId, hold.sessionId);
+    for (const waiter of [...hold.waiters]) waiter.release(result);
+    return true;
+  };
+
   /**
    * Wait until `tabId`'s shell has drawn its first prompt, which it says with
    * the first OSC 133 "D" its session reports. Resolves with:
    *
-   *   'ready'   it has, now or earlier
-   *   'timeout' it has not, AGENT_PROMPT_WAIT_MS after the shell started —
-   *             for fish or sh, which send no D, that is every time
-   *   'gone'    the tab closed, or its shell exited or was replaced, first
+   *   'ready'     it has, now or earlier
+   *   'timeout'   it has not, AGENT_PROMPT_WAIT_MS after the shell started,
+   *               and it never will: fish, sh, WSL's launcher (no
+   *               `reportsPrompt`). Also what Type Now (`typeHeldNow`) ends
+   *               a hold with: typed the same way, unwatched
+   *   'cancelled' the user picked Cancel on the hold (`cancelHeldTyping`)
+   *   'starting'  `deadline` came first (see below)
+   *   'gone'      the tab closed, or its shell exited or was replaced, first
+   *
+   * A shell that reports its first prompt (`reportsPrompt`) and has not by
+   * the end of the prompt wait is HELD rather than typed into: its rc file
+   * is still running, and may be asking something (compinit's
+   * insecure-directories question, a `read`) that would take the line as
+   * its answer. The waiter joins the tab's hold (`promptHolds`), the strip
+   * shows it (`tab.promptHold`, with `label`), and it waits with no time
+   * limit for the D ('ready', typed watched as ever), Type Now, Cancel, or
+   * the terminal going. After a Type Now in this shell
+   * (`typedWithoutPrompt`) it is not held again.
+   *
+   * With `deadline` (an absolute time) the wait never holds and never joins
+   * a hold: `typeForProgram` has to answer within its request, so a shell
+   * that would hold is 'starting' at the deadline. Every way out clears the
+   * timer, unsubscribes, and leaves the hold.
    */
-  const untilPromptReady = (tabId) =>
+  const untilPromptReady = (tabId, { label = null, deadline = null } = {}) =>
     new Promise((resolve) => {
       const tab = get().tabs.find((t) => t.id === tabId);
       const sessionId = tab?.sessionId;
@@ -3032,21 +3135,48 @@ export const useTerminalStore = create((set, get, api) => {
         return endsOf(sessionId) > 0 ? 'ready' : null;
       };
       const already = readiness(get());
-      const left = (tab?.spawnedAt ?? 0) + agentPromptWaitMs - Date.now();
-      if (already || left <= 0) {
-        resolve(already || 'timeout');
+      if (already) {
+        resolve(already);
         return;
       }
+      const reports = Boolean(tab?.reportsPrompt) && typedWithoutPrompt.get(tabId) !== sessionId;
+      const waitEnds = (tab?.spawnedAt ?? 0) + agentPromptWaitMs;
+      // When this wait is up, and what it does then: resolve 'timeout' (a
+      // shell that never reports), hold (one that does), or resolve
+      // 'starting' (a deadline that comes first, or would end a hold).
+      let ends = waitEnds;
+      let atEnd = reports ? 'hold' : 'timeout';
+      if (deadline !== null && (reports || deadline < waitEnds)) {
+        ends = deadline;
+        atEnd = 'starting';
+      }
+      const left = ends - Date.now();
+      if (left <= 0 && atEnd !== 'hold') {
+        resolve(atEnd);
+        return;
+      }
+      let done = false;
+      let timer = null;
+      let waiter = null;
       const finish = (result) => {
+        if (done) return;
+        done = true;
         clearTimeout(timer);
         unsubscribe();
+        typingWaits -= 1;
+        if (waiter) leavePromptHold(tabId, waiter);
         resolve(result);
       };
-      const timer = setTimeout(() => finish('timeout'), left);
       const unsubscribe = api.subscribe((state) => {
         const result = readiness(state);
         if (result) finish(result);
       });
+      typingWaits += 1;
+      const hold = () => {
+        if (!done) waiter = joinPromptHold(tabId, sessionId, label, finish);
+      };
+      if (left <= 0) hold();
+      else timer = setTimeout(() => (atEnd === 'hold' ? hold() : finish(atEnd)), left);
     });
 
   /**
@@ -3057,19 +3187,24 @@ export const useTerminalStore = create((set, get, api) => {
    * key's passphrase, a `read -s` — takes whatever is typed as the password,
    * shown nowhere, and a command typed there would be sent as one.
    *
-   * The wait is the one there already was, no longer: until the prompt wait
-   * is up (AGENT_PROMPT_WAIT_MS after the shell started). Resolves with what
-   * `untilPromptReady` did — 'ready', 'timeout' or 'gone' — or with 'hidden'
-   * when the terminal was still asking for a password when the wait was up:
-   * then nothing may be typed, and the caller says so in the terminal.
+   * The password wait is the one there already was, no longer: until the
+   * prompt wait is up (AGENT_PROMPT_WAIT_MS after the shell started). A
+   * shell that reports its first prompt may have been held longer than that
+   * for it (`untilPromptReady`, with `label` and `deadline` passed on); a
+   * line released late — by its D or by Type Now — is checked once more and
+   * not waited for. Resolves with what `untilPromptReady` did — 'ready',
+   * 'timeout', 'cancelled', 'starting' or 'gone' — or with 'hidden' when the
+   * terminal was still asking for a password when the wait was up: then
+   * nothing may be typed, and the caller says so in the terminal. Each
+   * caller handles 'cancelled' as it does 'gone' or 'hidden': nothing typed.
    *
    * What the USER types and pastes is never held: answering the prompt is
    * the whole point, and pasting from a password manager is how most people
    * do it.
    */
-  const untilTypingSafe = async (tabId) => {
-    const readiness = await untilPromptReady(tabId);
-    if (readiness === 'gone') return readiness;
+  const untilTypingSafe = async (tabId, wait = {}) => {
+    const readiness = await untilPromptReady(tabId, wait);
+    if (readiness === 'gone' || readiness === 'cancelled' || readiness === 'starting') return readiness;
     const tab = get().tabs.find((t) => t.id === tabId);
     const sessionId = tab?.sessionId;
     const deadline = (tab?.spawnedAt ?? 0) + agentPromptWaitMs;
@@ -3106,9 +3241,14 @@ export const useTerminalStore = create((set, get, api) => {
         const unsubscribe = api.subscribe((state) => {
           if (gone(state) || typingHidden(state, tabId) !== told) done();
         });
+        typingWaits += 1;
+        let over = false;
         function done() {
+          if (over) return;
+          over = true;
           clearTimeout(timer);
           unsubscribe();
+          typingWaits -= 1;
           resolve();
         }
       });
@@ -3132,19 +3272,26 @@ export const useTerminalStore = create((set, get, api) => {
    *   - a read-only terminal (src/lib/readOnly.js), before the wait and
    *     right before the write: nothing, and the terminal says why
    *     (`readOnly`);
+   *   - held for the first prompt of a shell that reports it (`label` names
+   *     the line on the strip) and the user picked Cancel: nothing, and the
+   *     terminal says so (`cancelled`, the line in the terminal only);
    *   - else `writeRaw`, exactly what pressing the keys would send.
    *
    * Resolves with whether it was typed.
    */
-  const typeWhenSafe = async (tabId, data, { hidden, busy, readOnly, check = null }) => {
+  const typeWhenSafe = async (tabId, data, { hidden, busy, readOnly, cancelled, label = null, check = null }) => {
     const refusedReadOnly = () => {
       if (!isReadOnly(get(), tabId)) return false;
       notifyTerminal(tabId, readOnly);
       return true;
     };
     if (refusedReadOnly()) return false;
-    const readiness = await untilTypingSafe(tabId);
+    const readiness = await untilTypingSafe(tabId, { label });
     if (readiness === 'gone') return false;
+    if (readiness === 'cancelled') {
+      notifyTerminal(tabId, cancelled);
+      return false;
+    }
     if (readiness === 'hidden') {
       notifyTerminal(tabId, hidden);
       return false;
@@ -3651,6 +3798,7 @@ export const useTerminalStore = create((set, get, api) => {
     forgetAgentTitle(tabId);
     opencodeResumers.delete(tabId);
     continuedLatest.delete(tabId);
+    typedWithoutPrompt.delete(tabId);
   };
 
   /** Forget a terminal's conversation bookkeeping: it closed, or its agent ended. */
@@ -4158,6 +4306,8 @@ export const useTerminalStore = create((set, get, api) => {
         agent: serializeAgent(savedTab.agent),
         agentResumeOffered: Boolean(serializeAgent(savedTab.agent)),
         spawnedAt: Date.now(),
+        // As `spawnTab`: the NEW shell's, never saved.
+        reportsPrompt: ptySession.reports_prompt === true,
       });
     }
 
@@ -4996,6 +5146,26 @@ export const useTerminalStore = create((set, get, api) => {
     },
 
     /**
+     * Type Now, on the strip of a terminal whose lines are held for its
+     * shell's first prompt (`untilPromptReady`): every held line goes in now,
+     * as it would have at the prompt wait — unwatched, since nothing says
+     * where the line stands — after its caller's own checks, the password
+     * prompt first (`untilTypingSafe`). Later waits in this shell are not held
+     * again (`typedWithoutPrompt`). Resolves nothing; returns whether there
+     * was a hold. Nothing at all without one.
+     */
+    typeHeldNow: (tabId) => releasePromptHold(tabId, 'timeout'),
+
+    /**
+     * Cancel, on the same strip: nothing held is typed, and each caller ends
+     * as it does when its terminal goes — an agent not started and not
+     * recorded, a resume offered again, a fork left untyped, a startup or
+     * project command said not typed in the terminal. Returns whether there
+     * was a hold. Nothing at all without one.
+     */
+    cancelHeldTyping: (tabId) => releasePromptHold(tabId, 'cancelled'),
+
+    /**
      * Type `data` — keys or text a program sent with `nexterm-cli send`
      * (stage 7, spec D4), already encoded for this terminal's modes — into
      * `tabId`, the way the user's own keys go (`writeRaw`: the line followed
@@ -5007,7 +5177,10 @@ export const useTerminalStore = create((set, get, api) => {
      * the command is for. A shell started a moment ago is waited for until
      * its first prompt, as a startup command is — but only `waitMs`, as the
      * answer has to be back within the request's 3 s; past that it is
-     * 'starting', and the caller can ask again.
+     * 'starting', and the caller can ask again. The wait has that deadline
+     * of its own, so it never holds for a shell that reports its first
+     * prompt and never joins a hold (`untilPromptReady`): such a shell that
+     * has not drawn it is 'starting', and no strip goes up for a program.
      *
      * The caller's own checks come last: `ask()` (may wait: the backend's
      * word on who owns the foreground) and then `check()` (must not: the
@@ -5041,7 +5214,7 @@ export const useTerminalStore = create((set, get, api) => {
       if (typeof data !== 'function' && (typeof data !== 'string' || data === '')) return { status: 'typed' };
       let timer = null;
       const readiness = await Promise.race([
-        untilTypingSafe(tabId),
+        untilTypingSafe(tabId, { deadline: Date.now() + waitMs }),
         new Promise((resolve) => {
           timer = setTimeout(() => resolve('starting'), waitMs);
         }),
@@ -7303,6 +7476,7 @@ export const useTerminalStore = create((set, get, api) => {
           sessionId: ptySession.session_id,
           cwd: ptySession.cwd || rootPath,
           spawnedAt: Date.now(),
+          reportsPrompt: ptySession.reports_prompt === true,
         };
         const group = makeGroup({ name: 'Group 1', tabIds: [initialTab.id] });
 
@@ -7587,7 +7761,9 @@ export const useTerminalStore = create((set, get, api) => {
      * again by the line editor. Typed at a prompt, the agent is watched, and
      * its exit ends the record (see `recordAgent`). A shell that never sends
      * a D gets the command once the wait is up and keeps the record, as
-     * every shell did before.
+     * every shell did before. One that sends a D but has not yet is held for
+     * it (`untilPromptReady`); a Cancel there starts nothing and records
+     * nothing (null), and Type Now types it as the wait would have.
      */
     startAgent: async (tabId, kind) => {
       const targetId = tabId || get().activeTabId;
@@ -7601,8 +7777,8 @@ export const useTerminalStore = create((set, get, api) => {
         return null;
       }
 
-      const readiness = await untilTypingSafe(targetId);
-      if (readiness === 'gone') return null;
+      const readiness = await untilTypingSafe(targetId, { label: agentLabel(kind) });
+      if (readiness === 'gone' || readiness === 'cancelled') return null;
       if (readiness === 'hidden') {
         // Not typed into a password prompt, and said where it would have been.
         const label = agentLabel(kind);
@@ -7667,6 +7843,16 @@ export const useTerminalStore = create((set, get, api) => {
      * the terminal says why (NEVER_SAVED_NOTE), and `onAgentConversationReplaced`
      * is told. When it cannot be told — the lookup failed, or took longer
      * than CLAUDE_LOOKUP_TIMEOUT_MS — the resume is typed as it always was.
+     *
+     * The terminal is checked for a password prompt twice: before that
+     * lookup, and again after it (`untilTypingSafe`), as `forkConversation`
+     * does (review A-R4). The lookup can take that long, and sudo in an rc
+     * file or an ssh passphrase may have come up meanwhile; checked only
+     * before it, the resume line was typed into the prompt as the password.
+     * A terminal asking at the second check gets the offer back with the
+     * same notice as at the first, and one closed or restarted meanwhile
+     * gets nothing. The read-only check and the write follow the second
+     * check with nothing awaited in between.
      */
     resumeAgent: async (tabId, choice = null) => {
       const targetId = tabId || get().activeTabId;
@@ -7708,20 +7894,39 @@ export const useTerminalStore = create((set, get, api) => {
       }
       takeOffer(targetId, agent, { continued });
 
-      const readiness = await untilTypingSafe(targetId);
-      if (readiness === 'gone') return false;
-      if (readiness === 'hidden') {
-        // Not typed into a password prompt: the offer comes back, as it was
-        // taken, and the terminal says why nothing happened.
+      // Not typed into a password prompt: the offer comes back, as it was
+      // taken, and the terminal says why nothing happened.
+      const notTypedHidden = () => {
         giveOfferBack(targetId, agent);
         const why = 'Not resumed — this terminal is asking for a password, and typing is hidden. Answer it, then resume.';
         if (!notifyTerminal(targetId, why)) console.warn(`[TerminalStore] ${why}`);
         return false;
-      }
+      };
+      // Cancelled on the hold for the first prompt: the offer comes back,
+      // and nothing is said — the user chose it.
+      const notTypedCancelled = () => {
+        giveOfferBack(targetId, agent);
+        return false;
+      };
+      const waitLabel = `${agentLabel(agent?.kind)} (resume)`;
+      const shell = get().tabs.find((t) => t.id === targetId)?.sessionId;
+      const readiness = await untilTypingSafe(targetId, { label: waitLabel });
+      if (readiness === 'gone') return false;
+      if (readiness === 'cancelled') return notTypedCancelled();
+      if (readiness === 'hidden') return notTypedHidden();
       // Nor into a read-only terminal, before the lookup and right before the write.
       if (resumeRefusedReadOnly(targetId, agent)) return false;
       const typed = await unlessNeverSaved(targetId, agent, command);
       if (!typed) return false;
+      // The lookup can take a while (up to CLAUDE_LOOKUP_TIMEOUT_MS), and a
+      // password prompt may have come up meanwhile: the terminal is checked
+      // again, as the first time, right before anything is typed — as
+      // forkConversation does (review A-R4).
+      const after = get().tabs.find((t) => t.id === targetId);
+      const again = !after || after.sessionId !== shell || after.exited ? 'gone' : await untilTypingSafe(targetId, { label: waitLabel });
+      if (again === 'gone') return false;
+      if (again === 'cancelled') return notTypedCancelled();
+      if (again === 'hidden') return notTypedHidden();
       if (resumeRefusedReadOnly(targetId, agent)) return false;
       const fresh = typed.agent !== agent;
       if (fresh && !notifyTerminal(targetId, NEVER_SAVED_NOTE)) console.warn(`[TerminalStore] ${NEVER_SAVED_NOTE}`);
@@ -7978,8 +8183,10 @@ export const useTerminalStore = create((set, get, api) => {
           return untyped;
         };
         const shell = get().tabs.find((t) => t.id === tab.id)?.sessionId;
-        const readiness = await untilTypingSafe(tab.id);
-        if (readiness === 'gone') return untyped;
+        const waitLabel = 'Claude Code (fork)';
+        const readiness = await untilTypingSafe(tab.id, { label: waitLabel });
+        // Cancelled on the hold for the first prompt: untyped, said nowhere.
+        if (readiness === 'gone' || readiness === 'cancelled') return untyped;
         if (readiness === 'hidden') return notTypedHidden();
         const saved = await claudeConversationSaved(sessionId);
         // The lookup can take a while (up to CLAUDE_LOOKUP_TIMEOUT_MS), and a
@@ -7987,8 +8194,8 @@ export const useTerminalStore = create((set, get, api) => {
         // again, as the first time, right before anything is typed — as
         // startAgent does after its probe (review A-R4).
         const after = get().tabs.find((t) => t.id === tab.id);
-        const again = !after || after.sessionId !== shell || after.exited ? 'gone' : await untilTypingSafe(tab.id);
-        if (again === 'gone') return untyped;
+        const again = !after || after.sessionId !== shell || after.exited ? 'gone' : await untilTypingSafe(tab.id, { label: waitLabel });
+        if (again === 'gone' || again === 'cancelled') return untyped;
         if (again === 'hidden') return notTypedHidden();
         const now = get().tabs.find((t) => t.id === tab.id);
         // Gone, restarted, or an agent typed by hand meanwhile: nothing.
@@ -8119,11 +8326,16 @@ export const useTerminalStore = create((set, get, api) => {
      * The same way, and on the same schedule, as `startAgent` types an agent:
      * nothing until the shell has drawn its first prompt — its first OSC 133
      * "D" (`untilPromptReady`) — or, for a shell that never sends one (fish,
-     * sh), until AGENT_PROMPT_WAIT_MS after it started; then the line and an
-     * Enter, `\r`, through `writeRaw`, exactly what pressing Enter sends. The
-     * same on every platform and in every shell: PowerShell, cmd and the
-     * POSIX shells all run a line on `\r`, and the command is the user's own
-     * text, typed as they would type it — nothing is quoted for a shell.
+     * sh), until AGENT_PROMPT_WAIT_MS after it started. A shell that sends
+     * one but is slower than that (an rc file still loading, or asking
+     * something) is held for it, with the line named on the strip, until the
+     * D, Type Now or Cancel; a Cancel types nothing and the terminal says so
+     * ('cancelled', with the line — in the terminal, nowhere else). Then the
+     * line and an Enter, `\r`, through `writeRaw`, exactly what pressing
+     * Enter sends. The same on every platform and in every shell:
+     * PowerShell, cmd and the POSIX shells all run a line on `\r`, and the
+     * command is the user's own text, typed as they would type it — nothing
+     * is quoted for a shell.
      *
      * Typed earlier, the line would be typeahead, echoed once by the tty and
      * again by the line editor. Not typed at all when the terminal closed
@@ -8149,6 +8361,8 @@ export const useTerminalStore = create((set, get, api) => {
         hidden: `startup command not typed — this terminal is asking for a password, and typing is hidden: ${line}`,
         busy: `startup command not typed — something is already running here: ${line}`,
         readOnly: readOnlyCommandNotice('startup command', line),
+        cancelled: `startup command not typed — cancelled: ${line}`,
+        label: `startup command: ${line}`,
       });
     },
 
@@ -8161,9 +8375,11 @@ export const useTerminalStore = create((set, get, api) => {
      * for this terminal's shell, never cleaned or rewritten here — a line
      * that is not what the dialog showed is not typed at all. It is asked
      * once more to be one line of text (`untypableLine`), then typed as a
-     * startup command is (`typeWhenSafe`): once the shell is ready, never
-     * into a password prompt or a running program — the terminal says why.
-     * Resolves with whether it was typed.
+     * startup command is (`typeWhenSafe`): once the shell is ready — held
+     * for the first prompt of a shell that reports one, as a startup command
+     * is — never into a password prompt or a running program; the terminal
+     * says why, and says so when the user cancelled the hold. Resolves with
+     * whether it was typed.
      */
     typeProjectCommand: async (tabId, line, { enter = true, fresh = false, check = null } = {}) => {
       if (!get().tabs.some((t) => t.id === tabId)) return false;
@@ -8176,6 +8392,8 @@ export const useTerminalStore = create((set, get, api) => {
         hidden: `project command not typed — this terminal is asking for a password, and typing is hidden: ${line}`,
         busy: `project command not typed — something is already running here: ${line}`,
         readOnly: readOnlyCommandNotice('project command', line),
+        cancelled: `project command not typed — cancelled: ${line}`,
+        label: `project command: ${line}`,
         // Asked last, right before the write: text typed at the prompt
         // meanwhile — in a new split while its shell started, too — and
         // whatever the caller asks (the folder's commands still trusted).
@@ -8452,6 +8670,8 @@ export const useTerminalStore = create((set, get, api) => {
         promptLines.delete(tabId);
         typedBeforePrompt.delete(tabId);
         awaitingShell.delete(tabId);
+        // A Type Now picked for the old shell says nothing about this one.
+        typedWithoutPrompt.delete(tabId);
         forgetAgentTitle(tabId);
         // A bar from the shell that exited describes nothing in the new one.
         cancelProgress(tabId);
@@ -8482,6 +8702,10 @@ export const useTerminalStore = create((set, get, api) => {
                   // was never told a size — so `resizePty` sends what differs.
                   lastSize: size ? tab.lastSize : null,
                   spawnedAt: Date.now(),
+                  // The new shell's own; whatever was held for the old one
+                  // ended when it exited (`untilPromptReady`: 'gone').
+                  reportsPrompt: ptySession.reports_prompt === true,
+                  promptHold: null,
                 }
               : t
           ),
