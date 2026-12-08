@@ -502,7 +502,7 @@ async function writeTab(set, get, targetId, { force = false } = {}) {
       ),
     }));
   } catch (err) {
-    console.error(`[EditorStore] Failed to save file ${tab.filePath}:`, err);
+    console.error('[EditorStore] Failed to save a file:', tab.filePath, err);
     throw err;
   }
 }
@@ -790,7 +790,7 @@ async function previewFromDisk(tab) {
     } catch (err) {
       if (imageRefusalKind(err) === 'not-found') return { deleted: true };
       if (refusedForWhatItIs(err)) return { image: null, failure: imageFailureReason(err, path), deleted: false };
-      console.error(`[EditorStore] Could not read ${path} again for its preview:`, err);
+      console.error('[EditorStore] Could not read a file again for its preview:', path, err);
       return null;
     }
   }
@@ -798,7 +798,7 @@ async function previewFromDisk(tab) {
     return { ...(await markdownPreviewFields(null, path)), deleted: false };
   } catch (err) {
     if (isFileNotFound(err)) return { deleted: true };
-    console.error(`[EditorStore] Could not read ${path} again for its preview:`, err);
+    console.error('[EditorStore] Could not read a file again for its preview:', path, err);
     return null;
   }
 }
@@ -1721,7 +1721,7 @@ async function readSession(set, get, carrying) {
     const missed = [...gone, ...kept];
     if (missed.length > 0) {
       const named = missed.map(({ path, reason }) => `${basename(path)} (${reason})`).join(', ');
-      console.warn(`[EditorStore] Not reopened from the last session: ${named}`);
+      console.warn('[EditorStore] Not reopened from the last session:', named);
     }
     // Read and written with nothing awaited between: a file the user opens
     // now lands before or after this, never in the middle.
@@ -1746,7 +1746,7 @@ async function readSession(set, get, carrying) {
     // Saved even when nothing went in: the files that are gone leave.
     noteSessionChange(get());
   } catch (err) {
-    console.error(`[EditorStore] Could not restore the editor tabs of ${root}:`, err);
+    console.error('[EditorStore] Could not restore the editor tabs of a folder:', root, err);
   }
 }
 
@@ -1850,7 +1850,7 @@ async function openFileTab(set, get, requestedPath, { asText }) {
     } catch (err) {
       // Refused for what it is: the tab opens and says why (P5 draws it).
       if (!refusedForWhatItIs(err)) {
-        console.error(`[EditorStore] Failed to open image ${filePath}:`, err);
+        console.error('[EditorStore] Failed to open an image:', filePath, err);
         set({ openFailure: { path: filePath, fileName: basename(filePath), reason: imageFailureReason(err, filePath) } });
         throw err;
       }
@@ -1871,7 +1871,7 @@ async function openFileTab(set, get, requestedPath, { asText }) {
 
     return add(newEditorTab(filePath, content));
   } catch (err) {
-    console.error(`[EditorStore] Failed to open file ${filePath}:`, err);
+    console.error('[EditorStore] Failed to open a file:', filePath, err);
     // Said on screen as well. Every way of opening a file comes through
     // here — the Explorer, Go to File, a link in a terminal, a search
     // result — and a file the backend would not read, a 60 MB log or a
@@ -2018,7 +2018,7 @@ export const useEditorStore = create((set, get) => ({
     try {
       return placeUnder((await invoke('fs_read_dir', { path, max_depth: FOLDER_LEVELS })) || [], path);
     } catch (err) {
-      console.error(`[EditorStore] Failed to read ${path}:`, err);
+      console.error('[EditorStore] Failed to read a folder:', path, err);
       return [];
     }
   },
@@ -2095,7 +2095,7 @@ export const useEditorStore = create((set, get) => ({
         const resolved = await invoke('fs_set_root', { path: rootPath });
         return await enterRoot(set, get, resolved);
       } catch (err) {
-        console.error(`[EditorStore] Could not open ${rootPath}:`, err);
+        console.error('[EditorStore] Could not open a folder:', rootPath, err);
         get().forgetRoot(rootPath);
         return null;
       }
@@ -2247,7 +2247,7 @@ export const useEditorStore = create((set, get) => ({
     try {
       fields = await markdownPreviewFields(get().tabs.find((t) => isTabOf(t, null, filePath)), filePath);
     } catch (err) {
-      console.error(`[EditorStore] Failed to preview ${filePath}:`, err);
+      console.error('[EditorStore] Failed to preview a file:', filePath, err);
       set({ openFailure: { path: filePath, fileName: basename(filePath), reason: readFailureReason(err, filePath) } });
       throw err;
     }
@@ -2601,7 +2601,7 @@ export const useEditorStore = create((set, get) => ({
       // A new SVG is empty, no picture yet: what comes next is its text (the human's decision OQ-B4e).
       await (isSvgPath(path) ? get().openFileAsText(path) : get().openFile(path));
     } catch (err) {
-      console.error(`[EditorStore] Failed to create file ${path}:`, err);
+      console.error('[EditorStore] Failed to create a file:', path, err);
       throw err;
     }
   },
@@ -2611,7 +2611,7 @@ export const useEditorStore = create((set, get) => ({
       await invoke('fs_create_dir', { path });
       await get().refreshExplorer();
     } catch (err) {
-      console.error(`[EditorStore] Failed to create dir ${path}:`, err);
+      console.error('[EditorStore] Failed to create a folder:', path, err);
       throw err;
     }
   },
@@ -2647,7 +2647,7 @@ export const useEditorStore = create((set, get) => ({
         .forEach((t) => get().closeTab(t.id));
       markDeletedOnDisk(set, get, path);
     } catch (err) {
-      console.error(`[EditorStore] Failed to delete ${path}:`, err);
+      console.error('[EditorStore] Failed to delete:', path, err);
       throw err;
     }
   },
@@ -2712,7 +2712,7 @@ export const useEditorStore = create((set, get) => ({
       set((state) => remapAfterMove(state, oldPath, newPath));
       await get().refreshExplorer();
     } catch (err) {
-      console.error(`[EditorStore] Failed to rename ${oldPath} -> ${newPath}:`, err);
+      console.error('[EditorStore] Failed to rename:', oldPath, '->', newPath, err);
       throw err;
     }
   },
@@ -2765,7 +2765,7 @@ export const useEditorStore = create((set, get) => ({
 
       await get().refreshExplorer();
     } catch (err) {
-      console.error(`[EditorStore] Failed to paste ${srcPath} into ${targetBase}:`, err);
+      console.error('[EditorStore] Failed to paste:', srcPath, 'into', targetBase, err);
       throw err;
     } finally {
       if (copying) set({ pasting: null });

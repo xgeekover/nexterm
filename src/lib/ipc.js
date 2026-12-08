@@ -938,11 +938,20 @@ class BrowserMockBridge {
     // find, and a copy made in the page never reaches it.
     this.clipboard = { text: '', has_image: false };
     // The text `clipboard_write_text` last put on the clipboard (a program's
-    // OSC 52 the user allowed, src/lib/osc52.js), or null, and how many
-    // writes went through. The write also lands in `this.clipboard`, as it
+    // OSC 52 the user allowed, src/lib/osc52.js, or Copy Diagnostics' report,
+    // src/lib/diagnosticsReport.js), or null, and how many writes went through. The write also lands in `this.clipboard`, as it
     // would on the system clipboard. The suites read these.
     this.lastClipboardWrite = null;
     this.clipboardWrites = 0;
+    // What `diagnostics_snapshot` answers from (src-tauri/src/diagnostics.rs):
+    // the problems the backend recorded, oldest first, as `{ seq, time_ms,
+    // level, area, message, repeat }` (a real backend's `message` is a site's
+    // fixed summary or a panic's location, never its stderr line), and how
+    // many it let go of. Empty here,
+    // as in a backend that has met no problem; the suites put in it what a
+    // report should show.
+    this.diagnosticsEntries = [];
+    this.diagnosticsDropped = 0;
     // The conversations `agent_sessions` answers from, in the shape
     // `opencode session list --format json` prints — `directory` included,
     // which the backend narrows by and does not hand back.
@@ -2625,6 +2634,45 @@ class BrowserMockBridge {
         return entries.length;
       }
 
+      // 25. diagnostics_snapshot — what the backend knows for Copy
+      // Diagnostics (src-tauri/src/diagnostics.rs `DiagnosticsSnapshot`): the
+      // problems it recorded, the app and OS facts, the webview's version
+      // where it can tell, and the mask material the page masks the report
+      // with and never prints. The Rust structs' field names and kinds
+      // (ipc_contract.test.js reads both): the ring is
+      // `this.diagnosticsEntries`, copied field by field so nothing else
+      // rides along, and the facts are invented, like `this.systemInfo`'s,
+      // for the OS it names.
+      case 'diagnostics_snapshot': {
+        const home = String(this.systemInfo.home_dir ?? '');
+        const os = {
+          windows: { name: 'Windows 11', version: '24H2', build: '26100', kernel: null },
+          linux: { name: 'Linux', version: 'Example Linux 24.04', build: null, kernel: '6.8.0-mock' },
+        }[this.systemInfo.os] ?? { name: 'macOS', version: '15.2', build: '24C101', kernel: null };
+        const user = home.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
+        return {
+          entries: this.diagnosticsEntries.map(({ seq, time_ms, level, area, message, repeat }) => ({
+            seq, time_ms, level, area, message, repeat,
+          })),
+          dropped: this.diagnosticsDropped,
+          app_version: String(this.systemInfo.app_version ?? ''),
+          debug_build: false,
+          os: {
+            name: os.name,
+            version: os.version,
+            build: os.build,
+            arch: String(this.systemInfo.arch ?? 'aarch64'),
+            kernel: os.kernel,
+          },
+          webview: null,
+          mask: {
+            home_dirs: home ? [home] : [],
+            user_names: user ? [user] : [],
+            host_name: 'mock-host',
+          },
+        };
+      }
+
       default:
         throw new Error(`Unknown IPC command: ${command}`);
     }
@@ -2728,12 +2776,29 @@ export function claudeConversations(ids) {
 }
 
 /**
- * Put `text` on the system clipboard (`clipboard_write_text`), for a program's
- * OSC 52 the user allowed (src/lib/osc52.js). Rejects, without the text in the
- * reason, when it is empty or over 131072 bytes, or the OS refused.
+ * Put `text` on the system clipboard (`clipboard_write_text`, arboard), for a
+ * program's OSC 52 the user allowed (src/lib/osc52.js) and for Copy
+ * Diagnostics' report (src/lib/diagnosticsReport.js). Unlike
+ * `navigator.clipboard.writeText`, it does not need the click that asked to
+ * be still running (release check H9), so the text may be made after an
+ * await. Rejects, without the text in the reason, when it is empty or over
+ * 131072 bytes, or the OS refused.
  */
 export function writeClipboardText(text) {
   return invoke('clipboard_write_text', { text });
+}
+
+/**
+ * What the backend knows for Copy Diagnostics (`diagnostics_snapshot`,
+ * src-tauri/src/diagnostics.rs): `{ entries, dropped, app_version,
+ * debug_build, os: { name, version, build, arch, kernel }, webview, mask:
+ * { home_dirs, user_names, host_name } }`. `entries` are the problems the
+ * backend recorded, oldest first, as `{ seq, time_ms, level, area, message,
+ * repeat }`, and are NOT masked; `mask` is what to mask the report with, and
+ * is never to be printed. Read-only: nothing is written or sent.
+ */
+export function diagnosticsSnapshot() {
+  return invoke('diagnostics_snapshot');
 }
 
 const unwrap = (callback) => (evt) => callback(evt?.payload !== undefined ? evt.payload : evt);

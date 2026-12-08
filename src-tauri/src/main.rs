@@ -13,6 +13,7 @@ pub mod agent_history;
 pub mod claude_conversations;
 pub mod commands;
 pub mod control;
+pub mod diagnostics;
 pub mod fs;
 pub mod menu;
 pub mod models;
@@ -64,6 +65,10 @@ fn window_state_flags() -> StateFlags {
 }
 
 fn main() {
+    diagnostics::install_panic_hook();
+    // Before anything else, so that a panic anywhere after — in a PTY reader
+    // or the control server's thread too — is kept for Copy Diagnostics
+    // (src/diagnostics.rs) as well as printed as before.
     let control = Arc::new(control::Control::new(control::find_cli()));
     let pty_manager = Arc::new(pty::PtyManager::new().with_control(control.clone()));
     let fs_watcher = Arc::new(fs::FsWatcherManager::new());
@@ -104,7 +109,12 @@ fn main() {
                         .restore_root(dir.join(fs::OPEN_FOLDER_FILE));
                 }
                 Err(e) => {
-                    eprintln!("[NexTerm] No config directory, so the open folder cannot be remembered: {e}");
+                    diagnostics::report(
+                        diagnostics::Level::Error,
+                        "startup",
+                        "No config directory was found, so the open folder cannot be remembered",
+                        format_args!("No config directory, so the open folder cannot be remembered: {e}"),
+                    );
                 }
             }
 
@@ -132,7 +142,12 @@ fn main() {
                     app_state.control.begin(control::Settings::default());
                 }
                 Err(e) => {
-                    eprintln!("[NexTerm] No local data directory, so the control API is not available: {e}");
+                    diagnostics::report(
+                        diagnostics::Level::Error,
+                        "startup",
+                        "No local data directory was found, so the control API is not available",
+                        format_args!("No local data directory, so the control API is not available: {e}"),
+                    );
                 }
             }
 
@@ -275,6 +290,7 @@ fn main() {
             commands::perf::perf_write,
             commands::power::power_set_keep_awake,
             commands::power::power_keep_awake_support,
+            commands::diagnostics::diagnostics_snapshot,
         ])
         .build(tauri::generate_context!())
         .expect("error while building nexterm application");

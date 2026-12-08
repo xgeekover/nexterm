@@ -886,7 +886,12 @@ impl Workspace {
             let _ = fs::create_dir_all(parent);
         }
         if let Err(e) = fs::write(&store, root.to_string_lossy().as_bytes()) {
-            eprintln!("[NexTerm] Could not remember the open folder: {e}");
+            crate::diagnostics::report(
+                crate::diagnostics::Level::Warn,
+                "folder",
+                "The open folder could not be written down for the next start",
+                format_args!("Could not remember the open folder: {e}"),
+            );
         }
     }
 

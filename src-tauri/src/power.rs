@@ -160,7 +160,12 @@ impl KeepAwake {
         let method = match ThreadMethod::start(Win32) {
             Ok(method) => Some(Box::new(method) as Box<dyn Method>),
             Err(e) => {
-                eprintln!("[NexTerm] Could not start the keep-awake thread: {e}");
+                crate::diagnostics::report(
+                    crate::diagnostics::Level::Error,
+                    "power",
+                    "The keep-awake thread could not be started",
+                    format_args!("Could not start the keep-awake thread: {e}"),
+                );
                 None
             }
         };

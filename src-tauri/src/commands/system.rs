@@ -37,9 +37,10 @@ pub fn system_list_shells() -> Result<Vec<ShellProfile>, String> {
     Ok(shells::list())
 }
 
-/// The Windows build number, as the registry records it (e.g. 19045).
+/// The Windows build number, as the registry records it (e.g. 19045). Also
+/// what Copy Diagnostics names Windows by (src/diagnostics.rs `os_facts`).
 #[cfg(windows)]
-fn os_build() -> Option<u32> {
+pub(crate) fn os_build() -> Option<u32> {
     use winreg::{enums::HKEY_LOCAL_MACHINE, RegKey};
     let key = RegKey::predef(HKEY_LOCAL_MACHINE)
         .open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")
@@ -49,7 +50,7 @@ fn os_build() -> Option<u32> {
 }
 
 #[cfg(not(windows))]
-fn os_build() -> Option<u32> {
+pub(crate) fn os_build() -> Option<u32> {
     None
 }
 
@@ -57,9 +58,10 @@ fn os_build() -> Option<u32> {
 /// `ls --hyperlink`, gcc and the rest ask gethostname(3), so this asks the
 /// same. Std has no gethostname, and libc is already a dependency here.
 /// None when it cannot be read, and then only an empty host and `localhost`
-/// count as this machine.
+/// count as this machine. Copy Diagnostics masks it (src/diagnostics.rs
+/// `mask_material`).
 #[cfg(unix)]
-fn hostname() -> Option<String> {
+pub(crate) fn hostname() -> Option<String> {
     let mut buf = [0u8; 256];
     // SAFETY: the buffer is valid for its whole length, and one byte is kept
     // back so the name is NUL-terminated even when it was truncated.
@@ -75,14 +77,14 @@ fn hostname() -> Option<String> {
 /// Windows sets COMPUTERNAME for every process: the name MSYS and Cygwin
 /// tools put in a `file://` hyperlink, compared without regard to case.
 #[cfg(windows)]
-fn hostname() -> Option<String> {
+pub(crate) fn hostname() -> Option<String> {
     let name = std::env::var("COMPUTERNAME").ok()?;
     let name = name.trim();
     (!name.is_empty()).then(|| name.to_string())
 }
 
 #[cfg(not(any(unix, windows)))]
-fn hostname() -> Option<String> {
+pub(crate) fn hostname() -> Option<String> {
     None
 }
 

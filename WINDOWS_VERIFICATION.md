@@ -2990,6 +2990,67 @@ If a PowerShell or cmd strip stays until *Type Now*, the first prompt's
 report did not arrive: write down the shell's version. If a WSL bash shows
 a strip, the WSL rule missed that path: write down the path.
 
+### V85 — Copy Diagnostics on a release build (task C, T-20261207-212239-a374; README H33, H34)
+
+Covered by `cargo test` in src-tauri (`diagnostics::tests`: the ring, the
+panic hook, the Windows 11 name from build 22000 read from an invented
+value, the mask material) and by the JS suites diagnostics_backend_sites,
+diagnostics_capture, diagnostics_masking (DM-01: `C:\Users\<name>` in
+both slash forms, with `\\?\`, as a file URL, 8.3 and any case; DM-02: a
+home with a space; all on invented names), diagnostics_report,
+diagnostics_fail_closed (DF-19: another user's home with a space in the
+name, masked to the next separator; paths written `<path>`; DF-16, DF-18,
+DF-27 and DF-28: an error kept by its name, code and place, never its
+message; DF-24 to DF-26: quotes, `.\`/`..\`, `user@host:path`, e-mail and
+IP addresses, and the word a cut lands in), diagnostics_console_sites,
+commandPalette TC-PAL-10 to TC-PAL-12 and diagnostics_error_boundary EB-01
+to EB-04. The native side's fixed sentence for a folder that cannot be
+watched is checked with a Windows path that has spaces
+(`cargo test a_folder_that_cannot_be_watched`). None of them runs a release
+build without a console, WebView2, the real registry, or the native
+clipboard write (arboard). Checked only here. **Not performed yet.** Write
+down the Windows build and the WebView2 runtime version (Settings ▸ Apps ▸
+Installed apps ▸ *Microsoft Edge WebView2 Runtime*). On a release build,
+started from its Start menu icon, not from a terminal:
+
+1. **V85-1 (no console, a provoked error):** No console window opens at
+   start. Open a folder under `C:\Users\<name>` with a name you will
+   recognise, then another folder, rename the first in File Explorer, and
+   open it from *Open Recent* (`Ctrl+Alt+O`): it is refused, with no toast,
+   and leaves the list. Rename a terminal's tab to a word you will
+   recognise, make that terminal read-only (*Terminal: Toggle Read-Only* in
+   the command palette), click into it and type a letter: an error toast
+   says it was not typed, naming the tab. Run *Copy Diagnostics* from the
+   command palette: a toast says
+   "Diagnostics copied (N problems, masked) — paste it into your report",
+   and still no console window has opened.
+2. **V85-2 (what the report says):** Paste into Notepad. *App* says
+   `Build: release`. *System* names Windows 10 or 11 with its version and
+   build, and `Webview: WebView2 (Edge …), version <x>` where `<x>` is the
+   WebView2 runtime version written down above. *Terminals* has one line per
+   terminal, each naming its renderer (not "renderer unknown"). Under *Page
+   problems*, the refusal is the entry
+   `[console] [EditorStore] Could not open a folder:`, with nothing of the
+   folder after it, and the read-only notice is the entry
+   `[toast] error toast`. The first lines say what each kind of problem
+   keeps; every *Backend problems* entry is a whole sentence with no path in
+   it, and no *Page problems* entry quotes an error's message. Search the
+   pasted text for the folder's old and new names and the tab's word: none
+   is found.
+3. **V85-3 (masking, both slash forms):** Search the pasted text for your
+   user name, for `C:\Users\` and `C:/Users/` followed by it, and for the
+   computer's name (`hostname` in PowerShell): none is found. Any other
+   user's home shows as `C:\Users\<user>`.
+4. **V85-4 (memory only):** Quit NexTerm, start it again from its icon and
+   run *Copy Diagnostics* at once: neither the
+   `[console] [EditorStore] Could not open a folder:` entry nor the
+   `[toast] error toast` entry you found in V85-2 is listed.
+
+If a console window opens, write down when. If the webview version is
+missing, or differs from the installed runtime's, write down both. Paste
+nothing from the report into the result: write down only whether each
+search found anything.
+
 ## What the first run found
 
 Run on 2026-09-20 against the v0.5.4 portable build, Windows 10 Pro

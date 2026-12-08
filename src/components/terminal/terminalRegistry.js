@@ -483,6 +483,31 @@ export function getGpuStats() {
 }
 
 /**
+ * Each terminal's renderer, for Copy Diagnostics (src/lib/diagnosticsReport.js),
+ * as a Map from tab id to `{ renderer: 'webgl' | 'dom', lost, released,
+ * attached, failures }`. Read from the fields `gpuStateOf` and `getGpuStats`
+ * read, and from nothing else: no title, folder, buffer or input, so nothing
+ * a terminal shows can reach the report through it. `released`: on no pane,
+ * without the renderer it once had (hidden five minutes, past the cap, or
+ * lost while hidden); `lost`: it holds a context the browser took away.
+ */
+export function rendererSummary() {
+  const out = new Map();
+  for (const [tabId, entry] of instances) {
+    if (entry.disposed) continue;
+    const attached = entry.attachCount > 0;
+    out.set(tabId, {
+      renderer: entry.gpu ? 'webgl' : 'dom',
+      lost: Boolean(entry.gpu) && isWebglContextLost(entry.gpu),
+      released: !entry.gpu && !attached && entry.gpuCreatedAt !== null,
+      attached,
+      failures: Number.isFinite(entry.gpuFailures) ? entry.gpuFailures : 0,
+    });
+  }
+  return out;
+}
+
+/**
  * The lab's look at what a renderer has on screen: drawn now, read back in the
  * same task (before compositing may clear it), and every pixel not of the
  * most common colour — the background — counted as ink. Null when the

@@ -398,6 +398,24 @@ says it in a toast, over the bottom right corner above the status bar
   it"). Copy Path is off, with its reason, for a terminal that has no
   directory yet. The other copy actions (Copy Relative Path, a terminal's or
   an editor's selection, the rest) are later work.
+- Copy Diagnostics (the palette, and the error screen's button) is the one
+  copy that cannot run inside the click: the report exists only once the
+  backend's facts are in, so it waits for them (at most 5 s, then it goes
+  without them) and writes through the native `clipboard_write_text`, which
+  needs no click (`src/lib/diagnosticsReport.js`). It says "Diagnostics
+  copied (N problems, masked) — paste it into your report" ("1 problem" for
+  one). Its errors start "Not copied: " and use fixed words only, never
+  what the clipboard's refusal said, so no part of the report can be
+  quoted on screen.
+- When the window itself cannot be drawn (an error while React draws it),
+  the error screen takes its place (`src/components/common/ErrorBoundary.jsx`):
+  one card in the elevation above on `bg-vsc-panel`, with the title, the
+  masked error on one line in mono (no stack), what Copy Diagnostics holds,
+  and Copy Diagnostics as the primary button, disabled while it runs. Its
+  result is said beside the button, a confirmation as `role="status"` and an
+  error as `role="alert"`, because the toast host went with the window.
+  There is no reload button: a reload would empty the page's record of the
+  error before it is copied.
 - Bundle 4 uses the same toasts. Copy Last Command Output says "Copied N
   lines of the output of "<command>" (secrets masked)", the command masked
   and shortened, and says when its start or its oldest lines are missing;

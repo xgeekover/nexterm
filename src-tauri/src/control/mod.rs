@@ -280,11 +280,21 @@ impl Control {
             if run.is_none() {
                 match self.start() {
                     Ok(running) => {
-                        eprintln!("[NexTerm] The control API is listening at {}", running.address.to_string_lossy());
+                        crate::diagnostics::report(
+                            crate::diagnostics::Level::Info,
+                            "control",
+                            "The control API is listening",
+                            format_args!("The control API is listening at {}", running.address.to_string_lossy()),
+                        );
                         *run = Some(running);
                     }
                     Err(why) => {
-                        eprintln!("[NexTerm] The control API is not available: {why}");
+                        crate::diagnostics::report(
+                            crate::diagnostics::Level::Error,
+                            "control",
+                            "The control API is not available",
+                            format_args!("The control API is not available: {why}"),
+                        );
                         error = Some(why);
                     }
                 }
@@ -327,7 +337,12 @@ impl Control {
     fn stop(run: &mut Option<Running>, shared: &Shared) -> Option<Running> {
         shared.tokens.lock().clear();
         let mut running = run.take()?;
-        eprintln!("[NexTerm] The control API stopped listening at {}", running.address.to_string_lossy());
+        crate::diagnostics::report(
+            crate::diagnostics::Level::Info,
+            "control",
+            "The control API stopped listening",
+            format_args!("The control API stopped listening at {}", running.address.to_string_lossy()),
+        );
         running.close();
         Some(running)
     }

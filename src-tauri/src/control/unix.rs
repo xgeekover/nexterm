@@ -259,7 +259,12 @@ impl Incoming for UnixIncoming {
             // stranger this far. Said, but not a thousand times.
             self.turned_away += 1;
             if self.turned_away <= 3 {
-                eprintln!("[NexTerm] The control API closed a connection from another user");
+                crate::diagnostics::report(
+                    crate::diagnostics::Level::Warn,
+                    "control",
+                    "The control API closed a connection from another user",
+                    "The control API closed a connection from another user",
+                );
             }
         }
     }

@@ -47,7 +47,12 @@ pub async fn scrollback_read(app: AppHandle, tab_id: String) -> Result<Option<St
     let base = match local_data(&app) {
         Ok(base) => base,
         Err(why) => {
-            eprintln!("[NexTerm] No saved scrollback is restored: {why}");
+            crate::diagnostics::report(
+                crate::diagnostics::Level::Warn,
+                "scrollback",
+                "No saved scrollback is restored, because the local data folder is not available",
+                format_args!("No saved scrollback is restored: {why}"),
+            );
             return Ok(None);
         }
     };

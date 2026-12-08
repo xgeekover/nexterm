@@ -763,6 +763,468 @@ What needs a person is README H32 and
   write leaving the older pending one, an early timer writing anyway, and
   refusals counted.
 
+### Copy Diagnostics (T-20261207-212239-a374)
+
+The backend half: the in-memory ring of problems, the panic hook and
+`diagnostics_snapshot` (src-tauri/src/diagnostics.rs,
+src-tauri/src/commands/diagnostics.rs), and the backend's problem and
+lifecycle lines, which now go through `diagnostics::report`.
+
+- **`cargo test diagnostics`** in `src-tauri` — `diagnostics::tests`. The
+  ring: at most 200 entries, oldest first, numbered from 1, with the 50
+  oldest of 250 counted as dropped; at most 64 KiB of message text (64 of
+  100 one-KiB messages kept, and never over the cap after any of 400 pushes
+  of mixed sizes, the newest always kept); a 2 KiB message of three-byte
+  characters (and one of four-byte characters) cut to 1020 bytes plus `…`
+  on a char boundary, a message of exactly 1 KiB kept whole; consecutive
+  identical messages (same level, area and text) one entry with a count and
+  the last time, while a different level, area or text, or the same text
+  later, makes a new entry, and a flood of 10 000 repeats pushes nothing out.
+  `stderr_line` is byte for byte the `[NexTerm] <message>` line the sites
+  printed before. Retry 2, run 9 (failure-2 sections 1 and 2): `report()`
+  takes a `&'static str` summary and the line; the ring keeps the summary
+  only (a canary in the line is in no entry) and stderr gets the line. The
+  panic hook's body `on_panic` records `panicked at <file>:<line>:<column>`
+  and, only for a `&'static str` payload (`panic!("literal")`), that text
+  through `panic_summary` (first line, quoted spans `<text>`, 200
+  characters); a `String` payload — `panic!` with an argument, `assert_eq!`,
+  a char-boundary slice, `unwrap` on an `Err`, `expect` on `None`, a serde
+  error, each checked first to carry its canary — is recorded as
+  `(formatted message withheld)`, with no canary and no thread name, before
+  the previous hook runs once with the same panic; a ring held by someone
+  else makes it give up recording rather than hang. A source scan proves
+  `set_hook(` appears once (diagnostics.rs) and `install_panic_hook();` is
+  called as main's first statement and, besides, only once in the tests,
+  right after the child-process gate below.
+  `diagnostics_real_panic_hook_records_a_spawned_thread_panic_in_a_child_process`
+  re-runs the test binary (`--exact`, this one test) with
+  NEXTERM_DIAGNOSTICS_HOOK_CHILD set: only that child installs the real
+  hook, panics in a spawned thread three times (a slice, a formatted panic,
+  a literal) and prints its ring; the parent checks the entries exactly
+  (withheld, withheld, `: a static hook refusal`), each at the line of its
+  own panic site, which `line!()` takes on that line before the gate (run
+  12, failure-4 C3: the hook is in diagnostics.rs too, so only the line
+  tells the panic's place from the hook's), no canary, `é` or thread
+  name in them, and that the child's stderr (the previous hook) still shows
+  the whole panic. `commands::fs::open_root_tests::a_folder_that_cannot_be_watched_leaves_no_folder_name_in_copy_diagnostics`
+  drives the folder-watch site with a real folder `Acme FOLDERCANARY Plan`
+  and with `D:\Clients\Acme FOLDERCANARY Secret` and
+  `\\server\share\Client FOLDERCANARY X\y z`: no entry has the canary, the
+  site's fixed summary is there. Mutations: evidence-run8/mutations-rust.txt
+  and evidence-run9/mutations-rust.txt (the ring keeping the line, a
+  `String` payload kept, a static one withheld, no column), and
+  evidence-run12/mutations-rust.txt (the hook's own line recorded instead
+  of the panic's). The OS facts: SystemVersion.plist, os-release(5)
+  (quotes, escapes, comments, a key that is a suffix of another) and the
+  Windows 11 name from build 22000 are read from invented fixtures, and
+  `os_facts()` and `uname`'s release are checked on the machine the suite
+  runs on. The mask material dedupes the user names from USER, USERNAME,
+  LOGNAME and each home folder's last segment (invented canary values).
+  The JSON field names of the snapshot, an entry, the OS facts and the mask
+  material are pinned, with `None` sent as null and levels in lower case.
+- **`ipc_contract.test.js`, IPC: diagnostics_snapshot** — registered in
+  `generate_handler!`, `async` and snake_case, taking nothing from the
+  webview, and wrapped by `diagnosticsSnapshot()` with nothing but the
+  command name; inside Tauri the call rejects instead of answering with the
+  mock's invented facts; the Rust structs' fields are read from the source
+  and pinned, and the browser mock answers, for macOS, Windows and Linux,
+  with exactly those field names in the kinds serde writes (a kernel on
+  Linux alone, a build number off Linux), its ring copied field by field.
+- Each of six mutations of diagnostics.rs turns a named cargo test red
+  (repeat-collapse removed, the previous hook not called, the stderr format
+  changed, the dropped count not counted, the cut not on a char boundary, an
+  entry cap of 201), and each of two of the JS side turns an ipc_contract
+  case red (the mock renaming `time_ms`, the command left out of
+  `generate_handler!`).
+- **`diagnostics_backend_sites.test.js`** (DBS-*) — every problem the
+  backend prints goes through `diagnostics::report`. A source scan of
+  src-tauri/src with comments and string and char literals blanked, test-only
+  items found by their braces (any cfg that is false without `test`, and
+  `#[test]` functions, an in-function `#[cfg(test)]` block included). DBS-01
+  runs the scanner on an invented file first (strings and raw strings with
+  braces and the macro's name in them, `'{'`, `'\''`, lifetimes, nested
+  block comments, a cfg that is true on Linux without `test`), so a broken
+  scanner fails by name. DBS-02: no `eprint!`/`eprintln!` in product code
+  except the one in `report()` and program_status's opt-in `debug()` trace;
+  DBS-03 pins those two as they are. DBS-04: the 24 sites of F2 each report
+  at their level and area with their exact fixed summary and their stderr
+  line (the two control lifecycle lines are info; the line is the old one
+  minus `[NexTerm] `, which `stderr_line()` adds back), and there are
+  exactly 24. DBS-05: the scrollback and agent history log helpers forward
+  a `&'static str` summary and their `line`, the scrollback one still
+  counts `LOGGED`, and each of their 7 callers passes a literal summary,
+  pinned. Run 9: DBS-07, every product `report()` passes a string literal
+  summary (a const, `&format!`, `concat!` or a renamed import fails);
+  DBS-08, every pinned summary goes through the report word for word and no
+  wording of the stderr lines does. DBS-06: the 33 test-only `eprintln!` skip notes are seen and
+  left alone (none calls `report()`).
+- **`cargo test a_logged_line`** — `scrollback::tests` and
+  `agent_history::tests`: a line through either log helper leaves
+  its caller's fixed summary in the diagnostics ring as a warning of its
+  area, never the line (a canary in it is absent; run 9), and the
+  scrollback one is still counted for its folder.
+- `diagnostics_report_records_into_the_app_ring` was retargeted when the
+  sites were routed: tests running in parallel now report into the same app
+  ring, so the two back-to-back calls are one entry with a repeat of 2
+  unless a `seq` between them shows that something else came in between.
+- Each of nine mutations turns its case red (run 2): the control "listening
+  at" line or the Windows "another user" line put back as a bare
+  `eprintln!` (DBS-02, DBS-04); a bare `eprintln!` after the in-function
+  `#[cfg(test)]` in agent_history.rs (DBS-02); a test skip note sent through
+  `report()` (DBS-06); the scanner no longer blanking strings (all six DBS
+  cases); either log helper put back as a bare `eprintln!` (its
+  `a_logged_line` test); the scrollback helper not counting (the new test
+  and three existing refusal tests); repeat-collapse removed (the
+  retargeted report test, on its `seq` check).
+- Not reached by a test: the two lines that adapt `PanicHookInfo` to
+  `PanicFacts` and the closure `install_panic_hook` installs, because only a
+  process-wide hook is handed a `PanicHookInfo`. The Windows registry read
+  (`DisplayVersion`) and the Linux branch of `os_facts` run only on those
+  platforms, in the CI job of each. So do the two Windows-only routed sites
+  (the keep-awake thread in power.rs, the "another user" line in
+  control/windows.rs): DBS-02 and DBS-04 read them, but they compile only in
+  the Windows CI job.
+
+The page half (run 3): the page ring, its capture and the masker
+(src/lib/diagnostics.js), installed once from src/main.jsx before the first
+render.
+
+- **`diagnostics_capture.test.js`** (DC-*), AC6, on a fake window, console,
+  toast store and system store of its own. DC-01: nothing is recorded before
+  `installDiagnosticsCapture()` runs, each source is after it, nothing once
+  it is removed, and every original (console methods, listeners, the toast
+  subscription) is put back. DC-02: window 'error' keeps
+  `Uncaught <name> at <script>:line:col` (no query, no path), never the
+  message, and 8 frames of stack; an event that says nothing is
+  `Uncaught Error`. DC-03: unhandledrejection keeps an error's name and its
+  first frame's place, a text reason as `(text, N chars)`, any other value
+  as its kind (run 10, failure-2 section 3). DC-04: the original console
+  method runs first (the ring is still empty while it runs) with the very
+  arguments and its return value handed back; the entry keeps the first
+  argument and the errors' names and codes after it, nothing else. DC-05: an error toast is kept
+  once when it comes up, a confirmation never, on a store of the suite's own
+  and on the app's toast store (shown twice: one entry, repeat 2). DC-06: the
+  bounds AC6 names as numbers (200 entries, 65536 bytes, 1024 bytes a
+  message, 8 stack lines, 80 characters a toast diagnostic), 250 warnings
+  leaving the newest 200 with 50 dropped, words of three-byte characters cut
+  on a character boundary with `…`, whole words only. DC-07: repeat-collapse, and a different level between
+  starts a new entry. DC-08: a value whose toJSON logs and throws, a Proxy
+  that throws on every read, and an original that throws: the console sees
+  every call, only the outer one is recorded, the caller sees what it saw
+  before. DC-09: a second install wraps nothing twice and hands back the
+  same removal. DC-10: an entry is masked as it is kept (any home, a token)
+  and with the home, user and host the system store gives once it gives
+  them. DC-11: main.jsx imports and calls it once, before `createRoot(`, and
+  no other file of src/ calls it. DC-99 tears down.
+- **AC15 in the same file** (DC-15a to DC-15c): the terminal store's own
+  fallbacks, driven with a notice sink that shows nothing and the capture on
+  the global console (its warn and error stubbed silent for the case): a
+  project command refused in a terminal that is gone ('this' and 'split'),
+  two opencode resumes that continue the folder's most recent conversation
+  (nothing listed for its folder; no conversation of its title), and a saved
+  terminal whose shell fails both tries. Each has a canary in the user's own
+  text (the line, the folder, the conversation title, the terminal title):
+  the console still shows it, the ring holds none of it, and holds one
+  command-free entry for the event (its fixed message, repeat 2 where the
+  event came twice). The report's half (run 4, DC-15d to DC-15f): the same
+  three fallbacks, then the full report built as Copy Diagnostics builds it
+  (`collectDiagnosticFacts` with the mock backend's snapshot, then
+  `buildDiagnosticsReport`) from the real ring and the real stores, with the
+  terminals that hold the canary folder and titles still open: no canary in
+  the report, and the command-free entry listed under the page's problems
+  (repeat 2 where the event came twice). These three read only the report.
+- **`diagnostics_masking.test.js`** (DM-*), AC7, the masking half: invented
+  canaries only. DM-00 runs the leak check on the identity function first,
+  so each case fails if the masker were the identity. DM-01: the home as
+  `/Users/…` and `C:\Users\…` in both slash directions, lower case, doubled
+  backslashes, the `\\?\` and `//?/` prefixes, file:// URLs, an 8.3 short
+  name, and other users' homes under /Users, /home, /var/home and
+  C:\Users. DM-02: a home with a space as a file:// URL with %20. DM-03: the
+  user name as a whole word in any case, the host and its .local form, the
+  name's 8.3 form outside a home. DM-04: ghp_, github_pat_, sk-ant-,
+  sk-proj-, AKIA, AIza, xoxb-, npm_, a JWT, `password=`, a Bearer header, a
+  URL credential and a PEM block (line by line, the lines around it
+  intact), through scrollbackSnapshot.js's masker. DM-05: the backend lines
+  run 2 found carrying a path (the opened folder, the agent history file,
+  NEXTERM_CLI, the control socket) on macOS, Windows and Linux, with and
+  without the home known. DM-06: ESC, C1, NUL, tab and DEL written as `\u`
+  escapes, the newline kept. DM-07: a two-letter user name not masked in
+  words, its home still masked. DM-08: masking twice gives what once gave,
+  for a user called "user" on a host called "host" too. DM-09: the material
+  the page notes is the default, a home's last segment counting as a user
+  name.
+- **The report in the same file** (run 4, src/lib/diagnosticsReport.js).
+  DM-10 (AC8): canaries in a terminal's buffer (fields of the tab and of its
+  renderer summary), the typed-command history (`recordCommand`), the mock
+  clipboard and a navigator clipboard that counts reads, an environment
+  variable (in `process.env` and as a stray snapshot field), a file in the
+  mock's file system (and as a stray snapshot field), three tabs' titles,
+  folders, session ids and agent titles: none reaches the report, no tab or
+  session id either, the clipboard is never read, the mask material is not
+  printed, and the terminals are exactly `T1:` to `T3:` with shell kind and
+  file name, renderer and agent kind. DM-11 (AC7, the report's half): the
+  backend ring holding every fixture line raw plus the PEM block, the page
+  ring the same lines recorded before the page knew the home: the report
+  keeps no canary, masked and not dropped, also when only the snapshot
+  carries the mask material. DM-12 (AC10): app version and build, OS name,
+  version and build, arch, webview, page language and pixel ratio, terminal
+  and group counts, each terminal's line, the changed settings, and both
+  rings with their dropped counts; with the page ring filled through
+  `recordPageProblem` (300 one-KiB messages of 8-letter words, since run 10)
+  and the backend ring at 200 one-KiB messages, the report is at most 65536 bytes yet over 60000, each
+  ring lists some and leaves out its oldest, the counts add up, the newest
+  of each is kept; a page ring handed in with 200 one-KiB messages and full
+  stacks stays within the bound too.
+- **`diagnostics_report.test.js`** (RS-*, DR-*), run 4. RS-01 drives the real
+  terminalRegistry.js under the WebGL model (webgl/harness.js, xterm's
+  double): `rendererSummary()` is a Map by tab id of exactly `renderer`
+  (webgl or dom), `lost`, `released`, `attached` and `failures` — a terminal
+  shown, one hidden keeping its renderer, one never shown (not "released"),
+  a lost context seen at once, then let go on screen with one failure and a
+  new renderer after the backoff, a terminal hidden five minutes released and
+  given one again when shown, a disposed one gone; booleans and numbers
+  only. AC9: DR-01, every key of SETTINGS_DEFAULTS in exactly one of
+  `DIAG_SETTINGS_LISTED` and `DIAG_SETTINGS_WITHHELD`, no stale key in
+  either, F8's six withheld keys withheld, both lists frozen (a setting added
+  with no decision fails here); DR-02, the user commands, the custom start
+  folder, the editor command, an imported theme (and its id as the current
+  theme), key bindings (an id that is no command counted, never named, no
+  chord) and the default shell's path, each with a canary, shown only as
+  changed, a count, or the shell's kind and file name; DR-03, a key in
+  neither list withheld as a string, a list and a map, a strange key name
+  not printed, a key added to the defaults with no decision withheld; DR-04,
+  listed values shown, a listed value not of its kind (enum, number, boolean,
+  theme id) withheld, the font family cut to 100 characters and masked. The
+  builder: DR-05 only changed settings (`{}` and `[]` equal by content, an
+  absent key at its default, functions skipped); DR-06 pure (same text twice,
+  facts unchanged, the header first); DR-07 T1..Tn from the named fields
+  only, a stray title, folder, id or buffer in a fact ignored, past 100
+  terminals the rest counted; DR-08 no backend facts said as such (run 11:
+  with one of the copy's fixed reasons), the page ring still in; DR-09 the webview engine from the user agent (WebView2,
+  WebKit) with the backend's version, the kernel on Linux; DR-10 a backend
+  message the ring cut inside a token: the token left out whole (run 10),
+  the cut still shown; DR-11 the collector: no
+  tab id, title, folder or session in its facts, the system shell for a tab
+  naming none, only SETTINGS_DEFAULTS's keys, the IME trace as on/off and a
+  count (its Hangul never in the report), the snapshot's mask material noted
+  for the page ring, and no renderer read without a page.
+- Each of 20 mutations turns its case red (run 4,
+  runtime/reports/T-20261207-212239-a374/evidence-run4/mutations.log):
+  `released` not asking whether there ever was a renderer, a lost context
+  not reported, a text field in the summary (RS-01); externalEditorCommand
+  out of the withheld list, a new key added to SETTINGS_DEFAULTS (DR-01); a
+  key in neither list shown (DR-03); the user commands shown, key binding ids
+  not filtered (DR-02); a listed enum not checked (DR-04); an imported theme
+  id shown (DR-02, DR-04); the raw value printed (DR-02 to DR-04); the report
+  not masked, the builder ignoring the snapshot's mask material (DM-11); the
+  bound removed, the newest left out instead of the oldest (DM-12); a cut
+  message masked without its cut end (DR-10); terminals named by tab id
+  (DM-10, DM-12, DC-15e); the collector not noting the mask material, the
+  IME trace's entries handed in (DR-11); the AC15 filter removed (DC-15a to
+  DC-15f — the report's half red on its own).
+- Each of 30 mutations turns its case red (run 3,
+  runtime/reports/T-20261207-212239-a374/evidence-run3/mutations-*.log): the
+  AC15 filter removed (DC-15a, b and c), each of the three terminal store
+  lines put back with the user's text in the message (its DC-15 case), the
+  entry recorded before the original runs (DC-04), the re-entrancy guard
+  removed (DC-08), an entry cap of 201, a value cut at 301, 9 stack lines,
+  the byte cap doubled, the cut not on a character boundary (DC-06, and
+  DC-02 or DC-04), repeat-collapse removed, the toast subscription removed,
+  install not idempotent, no masking when kept, main.jsx not installing, the
+  full script URL kept (each its case); the identity masker (every DM case
+  but DM-00), and each masking step removed or weakened: the `\\?\` prefix,
+  the secret masker, %-escapes, 8.3 names, the three-letter minimum, the
+  placeholder guard, control escapes, the any-user home rule,
+  case-insensitive homes, the host's .local form, line-by-line secrets.
+
+The copy and the error boundary (run 5): `copyDiagnosticsAndConfirm` in
+src/lib/diagnosticsReport.js, the palette's Copy Diagnostics
+(`cmd-copy-diagnostics`, src/lib/paletteItems.js, dispatched in
+CommandPalette.jsx) and the top-level boundary
+(src/components/common/ErrorBoundary.jsx, wrapped round `<App />` in
+src/main.jsx).
+
+- **`tests/e2e/tier1-features/commandPalette.test.js`**, AC11. TC-PAL-03's
+  exact lists were retargeted from 29 and 30 to 30 and 31 (Copy Diagnostics
+  is always listed, right after Copy IME Trace; both states still exact).
+  TC-PAL-10: with canaries in a terminal's title and folder, the saved
+  commands, another user's home in both rings, a token and a password, the
+  palette's Copy Diagnostics (run through the harness's mirror of the
+  palette's dispatch) asks the backend for its snapshot and makes exactly one
+  `clipboard_write_text` call through the mock, whose text starts with the
+  report header and has every section (App, System, Terminals, Settings, IME
+  trace, both rings with their counts), both problems masked and no canary;
+  the toast is the one confirmation 'Diagnostics copied (2 problems, masked)
+  — paste it into your report'. TC-PAL-11: the mock refusing the write, once
+  in clipboard.rs's words followed by the whole report and once with the
+  report as the whole reason: one error toast, 'Not copied: could not write
+  the clipboard' and 'Not copied: the clipboard refused it', quoting no line
+  of the report; nothing reached the clipboard. TC-PAL-12 (F10): a refused
+  snapshot copies the page part alone, saying 'Backend facts: unavailable
+  (the backend refused the request)' — never the refusal's own words, 'the
+  backend is busy' (run 11, failure-3 N3) — and listing no backend
+  problem, confirmed with '1 problem'; a snapshot that never answers is
+  given up after the wait (30 ms in the case) and said as 'the backend did
+  not answer within 30 ms'.
+- **`palette_mounted.test.js`** PM-22: the mounted palette runs
+  `copyDiagnosticsAndConfirm` once, with no argument, for Enter on its row
+  (right after Copy IME Trace), closes, and gives the keyboard back. The
+  report module is stood in for there (counted), as the command index is.
+- **`diagnostics_error_boundary.test.js`** (EB-*), AC12, on react_page.js
+  with the boundary bundled (the page ring, report, stores and mock are the
+  bundle's own, exported for the cases). EB-01: a component that throws
+  while drawing (a home path and a token in its message) leaves the fallback
+  in place of the tree: the title, the summary 'Error: could not draw
+  /Users/<user>/notes.md with ghp_[hidden]', no stack and no canary on the
+  page, a Copy Diagnostics button; the page ring holds one entry, error,
+  area 'react', the error's name and where it was thrown (never its
+  message, since run 10) and the component stack (Thrower first, as
+  `diagnostics_error_boundary.test.js:L:C`, then div and ErrorBoundary; no
+  script path or URL). React's own "The above error occurred" note
+  is the only console output allowed. Since run 8 (failure-1 B3) EB-01 and
+  EB-04 install the page ring's capture on the console React writes to and
+  on the page's window, so the one entry is the real set: React's console
+  line for the error the boundary takes is not recorded
+  (`noteBoundaryCatching`, set in getDerivedStateFromError, cleared after
+  componentDidCatch records). React's development build can also replay
+  the error as a window 'error' event in a real browser; this page has no
+  `document.createEvent`, so that replay is not exercised, and a release
+  build has none. EB-04 (run 10, failure-2 section 3): a TypeError with
+  code ERR_SPAWN whose message starts `pty_spawn failed: psql -h prod-db`
+  with an unquoted canary, a quoted one and one after 200 characters is
+  kept as `TypeError ERR_SPAWN at <file>:L:C`; the screen still shows the
+  masked message, and no word of it is in the ring or the copied report. EB-02: the button copies the report
+  through the mock (the error and its component in it, no canary) and says
+  'Diagnostics copied (1 problem, masked) …' in the polite status line
+  beside it (the toast host is inside the App the boundary replaced); a
+  refusal quoting the report is said as an alert, 'Not copied: could not
+  write the clipboard'. EB-03: with nothing thrown the children draw as they
+  are and nothing is recorded; main.jsx imports it and wraps `<App />` in it
+  inside StrictMode, after `installDiagnosticsCapture()`.
+- Each of 13 mutations turns its case red (run 5,
+  runtime/reports/T-20261207-212239-a374/evidence-run5/mutations.log): the
+  palette entry removed (TC-PAL-03, TC-PAL-10 to 12, PM-22); the palette's
+  case doing nothing (PM-22); the report written through
+  navigator.clipboard (TC-PAL-10 to 12, EB-02); the refusal quoted in the
+  toast (TC-PAL-11, EB-02); a failed snapshot ending the copy (TC-PAL-12);
+  no wait limit (TC-PAL-12 never ends); the count not counted (TC-PAL-10,
+  TC-PAL-12, EB-02); the boundary without getDerivedStateFromError, not
+  recording, not masking the summary, its button not wired, the component
+  stack not kept (EB-01 or EB-02); main.jsx without the boundary (EB-03).
+
+- **`diagnostics_fail_closed.test.js`** (DF-*), failure-1 sections 1–6
+  (runs 7 and 8), the page ring and the report failing closed, with
+  invented canaries. DF-01..03: `scrubDiagnosticText` writes absolute paths
+  in every spelling `<path>`, URLs of any scheme `<url>` and quoted spans in
+  four quote styles `<text>` (an unclosed quote to the end), and leaves
+  apostrophes, `1 / 2`, the AC15 fixed messages and its own placeholders;
+  twice is once. DF-04..08: a console call keeps its first argument when it
+  is text that starts with one of NexTerm's heads (scrubbed; run 11), an
+  error's name and code only, a value's kind; a withheld message alone;
+  xterm's exact 'Parsing error: ' with terminal bytes after it, while any
+  other xterm line is a library's; two warnings differing in a path
+  collapse. DF-09..11: an error
+  toast is the fixed words 'error toast' (driven through the terminal
+  store's read-only refusal with a title canary). DF-12/13: openExternal's
+  refused file:// link and editorStore's unopened file. DF-14/15: backend
+  entries scrubbed at report time; the report's own words unchanged.
+  DF-16: window errors and rejections keep the name and the place, never
+  the message, and frames only. DF-17: strictCwd's refused spawn. DF-18
+  (run 10; in run 8 it kept 160 characters): a window error, a rejected
+  error and a text reason keep no word of the message — canaries in the
+  first words, in quotes and after 160 characters absent from ring and
+  report; DF-19, a Windows home under `Users\` with
+  a space in the name is one `<path>` to the scrubber and one `<user>` to
+  the masker, up to the next separator; DF-20, a secret name's value
+  however short, 32+ hex digits (with a digit and a letter) and 40+ base64
+  characters (with a capital, a small letter and a digit) are `[hidden]`,
+  directly, through `maskDiagnosticText` and through the ring — and words,
+  versions, short git hashes, a UUID, relative paths, file:line, a slash
+  run, one-letter and all-digit runs and the report's own field lines are
+  not; DF-21, a text cut inside a user's name has that start masked; DF-22,
+  a report from both rings full of 1 KiB slash runs builds in under 200 ms
+  (about 1.3 s before the lookbehind); DF-23, React's console line for the
+  error the boundary is taking is not recorded, other lines are, and after
+  it the same line is again. Run 10 (failure-2 sections 3, 4 and 6):
+  DF-24, quotes — `'Bob's Secret Plan'`, ‘…’, «…», ‹…›, 「…」, 『…』, „…“,
+  a quote opened at a word's edge and never closed — through the scrubber,
+  the ring and the report; DF-25, `./`, `../`, `~name/`, paths after `<`,
+  `>` and `|`, `git@host:repo`, e-mail, IPv4 and IPv6 addresses written
+  `<path>`, `<email>` and `<ip>`, while placeholders, versions, times, Rust
+  paths, `@types/node` and the report's fields stay and twice is once;
+  DF-26, `dropCutWord`, and a 64-hex and a 44-character base64 key across
+  the old 160-character cut, the page ring's 4 KiB read and the backend
+  ring's 1 KiB cut: no 8 characters of either key left; DF-27, reviewer
+  A's `pty_spawn failed: psql -h prod-db -U admin CMDCANARY exited 1` as an
+  error rejection, a text rejection and two window errors: exact entries,
+  no word of the command in ring or report; DF-28, a thrown string as its
+  length, a symbol and a number as their kind, a code or a name that is no
+  identifier left out, a stack with no frame kept as none, a
+  JavaScriptCore frame's place; DF-29, every stack the ring keeps is
+  frames (a script's URL or path as its basename:line:col, the rest
+  scrubbed) and the report scrubs each stack line again. Run 11
+  (failure-3 N1, N3): the cases that drove the console with a made-up head
+  (`[x] `) use a real one (`[Terminal] `, `[EditorStore] `), and DF-24/25
+  now also check the ring's lines exactly; DF-30, reviewer A's three
+  canaries (`/Users/bob/Clients/Acme CWDCANARY Plan`, `D:\Work\Client
+  WINCWDCANARY Folder`, `src/RELCANARY/secret.txt`), a made-up head and a
+  line that only mentions a real head, written by a library on the global
+  console as warnings and errors: in neither ring nor report, which list
+  exactly `console warning from a library (text withheld)` and `console
+  error from a library (text withheld) [Error ENOENT]` with their repeats,
+  while NexTerm's own line is kept; DF-31, a snapshot refusal quoting a
+  folder (as text, as an Error, thrown) is 'the backend refused the
+  request', a timeout 'the backend did not answer within 30 ms', and the
+  builder prints any other reason as 'reason withheld'. Mutations:
+  evidence-run7/mutations*.txt, evidence-run8/mutations-js.txt,
+  evidence-run10/mutations-js.txt (each of 20 run-10 mutations turns a
+  named case red; the timing case is the R6 one) and
+  evidence-run11/mutations-js.txt.
+- **`diagnostics_console_sites.test.js`** (DCS-*), run 7: a source scan of
+  every `console.warn` / `console.error` call in `src/` (and the scrollback
+  modules' forwarded `warn()`), keyed by file, method, the first argument's
+  source and a count, each classified `fixed` (a plain literal), `scrubbed`
+  (with a reason) or `withheld` (a const built with
+  `withholdConsoleDetails`); it fails on an unknown or changed site, a
+  wrong count, a stale entry, `console[...]`, a console method passed
+  around uncalled, or (run 10, R6) the console reached under another name —
+  `console?.warn(…)`, `const c = console`, `const { warn } = console`,
+  `(console).warn(…)` — unless that site is classified; DCS-04 runs the
+  scan on each of these forms. Run 11 (failure-3 N1): DCS-05 pins
+  `CONSOLE_HEADS` (src/lib/diagnostics.js) both ways — every site's head
+  (its `[Tag] `, else its whole literal; a withheld site's from its
+  constant; a template's fixed words before the first `${`) is listed, and
+  every listed head is some site's head — and checks the scan's helpers;
+  DCS-06 pins `CONSOLE_LIBRARY_LINES` (xterm's `xterm.js: Parsing error: `)
+  against node_modules/@xterm/xterm/lib/xterm.mjs (its `"xterm.js: "`
+  prefix and `_logService.error("Parsing error: ",` call), so a changed
+  xterm fails the scan.
+
+The new test files of this task, all registered in
+`tests/adversarial/runner.js`: `diagnostics_backend_sites.test.js` (DBS-*),
+`diagnostics_capture.test.js` (DC-*), `diagnostics_masking.test.js` (DM-*),
+`diagnostics_report.test.js` (RS-01, DR-*),
+`diagnostics_error_boundary.test.js` (EB-*),
+`diagnostics_fail_closed.test.js` (DF-*) and
+`diagnostics_console_sites.test.js` (DCS-*). Changed suites: `ipc_contract`
+(diagnostics_snapshot), `palette_mounted` (PM-22),
+`agent_history_palette` (the report module stood in for, no assertion
+changed) and `tests/e2e/tier1-features/commandPalette.test.js` (TC-PAL-03
+retargeted, TC-PAL-10 to TC-PAL-12; in retry 1 TC-PAL-10 and TC-PAL-12
+expect the canary paths as `<path>`, since every message is scrubbed before
+it is masked, still exact). The README's section
+*Reporting a problem: Copy Diagnostics* says what the report holds and what
+is masked; `copy_feedback` CF-10 still finds its words in the README's
+Toasts paragraph, to which a sentence on Copy Diagnostics was added after
+the ones it reads.
+
+No suite runs the app, a real webview (WKWebView, WebView2, WebKitGTK), a
+production React build or the native clipboard write. What needs a person is
+README H33 (macOS) and H34 (Linux, X11 and Wayland, paste before and after
+quitting) and [WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V85 (a
+release build with no console, `C:\Users\<name>` masked in both slash forms,
+the WebView2 version shown).
+
 ## Adding a test
 
 Write the test first and **watch it fail**. A test added after the fix, that

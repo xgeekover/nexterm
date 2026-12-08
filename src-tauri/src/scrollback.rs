@@ -159,9 +159,13 @@ enum Claim {
 /// from "every time".
 static LOGGED: Mutex<Vec<(PathBuf, u64)>> = Mutex::new(Vec::new());
 
-/// Log `line` about the scrollback in `base`, and count it.
-fn log(base: &Path, line: &str) {
-    eprintln!("[NexTerm] {line}");
+/// Log `line` about the scrollback in `base`, and count it. Logged through
+/// the diagnostics ring, so that Copy Diagnostics has it too: the ring keeps
+/// `summary` alone, fixed words each caller writes as a string literal,
+/// because `line` holds the OS's error and can hold a tab's id (failure-2 §1;
+/// DBS-05 checks the callers).
+fn log(base: &Path, summary: &'static str, line: &str) {
+    crate::diagnostics::report(crate::diagnostics::Level::Warn, "scrollback", summary, line);
     let mut logged = LOGGED.lock();
     match logged.iter_mut().find(|(folder, _)| folder == base) {
         Some((_, count)) => *count += 1,
@@ -335,7 +339,12 @@ fn make_folder(path: &Path, make: Make) -> std::io::Result<()> {
             #[cfg(target_os = "macos")]
             if make == Make::Private {
                 if let Err(why) = exclude_from_backups(path) {
-                    eprintln!("[NexTerm] The saved scrollback could not be kept out of Time Machine: {why}");
+                    crate::diagnostics::report(
+                        crate::diagnostics::Level::Warn,
+                        "scrollback",
+                        "The saved scrollback could not be kept out of Time Machine backups",
+                        format_args!("The saved scrollback could not be kept out of Time Machine: {why}"),
+                    );
                 }
             }
             Ok(())
@@ -396,7 +405,11 @@ fn claim(base: &Path) -> Result<(), String> {
             // Said once, here, for the life of the process: every command
             // after is refused without a word (`read` included), and the
             // page stops asking after a few refusals in a row.
-            log(base, &format!("No scrollback is saved or restored until NexTerm is started again: {why}"));
+            log(
+                base,
+                "The scrollback folder could not be claimed, so no scrollback is saved or restored until NexTerm is started again",
+                &format!("No scrollback is saved or restored until NexTerm is started again: {why}"),
+            );
             Claim::Refused(why)
         }
     };
@@ -533,7 +546,12 @@ fn keep_under(dir: &Path, written: &str, total_max: u64) {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) => {
-            eprintln!("[NexTerm] Could not look through the saved scrollback to keep it under its cap: {e}");
+            crate::diagnostics::report(
+                crate::diagnostics::Level::Warn,
+                "scrollback",
+                "The saved scrollback could not be looked through to keep it under its size cap",
+                format_args!("Could not look through the saved scrollback to keep it under its cap: {e}"),
+            );
             return;
         }
     };
@@ -569,7 +587,12 @@ fn keep_under(dir: &Path, written: &str, total_max: u64) {
         match fs::remove_file(dir.join(&name)) {
             Ok(()) => total = total.saturating_sub(len),
             Err(e) if e.kind() == ErrorKind::NotFound => total = total.saturating_sub(len),
-            Err(e) => eprintln!("[NexTerm] Could not delete {name} to keep the saved scrollback under its cap: {e}"),
+            Err(e) => crate::diagnostics::report(
+                crate::diagnostics::Level::Warn,
+                "scrollback",
+                "A saved scrollback file could not be deleted to keep the folder under its size cap",
+                format_args!("Could not delete {name} to keep the saved scrollback under its cap: {e}"),
+            ),
         }
     }
 }
@@ -650,7 +673,11 @@ fn read_saved(path: &Path) -> Result<Option<String>, String> {
 }
 
 fn not_restored(base: &Path, tab_id: &str, why: &str) {
-    log(base, &format!("The saved scrollback of {tab_id} is not restored: {why}"));
+    log(
+        base,
+        "The saved scrollback of a tab is not restored",
+        &format!("The saved scrollback of {tab_id} is not restored: {why}"),
+    );
 }
 
 /// Delete `tab_id`'s saved scrollback in `base`. Nothing saved is fine.
@@ -1379,6 +1406,30 @@ mod tests {
     /// How many lines have been logged about `base`.
     fn logged(base: &Path) -> u64 {
         LOGGED.lock().iter().find(|(folder, _)| folder == base).map_or(0, |(_, count)| *count)
+    }
+
+    /// A line logged about the scrollback is kept for Copy Diagnostics, as a
+    /// warning about the scrollback, and is still counted for its folder (the
+    /// tests above tell "once" from "every time" with that count).
+    ///
+    /// Retargeted in run 9 (failure-2 §1): the ring keeps the caller's fixed
+    /// summary and never the line, which holds the OS's error and a tab's
+    /// id. Still exact: the summary entry is there, and the canary that is
+    /// only in the line is in no entry.
+    #[test]
+    fn a_logged_line_is_kept_for_copy_diagnostics_and_still_counted() {
+        let scratch = Scratch::new("logged-diagnostics");
+        let base = scratch.base();
+        let canary = format!("scrollback-log-canary-{}", std::process::id());
+        let line = format!("{canary} \u{2014} not restored");
+        let summary = "A fixed summary for the scrollback log test";
+        assert_eq!(logged(&base), 0, "premise");
+        log(&base, summary, &line);
+        assert_eq!(logged(&base), 1, "counted for its folder");
+        let entries = crate::diagnostics::snapshot().entries;
+        assert!(!entries.iter().any(|e| e.message.contains(&canary)), "the line is not kept: {entries:?}");
+        let entry = entries.into_iter().find(|e| e.message == summary).expect("the summary is in the diagnostics ring");
+        assert_eq!((entry.level, entry.area), (crate::diagnostics::Level::Warn, "scrollback"));
     }
 
     fn lock_file_in(base: &Path) -> fs::File {

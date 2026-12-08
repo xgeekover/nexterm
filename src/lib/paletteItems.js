@@ -276,6 +276,17 @@ export function paletteCommands(bindings = DEFAULT_RESOLVED) {
       title: COPY_IME_TRACE_TITLE,
       subtitle: 'The IME trace on the clipboard as text, to attach to a bug report',
     },
+    // Copy Diagnostics (T-20261207-212239-a374; src/lib/diagnosticsReport.js):
+    // the problems both rings kept and the app's facts, masked, for a bug
+    // report. Always listed; palette only, beside the IME trace, as the
+    // other hand-copied report is (the error boundary's fallback offers it too).
+    {
+      type: 'command',
+      id: 'cmd-copy-diagnostics',
+      command: 'copy_diagnostics',
+      title: 'Copy Diagnostics',
+      subtitle: 'Recent errors and app facts on the clipboard for a bug report; secrets and home paths masked, nothing sent',
+    },
     // The agent session history (AGENT SESSIONS in the side bar): palette
     // commands only, like the project commands.
     {

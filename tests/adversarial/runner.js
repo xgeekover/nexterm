@@ -264,6 +264,20 @@ import './bold_bright_colors.test.js';
 import './osc8_file_links_headless.test.js';
 // Draw Bold Text in Bright Colors as drawn (bundle 7, F3; AC-F3-3): SGR 1;31 in real xterm 6's DOM renderer under headless Chromium, per setting value and after a live toggle (BH-*; BH-99 tears down).
 import './bold_bright_colors_headless.test.js';
+// Copy Diagnostics (T-20261207-212239-a374, AC4): every problem the backend prints goes through diagnostics::report — a source scan of src-tauri/src, test-only code and program_status's opt-in trace aside (DBS-*).
+import './diagnostics_backend_sites.test.js';
+// Copy Diagnostics, the page ring (AC6): window errors, rejections, console.error/warn and error toasts recorded, bounded, collapsed, masked, never recursing; and (AC15) the terminal store's fallbacks keep the user's command line, folder and titles out of the ring and the full report (DC-*; DC-99 tears down).
+import './diagnostics_capture.test.js';
+// Copy Diagnostics, the masker (AC7): invented home, user, host and secret canaries in every spelling, none left, in the text and in the report; the report never holds terminal text, typed input, clipboard, env values, file contents, titles or folders (AC8) and stays within 64 KiB (AC10) (DM-*).
+import './diagnostics_masking.test.js';
+// Copy Diagnostics, the report (P4): rendererSummary on the real registry under the WebGL model (RS-*), the settings classification (AC9) and the builder's rules (DR-*).
+import './diagnostics_report.test.js';
+// Copy Diagnostics, the error boundary (F12, AC12; Q3 = a): a component that throws while drawing leaves the masked summary and a Copy Diagnostics button that copies through the mock, and the error in the page ring; main.jsx wraps App in it (EB-*).
+import './diagnostics_error_boundary.test.js';
+// Copy Diagnostics fails closed (failure-1 sections 1-3): the scrubber (paths, URLs, quoted text), the console capture's first-argument rule, error toasts as fixed words, the reviewers' title, link and path probes on the real modules, and the backend's entries scrubbed in the report (DF-*).
+import './diagnostics_fail_closed.test.js';
+// Copy Diagnostics fails closed: every console.warn / console.error of src/ listed with its class (fixed, scrubbed, withheld); a new or changed site fails until classified (DCS-*).
+import './diagnostics_console_sites.test.js';
 
 async function run() {
   console.log('====================================================');

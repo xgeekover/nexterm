@@ -125,6 +125,7 @@ import {
   suggestStartupCommand,
   withStartupCommands,
 } from '../lib/startupCommands.js';
+import { withholdConsoleDetails } from '../lib/diagnostics.js';
 
 /**
  * How long a terminal's size has to hold still before the shell is told about
@@ -1649,6 +1650,22 @@ export const FORK_HIDDEN_NOTE =
 /** What it says when something was running in it by the time the fork was to be typed. */
 export const FORK_BUSY_NOTE = 'Not forked — something is running in this terminal, and the fork would have been typed into it. Fork the conversation again.';
 
+// The console lines below carry the user's own text — a command line, a
+// folder, a tab's or a conversation's title — as a further argument after a
+// fixed message. The console shows it all; Copy Diagnostics' page ring keeps
+// the fixed message alone (`withholdConsoleDetails`, src/lib/diagnostics.js),
+// so none of that text is ever in a report.
+/** A project command's notice no terminal could show (`runProjectCommand`): it quotes the line. */
+const PROJECT_COMMAND_NOT_SHOWN = withholdConsoleDetails('[TerminalStore] A project command was not typed, and no terminal could show why:');
+/** A Resume's note no terminal could show (`resumeAgent`): it names the folder or the conversation's title. */
+const RESUME_NOTE_NOT_SHOWN = withholdConsoleDetails('[TerminalStore] A resume continues the most recent conversation, and no terminal could show why:');
+/** A new terminal's folder its shell could not start in (`createTab`). */
+const START_DIR_REFUSED = withholdConsoleDetails('[TerminalStore] Could not start a terminal in its folder — using the default directory:');
+/** The first terminal's folder its shell could not start in (`init`). */
+const FIRST_DIR_REFUSED = withholdConsoleDetails('[TerminalStore] Could not start the first terminal in its folder — using the open folder:');
+/** A saved terminal that could not be restored (`restoreSavedLayout`): the detail is its title. */
+const RESTORE_SKIPPED = withholdConsoleDetails('[TerminalStore] Could not restore a terminal — skipping it:');
+
 /**
  * Who wants to hear that a Resume started a NEW conversation in place of the
  * one it was asked for (`onAgentConversationReplaced`) — the agent session
@@ -2982,7 +2999,7 @@ export const useTerminalStore = create((set, get, api) => {
         // directory already falls back; an unusable one does the same, rather
         // than a setting pointing there costing every new terminal.
         if (startDir === null || strictCwd) throw err;
-        console.warn(`[TerminalStore] Could not start a terminal in "${startDir}" — using the default directory:`, err);
+        console.warn(START_DIR_REFUSED, startDir, err);
         ptySession = await spawnAt(null);
       }
 
@@ -4275,10 +4292,7 @@ export const useTerminalStore = create((set, get, api) => {
           // abandoned the ENTIRE restore and the write-behind then replaced the
           // saved workspace with a single fresh terminal — one flaky ConPTY
           // call costing the user every group they had.
-          console.error(
-            `[TerminalStore] Could not restore terminal "${savedTab.title || savedTab.id}" — skipping it:`,
-            err
-          );
+          console.error(RESTORE_SKIPPED, savedTab.title || savedTab.id, err);
           continue;
         }
       }
@@ -7464,7 +7478,7 @@ export const useTerminalStore = create((set, get, api) => {
           // none, so it gets the open folder instead — which is all this ever
           // asked for before the setting existed.
           if (firstDir === rootPath) throw err;
-          console.warn(`[TerminalStore] Could not start the first terminal in "${firstDir}" — using the open folder:`, err);
+          console.warn(FIRST_DIR_REFUSED, firstDir, err);
           ptySession = await spawnFirst(rootPath);
         }
 
@@ -7930,7 +7944,7 @@ export const useTerminalStore = create((set, get, api) => {
       if (resumeRefusedReadOnly(targetId, agent)) return false;
       const fresh = typed.agent !== agent;
       if (fresh && !notifyTerminal(targetId, NEVER_SAVED_NOTE)) console.warn(`[TerminalStore] ${NEVER_SAVED_NOTE}`);
-      if (note && !notifyTerminal(targetId, note)) console.warn(`[TerminalStore] ${note}`);
+      if (note && !notifyTerminal(targetId, note)) console.warn(RESUME_NOTE_NOT_SHOWN, note);
       recordAgent(targetId, typed.agent, readiness === 'ready');
       noteAgentLaunch(targetId);
       await get().writeRaw(targetId, `${typed.command}\r`);
@@ -8468,7 +8482,7 @@ export const useTerminalStore = create((set, get, api) => {
     } = {}) => {
       const say = (message) => {
         const at = tabId ?? get().activeTabId;
-        if (!notifyTerminal(at, message)) console.warn(`[TerminalStore] ${message}`);
+        if (!notifyTerminal(at, message)) console.warn(PROJECT_COMMAND_NOT_SHOWN, message);
       };
       const problem = untypableLine(line);
       if (problem) {

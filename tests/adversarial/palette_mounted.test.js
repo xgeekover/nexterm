@@ -157,6 +157,16 @@ const STAND_INS = {
       load: async () => {},
       clear: async () => null,
     }));`,
+  // Copy Diagnostics (T-20261207-212239-a374): what the palette runs for it,
+  // counted. The report itself is out of this suite's reach (it waits for the
+  // backend and loads the terminal registry): diagnostics_report.test.js and
+  // the e2e TC-PAL-10 to TC-PAL-12 drive it.
+  diagnosticsReport: `
+    import { calls } from 'stand-in:calls';
+    export async function copyDiagnosticsAndConfirm(...args) {
+      calls.push(['copyDiagnosticsAndConfirm', args.length]);
+      return { ok: true, problems: 0, message: '' };
+    }`,
   commandIndex: `
     export const historyEntries = [];
     export function commandHistory() {
@@ -204,6 +214,7 @@ function standInFor(path) {
   if (store) return `${store[1]}Store`;
   if (/\/lib\/ipc\.js$/.test(path)) return 'ipc';
   if (/\/lib\/commandIndex\.js$/.test(path)) return 'commandIndex';
+  if (/\/lib\/diagnosticsReport\.js$/.test(path)) return 'diagnosticsReport';
   return null;
 }
 
@@ -840,5 +851,27 @@ describe('Command palette, mounted: Dismiss Error Toasts', () => {
     } finally {
       ui.resetToasts();
     }
+  });
+});
+
+describe('Command palette, mounted: Copy Diagnostics', () => {
+  beforeEach(fresh);
+
+  test('PM-22: Enter on "Copy Diagnostics" closes the palette and runs copyDiagnosticsAndConfirm once, with no argument (T-20261207-212239-a374, F10)', async () => {
+    await onPage(async (p) => {
+      const { terminal } = workspace(p);
+      terminal.focus();
+      p.render(h(ui.CommandPalette));
+      await openPalette(p, 'all');
+      const at = rowTitles(p).indexOf('Copy Diagnostics');
+      assert.ok(at >= 0, `listed: ${rowTitles(p).join(' | ')}`);
+      assert.equal(rowTitles(p)[at - 1], 'Copy IME Trace', 'right after Copy IME Trace');
+      for (let i = 0; i < at; i += 1) p.keydown('ArrowDown');
+      p.keydown('Enter');
+      await letItRun();
+      assert.deepEqual(ui.calls.filter(([name]) => name === 'copyDiagnosticsAndConfirm'), [['copyDiagnosticsAndConfirm', 0]], 'run once');
+      assert.equal(rowTitles(p).length, 0, 'the palette closed');
+      assert.equal(focusIs(p, { terminal }), 'terminal', 'the keyboard is back where it was');
+    });
   });
 });

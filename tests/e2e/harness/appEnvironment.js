@@ -27,6 +27,7 @@ import { useToastStore } from '../../../src/stores/toastStore.js';
 import { mockBridge } from '../../../src/lib/ipc.js';
 import { attachOutput, resetPtyOutputBus } from '../../../src/lib/ptyOutputBus.js';
 import { buildPaletteGroups } from '../../../src/lib/paletteItems.js';
+import { copyDiagnosticsAndConfirm } from '../../../src/lib/diagnosticsReport.js';
 import { DEFAULT_PROJECT_FILES } from '../../../src/lib/constants.js';
 import { getLanguageFromPath } from '../../../src/lib/utils.js';
 
@@ -477,6 +478,10 @@ export class AppEnvironment {
       case 'save_all':
         await this.editor.saveAll();
         return null;
+      case 'copy_diagnostics':
+        // The palette does not await it; awaited here, so a case reads the
+        // clipboard and the toast once it is done. Resolves with its result.
+        return copyDiagnosticsAndConfirm();
       default:
         return null;
     }

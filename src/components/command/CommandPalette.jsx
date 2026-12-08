@@ -46,6 +46,7 @@ import { isReadOnly } from '../../lib/readOnly.js';
 import { confirmContextCopy } from '../../lib/copyFeedback.js';
 import { copyLastOutputOfTabAndConfirm, lastOutputUnavailableOfTab } from '../../lib/lastCommandOutput.js';
 import { copyImeTraceAndConfirm, toggleImeTraceAndConfirm } from '../../lib/imeTrace.js';
+import { copyDiagnosticsAndConfirm } from '../../lib/diagnosticsReport.js';
 import {
   SEND_TO_AGENT_MODE,
   forgetPendingSend,
@@ -634,6 +635,13 @@ export function CommandPalette() {
       case 'copy_ime_trace':
         // The same rule as Copy Context (H9): copied now, only the toast waits.
         copyImeTraceAndConfirm();
+        return;
+      case 'copy_diagnostics':
+        // Not bound to the pick (H9 does not apply): the report waits for the
+        // backend's snapshot and goes through the native clipboard write;
+        // the toast says how many problems it holds, or why not
+        // (src/lib/diagnosticsReport.js). Not awaited: nothing else waits on it.
+        copyDiagnosticsAndConfirm();
         return;
       case 'send_selection_to_agent':
         // The editor focused last (bundle 4, A4): typed into the one agent

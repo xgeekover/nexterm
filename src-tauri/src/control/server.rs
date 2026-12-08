@@ -149,7 +149,12 @@ pub(crate) async fn accept_loop<I: Incoming>(mut incoming: I, shared: Arc<Shared
             Ok(Some(stream)) => stream,
             Ok(None) => break,
             Err(e) => {
-                eprintln!("[NexTerm] The control API could not accept a connection: {e}");
+                crate::diagnostics::report(
+                    crate::diagnostics::Level::Error,
+                    "control",
+                    "The control API could not accept a connection",
+                    format_args!("The control API could not accept a connection: {e}"),
+                );
                 tokio::time::sleep(ACCEPT_BACKOFF).await;
                 continue;
             }

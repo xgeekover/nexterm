@@ -318,12 +318,25 @@ fn open_root(
 ) -> Result<String, String> {
     let root = workspace.set_root(path)?;
     if let Err(e) = watch(&root) {
-        eprintln!(
-            "[NexTerm] {} is open, but changes made outside the app will not show until it is refreshed: {e}",
-            root.display()
-        );
+        report_unwatched(&root, &e);
     }
     Ok(root.to_string_lossy().to_string())
+}
+
+/// Say that `root` opened but is not watched. stderr names the folder, as it
+/// always did; the diagnostics ring keeps the fixed summary alone, because a
+/// folder's name can hold spaces and no scrubber can tell where it ends
+/// (failure-2 R1, the reason the ring keeps no formatted text).
+fn report_unwatched(root: &std::path::Path, e: &str) {
+    crate::diagnostics::report(
+        crate::diagnostics::Level::Warn,
+        "folder",
+        "A folder watcher could not start, so changes made outside the app will not show until the folder is refreshed",
+        format_args!(
+            "{} is open, but changes made outside the app will not show until it is refreshed: {e}",
+            root.display()
+        ),
+    );
 }
 
 #[tauri::command(async, rename_all = "snake_case")]
@@ -1744,7 +1757,7 @@ mod entry_tests {
 /// watcher stood in for: a real one only fails where the OS says no.
 #[cfg(test)]
 mod open_root_tests {
-    use super::open_root;
+    use super::{open_root, report_unwatched};
     use crate::fs::Workspace;
     use std::path::{Path, PathBuf};
 
@@ -1775,6 +1788,35 @@ mod open_root_tests {
         assert_eq!(workspace.root(), Some(after.clone()), "backend and frontend agree on the folder");
         let _ = std::fs::remove_dir_all(&before);
         let _ = std::fs::remove_dir_all(&after);
+    }
+
+    /// failure-2 R1 (high): a folder whose last segment has a space reached
+    /// Copy Diagnostics through this site as `<path> FOLDERCANARY Plan is
+    /// open…`, the scrubber cutting the path at the first space. The ring now
+    /// keeps the site's fixed summary alone: no word of the folder, POSIX
+    /// (a real folder, through `open_root`) or Windows (drive and UNC forms,
+    /// through the site itself), and none of the watcher's error.
+    #[test]
+    fn a_folder_that_cannot_be_watched_leaves_no_folder_name_in_copy_diagnostics() {
+        let canary = "FOLDERCANARY";
+        let parent = folder("unwatched-canary");
+        let named = parent.join(format!("Acme {canary} Plan"));
+        std::fs::create_dir_all(&named).unwrap();
+        let workspace = Workspace::new();
+        open_root(&workspace, &named, |_| Err(format!("Failed to watch {canary} Two: no space left on device")))
+            .expect("the folder opens, unwatched");
+        report_unwatched(Path::new(&format!("D:\\Clients\\Acme {canary} Secret")), "Access is denied. (os error 5)");
+        report_unwatched(Path::new(&format!("\\\\server\\share\\Client {canary} X\\y z")), "Access is denied. (os error 5)");
+
+        let entries = crate::diagnostics::snapshot().entries;
+        let leaked: Vec<&str> = entries.iter().map(|e| e.message.as_str()).filter(|m| m.contains(canary)).collect();
+        assert!(leaked.is_empty(), "no folder name in the ring: {leaked:?}");
+        let summary = "A folder watcher could not start, so changes made outside the app will not show until the folder is refreshed";
+        assert!(
+            entries.iter().any(|e| (e.level, e.area, e.message.as_str()) == (crate::diagnostics::Level::Warn, "folder", summary)),
+            "the site's fixed summary is kept: {entries:?}"
+        );
+        let _ = std::fs::remove_dir_all(&parent);
     }
 
     #[test]
