@@ -12,8 +12,8 @@
  * way through, one closed with output held. Then every buffer row against
  * every printed line, and every byte acknowledged to flow control once.
  *
- * Needs agent-browser; skipped without it (and on Node 20, which has no
- * WebSocket for the CDP session), like the other *_headless suites.
+ * Needs agent-browser; skipped without it (and on a Node before 22, which has
+ * no WebSocket for the CDP session), like the other *_headless suites.
  */
 import { describe, test, assert, skip } from '../e2e/harness/testFramework.js';
 import { HEADLESS_AVAILABLE, BrowserUnavailable, openHarness } from './headless_browser.js';

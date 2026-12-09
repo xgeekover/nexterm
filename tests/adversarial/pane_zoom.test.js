@@ -486,8 +486,9 @@ describe('Pane zoom: the ways in', () => {
     const row = paletteCommands().find((c) => c.command === 'toggle_pane_zoom');
     assert.ok(row, 'a palette row');
     assert.equal(row.title, 'Toggle Pane Zoom');
-    // Whichever platform this runs as — Node 20 has no `navigator`, so CI reads
-    // as "not macOS" everywhere — the row says what the menu says.
+    // Whichever platform this runs as — CI's Node 24 (.nvmrc) has a global
+    // `navigator`, so the macOS runner reads as macOS and the others do not —
+    // the row says what the menu says.
     assert.equal(row.hint, shortcutLabel('toggle-pane-zoom', DEFAULT_RESOLVED, { isMac }));
     assert.ok(row.hint, 'and it says something');
     // A rebind shows in the row, as in every other.

@@ -41,10 +41,10 @@ const { UnicodeGraphemesAddon } = loadGraphemesAddonAsInBrowser();
  * POOL, not of its own bytes — and gets what an earlier buffer left there.
  * Where that says the table ends early, every code point above U+FFFF looks
  * up as a plain narrow character: 🔧 🚀 👍 one cell, while ✅ ⚠️ 한 stay right
- * (and 👍🏽 is two by accident, one plus one). Under Node 20 that failed UW-05
- * on all three CI platforms; here the same run passed, the pool holding other
- * leftovers. The app never takes that path — a WebView has no `Buffer` — and
- * neither does this test.
+ * (and 👍🏽 is two by accident, one plus one). Back when CI ran Node 20 (before
+ * .nvmrc moved it to 24), that failed UW-05 on all three CI platforms while a
+ * local run passed, the pool holding other leftovers there. The app never
+ * takes that path — a WebView has no `Buffer` — and neither does this test.
  *
  * Read from disk rather than imported, so no module hook another test file
  * registers can stand in for it, and no import order has to be right.

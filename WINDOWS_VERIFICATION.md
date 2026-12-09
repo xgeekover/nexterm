@@ -31,6 +31,25 @@ catches what is checkable. It cannot catch a window that is drawn twice, a
 thread that is busy rather than wrong, or a console that opens for a
 hundredth of a second.
 
+CI now also **starts the built app on Windows**. This is the smoke check in
+the build job (TEST_INFRA.md, *CI*). It starts the NexTerm.exe it just built,
+and the step passes when:
+- the page comes up;
+- the default shell answers a typed `echo ready` in a terminal;
+- `nexterm-cli.exe` makes 200 calls through the named pipe without a
+  failure.
+
+For now the Windows step only reports (`continue-on-error`) until it has
+passed once. Look at the step's result and at the run's
+`smoke-windows-latest` artifact: the app's log, the report and, when it
+failed, a screenshot.
+
+A check below that only needs "the app starts and a terminal answers" can
+point at a green smoke step in that PR's run. Everything a person has to see
+still needs a person: what is drawn, focus, IME, menus and dialogs. The smoke
+check reads xterm's buffer, not the screen, and types through the page, not
+the keyboard.
+
 Two kinds of test partially close the gap, and both live in the source:
 
 - **Source-reading tests.** `commands/fs.rs` asserts that every command
@@ -1028,8 +1047,9 @@ or larger than on the Mac. That is what this check is for — numbers, not an
 impression. It runs on its own from start to end; set aside about an hour.
 
 Before you start: a clone of the repository at the PR's commit (the load
-generator is `tests\perf\flood.js`), Node on `PATH`, the PR's portable build
-and the v0.21.0 portable build, AC power, nothing heavy running, the window
+generator is `tests\perf\flood.js`), Node 24 on `PATH` (the version in the
+clone's `.nvmrc`, which CI uses too), the PR's portable build and the v0.21.0
+portable build, AC power, nothing heavy running, the window
 the same size for every run and **not covered or minimised** (WebView2 slows a
 hidden page). Write down Windows' build, WebView2's version, the CPU, the
 window size and the terminal font size.

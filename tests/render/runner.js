@@ -917,8 +917,8 @@ const { NotificationList } = await import('../../src/components/layout/Notificat
 function bellButton(html) {
   // Found by its own attribute — not the first button with `aria-expanded`:
   // off macOS the title bar's Application Menu comes first, and the suite
-  // decides "off macOS" from `navigator.platform`, which Node 20 (CI, on every
-  // OS) does not have and Node 24 does. Nor by the count inside it, which a
+  // decides "off macOS" from `navigator.platform`, which Node 24 (CI's, from
+  // .nvmrc) has and a Node before 21 does not. Nor by the count inside it, which a
   // bell with nothing unread does not draw.
   const button = [...html.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)].find(([, attrs]) =>
     /\sdata-notification-bell="/.test(attrs)
@@ -1168,8 +1168,8 @@ scenario(
 
 const { COMMANDS, configurableCommands, keysFor } = await import('../../src/lib/keybindings.js');
 // The platform the Settings note is drawn for: KeybindingSettings takes it
-// from `navigator`, which Node 20 (CI, on every OS) does not have and Node 24
-// does. Off macOS a macOS-only chord (Go to Tab 1's ⌘1) takes nothing, and
+// from `navigator`, which Node 24 (CI's, from .nvmrc) has and a Node before 21
+// does not. Off macOS a macOS-only chord (Go to Tab 1's ⌘1) takes nothing, and
 // the note leaves the command out, so the keys counted here are that
 // platform's too.
 const { isMac: noteIsMac } = await import('../../src/lib/platform.js');

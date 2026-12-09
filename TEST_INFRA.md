@@ -1831,11 +1831,12 @@ so under clippy every lint is an error. These four exit 0, in `src-tauri`
 and in `src-tauri/cli`:
 
 ```
-cargo +1.99.1 clippy --locked --all-targets -- -D warnings   # the toolchain CI's build job pins
+cargo +1.99.1 clippy --locked --all-targets -- -D warnings   # the toolchain CI's clippy and build jobs pin
 cargo clippy --locked --all-targets -- -D warnings           # the default toolchain (1.97.1 here)
 ```
 
-CI does not run clippy, so run both before a change lands. The cli crate
+CI runs the first of these in its `clippy` job (see *CI*); run both before
+a change lands. The cli crate
 was already clean. The app had 24 findings (9 in product code, 15 in tests),
 all older than this task; each was fixed without a change in behaviour:
 `sort_by_key` with `Reverse` for a descending `sort_by` (both sorts are
@@ -1991,6 +1992,55 @@ the main table are those of the same run — a status set 16 times a second
 must redraw one side-bar line, not the panel. To time a CLI by hand, outside
 the app: `node tests/perf/control.js --count 50 --cli path/to/nexterm-cli`
 from a NexTerm terminal.
+
+S7 is also **CI's smoke check** (*CI* below). `tests/smoke/smoke.js` starts a
+built app with `NEXTERM_PERF_SCENARIOS=S7` and `NEXTERM_PERF_REPEAT=1`. Then
+`tests/smoke/checkReport.js` reads the report and passes it only when:
+- the report has no `error` (for example, the tools were not found);
+- it has an S7 run with no `error` (for example, "the terminal never showed
+  its prompt": the typed `echo ready` never appeared);
+- that run did not time out;
+- 200 calls were made and none failed.
+
+Timings and `cpuError` do not count. `node tests/smoke/checkReport.js
+<report.json>` checks one report by hand. The script's other branches (no
+report within the time limit, the app exiting first, a report still being
+written, the stop) are covered by `tests/adversarial/smoke_report.test.js`
+(SR-*) with an injected spawn, clock and file system.
+
+**The smoke check by hand.** Use a build with an identifier of its own, as for any measuring run, so the
+app's settings, WebView storage and session files are not a real install's.
+On macOS the script reads the identifier from the bundle and refuses
+`com.nexterm.ide` unless `CI` is set. Also give the app a throwaway `HOME`,
+so that:
+- the shell it starts reads none of your dotfiles;
+- the typed `echo ready` lines do not land in your shell history.
+
+```sh
+npx tauri build --bundles app --config src-tauri/tauri.sidecar.conf.json \
+  --config '{"identifier":"com.nexterm.ide.smoke"}'
+home=$(mktemp -d /tmp/nxs.XXXXXX)      # short on purpose, see below
+env -u ZDOTDIR HOME="$home" node tests/smoke/smoke.js \
+  --app src-tauri/target/release/bundle/macos/NexTerm.app \
+  --out /tmp/nexterm-smoke --no-screenshot
+```
+
+- **The sidecar overlay** puts `nexterm-cli` beside the app, and S7 needs it
+  there.
+- **`--no-screenshot`** keeps a failure from capturing your desktop.
+- **No `defaults write`** for App Nap is needed: the smoke check ignores
+  timings.
+- **Keep that `HOME` short.** On macOS the control socket is
+  `$HOME/Library/Application Support/<identifier>/control/<16 hex
+  digits>.sock`, and a socket path may have at most 103 bytes
+  (src-tauri/src/control/unix.rs refuses a longer one). With
+  `com.nexterm.ide.smoke` that leaves 23 bytes for `HOME`. A longer one
+  leaves the app without a control socket, and every S7 call fails. On
+  Linux the socket goes to `$XDG_RUNTIME_DIR/nexterm` when that is set.
+- **What stays behind.** Whatever the app writes under its own identifier
+  stays after the run (the throwaway `HOME`, and anything WebKit puts in the
+  real `~/Library` for `com.nexterm.ide.smoke`). Delete it yourself. It is
+  never `com.nexterm.ide`'s.
 
 Rules that keep the numbers honest:
 
@@ -2185,3 +2235,129 @@ Windows build job also reads the PE header of the binary it just produced and
 refuses anything but `Subsystem=2` — a release once shipped as a console
 application and users got an empty black terminal window beside the app, which
 no source-level test can catch.
+
+**Node** is the version in `.nvmrc` (24) in both the test and the build job:
+`actions/setup-node` with `node-version-file: .nvmrc`, the file nvm and fnm
+read locally too. Node 24 has a global `navigator` (since Node 21) and a
+global `WebSocket` (since Node 22). So the platform helpers
+(src/lib/platform.js) read each runner's real platform, and the Windows test
+job runs the suites' Windows branches (the right-click default, the palette's
+chord labels, the Settings note); the *_headless suites still skip on CI, but
+only because agent-browser is not installed there.
+
+**Clippy** has a job of its own, `clippy`, on Ubuntu, macOS and Windows:
+`cargo clippy --locked --all-targets -- -D warnings` in `src-tauri` and in
+`src-tauri/cli`, on Rust 1.99.1 with the clippy component. `-D warnings`
+matters most for the CLI, which has no `#![deny(warnings)]` of its own. The pin
+is the build job's, so locally `cargo +1.99.1 clippy` with those flags, in both
+folders, is exactly CI's check; the default toolchain's clippy is not. It is
+pinned because clippy's lints change with every Rust release, and it is a
+separate job because the test job uses unpinned stable, where a lint failure
+would also stop the suites after it.
+
+- macOS and Linux block. Windows only reports: `report_only: true` in its
+  matrix entry sets the job's `continue-on-error`, until its cfg(windows)
+  code, which no clippy run had seen before, is clean. Its findings are in
+  that job's log either way.
+- The tag-only release job needs `[build, clippy]`, so a tag cannot publish
+  while a blocking clippy platform is red.
+- To bump the pin: `rustup toolchain install <version> --component clippy`,
+  make the command above exit 0 in both folders with `cargo +<version>`, then
+  change the clippy job's and the build job's `toolchain:`, README.md and this
+  file in the same change.
+
+**The smoke check** starts the app the build job has just built, on all three
+platforms, after the bundle checks and before the installers are collected:
+`node tests/smoke/smoke.js --app <app> --out "$RUNNER_TEMP/smoke" --tools
+"$GITHUB_WORKSPACE/tests/perf"`. The script starts the executable itself (on
+macOS the .app's `Contents/MacOS` program, never `open`, so the environment
+reaches it) in the app's performance mode with scenario S7 (`NEXTERM_PERF=1`,
+`NEXTERM_PERF_SCENARIOS=S7`, `NEXTERM_PERF_REPEAT=1`, `NEXTERM_PERF_TOOLS`,
+`NEXTERM_PERF_OUT`; see *Performance mode* below). It waits up to 240 s for
+the page's `report-*.json` and checks it with `tests/smoke/checkReport.js`.
+Then it stops the process it started, and nothing else.
+
+- **What a green smoke step proves:**
+  - the release binary starts and its page mounts (performance mode is
+    started from the page, so a page that never mounts writes no report);
+  - the restored terminals come up;
+  - a real shell, started through the PTY layer, answers a typed
+    `echo ready`, and `ready` appears in xterm's buffer;
+  - `nexterm-cli` sits beside the app and makes 200 `set-status` calls
+    through the socket or pipe, the token, the backend, the page and the
+    store, none failing;
+  - the app is still running when it is stopped.
+- **What it does not prove:**
+  - **Pixels.** The screen is read from xterm's buffer, not from what was
+    drawn. Nothing compares or reads a screenshot (one is only kept when the
+    check fails). On Linux the WebKitGTK DMA-BUF renderer is off (see below).
+  - **Real user input.** The page's runner writes the keys into the terminal
+    itself. Nothing goes through the OS keyboard, an IME or the mouse, and no
+    menu, dialog or Settings page is opened.
+  - **The installed app.** It starts the binary in `target/release` (on macOS
+    the .app in the bundle folder, unsigned), not an installer's copy.
+  - **A normal start.** Performance mode loads its probe and opens groups of
+    its own.
+  - **Speed.** Timings and `cpuError` are ignored; a CI machine is not held
+    to a number.
+- **Per platform:**
+  - **macOS** blocks: a macOS build whose app does not start fails, so it
+    never reaches the release.
+  - **Linux** runs under `xvfb-run -a` (`xvfb` comes with the build job's apt
+    packages) with `WEBKIT_DISABLE_DMABUF_RENDERER=1`. The runner has no GPU
+    and no DRM device, and WebKitGTK's DMA-BUF renderer is reported to leave
+    the page blank without one. That is not verified yet; drop the variable
+    if the first PR run shows it is not needed.
+  - **Windows** starts NexTerm.exe from `target/release`. S7 types into
+    the default shell and quotes for it (perfRunner's `shellKindFor`).
+  - Linux and Windows have step-level `continue-on-error: true` until each
+    has passed once on a PR run; then that one line goes, together with
+    CW-21 and this paragraph.
+- **What is kept:** each platform uploads `$RUNNER_TEMP/smoke` as the
+  artifact `smoke-<platform>`, with `if: always()` and kept 7 days:
+  - `app.log`, the app's stdout and stderr;
+  - the report, when one was written;
+  - `smoke-result.json`, with the verdict, the reason, the problems, how the
+    app was stopped and the `NEXTERM_PERF*` values;
+  - `screenshot.png` (Linux: `.png` or `.xwd`) when the check failed and a
+    screenshot tool was there.
+  
+  The name is never `nexterm-*`. The release job downloads every artifact
+  that matches `nexterm-*` and publishes what it finds, so a smoke artifact
+  under that name would become a release asset.
+- **Where the tools come from.** `NEXTERM_PERF_TOOLS` is the checkout's own
+  `tests/perf`, which holds `flood.js`, `control.js`, `cpu.js` and
+  `summarize.js`. These are plain Node scripts with nothing to build. They
+  run with the Node from setup-node, which the app's shells inherit.
+  `control.js` imports `../../src/lib/perf`, so the folder cannot be copied
+  out of the repository.
+
+To run the smoke check by hand, see *Performance mode*, "The smoke check by
+hand".
+
+`tests/adversarial/ci_workflow.test.js` (CW-*) reads build.yml line by line
+(no YAML package) and fails when a setup-node step names its own version or
+.nvmrc is not one major version of 22 or later; when the clippy job loses its
+pin, the clippy component, `-D warnings`, `--all-targets`, a crate or a
+platform; when a platform other than Windows stops blocking; when the clippy
+pin, the build job's pin and the version README.md and this file name differ;
+when an action is not pinned to a commit SHA; or when the release stops
+needing clippy or running on tags only. For the smoke check (CW-20 to CW-24)
+it fails when a build platform has no smoke step or one outside *Build
+bundles* … *Collect installers*; when macOS's step stops blocking or Linux's
+or Windows' loses its `continue-on-error`; when Linux's runs without
+`xvfb-run -a` or without xvfb installed; when the output is not uploaded as
+`smoke-<platform>` with `if: always()`; or when any artifact but the build's
+bundles matches the release's `nexterm-*`, or the release downloads without a
+pattern. CW-90 to CW-97 run each check on the real file with one such
+regression put in, in memory, so a reader that finds nothing cannot pass
+everything. One of them is AC3's rename of the smoke artifact to
+`nexterm-smoke-…`.
+
+**Vulnerable dependencies** are reported by GitHub's Dependabot alerts, which
+are on for the repository. They cover `package-lock.json`,
+`src-tauri/Cargo.lock` and `src-tauri/cli/Cargo.lock` and appear under the
+repository's **Security** tab ▸ **Dependabot**. Alerts only: Dependabot opens
+no pull requests, there is no audit workflow, and an alert is not a CI gate, so
+a newly published advisory never turns an unrelated PR or a release red.
+Look at the list before a release.

@@ -77,9 +77,14 @@ jobs:
         if: matrix.platform == 'ubuntu-latest'
         run: sudo apt-get install -y zsh fish
 
+      # The Node version is .nvmrc's, in both jobs and on a developer's machine
+      # (nvm/fnm read the same file), so CI runs what the suites are run with
+      # locally. Node 24 has a global `navigator`, so the platform helpers read
+      # the runner's real platform; tests/adversarial/ci_workflow.test.js fails
+      # if a setup-node step names a version of its own.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: 20
+          node-version-file: .nvmrc
           cache: npm
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
@@ -152,6 +157,84 @@ jobs:
       - name: Render tests
         run: node tests/render/runner.js
 
+  # Clippy with every warning an error, for the app and for nexterm-cli. The
+  # app also carries `#![deny(warnings)]` (src-tauri/src/main.rs); the CLI does
+  # not, so `-D warnings` is what makes it strict there. A job of its own, not a
+  # step in `test`: that job uses unpinned stable, and a lint failure there
+  # would stop the suites after it.
+  #
+  # Pinned, because clippy's lints change with every Rust release, and an
+  # unpinned clippy turns unrelated PRs red on the day a new toolchain ships.
+  # The pin is the build job's (below), so there is one toolchain to match
+  # locally. To bump it: `rustup toolchain install <version> --component
+  # clippy`, make `cargo +<version> clippy --locked --all-targets -- -D warnings`
+  # exit 0 in src-tauri and in src-tauri/cli, then change `toolchain:` here,
+  # the build job's pin, README.md and TEST_INFRA.md in the same change
+  # (tests/adversarial/ci_workflow.test.js holds the two pins equal).
+  #
+  # macOS and Linux block. Windows only reports (`report_only` below, which
+  # sets continue-on-error) until its cfg(windows) code, never linted before,
+  # is clean; its findings are in the job's log either way.
+  clippy:
+    name: clippy (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: ubuntu-latest
+            report_only: false
+          - platform: macos-latest
+            report_only: false
+          - platform: windows-latest
+            report_only: true
+    runs-on: ${{ matrix.platform }}
+    continue-on-error: ${{ matrix.report_only }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # Otherwise the job token is written into .git/config, where a
+          # build.rs can read it back out.
+          persist-credentials: false
+
+      # The app crate links WebKitGTK and GTK on Linux; clippy compiles it, so
+      # it needs the same headers as the test job.
+      - name: Install Tauri Linux dependencies
+        if: matrix.platform == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf
+
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # toolchain pinned below
+        with:
+          toolchain: "1.99.1"
+          components: clippy
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          workspaces: |
+            src-tauri
+            src-tauri/cli
+          key: clippy-${{ matrix.platform }}
+
+      # A debug check build, so tauri.conf.json's devUrl stands in for the
+      # frontend and no `npm run build` is needed (as for `cargo test` above).
+      - name: Clippy (app)
+        working-directory: src-tauri
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      # Run from the crate's folder, as its tests are, so its
+      # .cargo/config.toml applies.
+      - name: Clippy (nexterm-cli)
+        working-directory: src-tauri/cli
+        run: cargo clippy --locked --all-targets -- -D warnings
+
   build:
     name: build (${{ matrix.platform }})
     needs: test
@@ -168,7 +251,9 @@ jobs:
           persist-credentials: false
 
       # `rpm` only reads the built .rpm back (the CLI must be inside it); the
-      # bundler does not need it.
+      # bundler does not need it. `xvfb` (from the runner's Ubuntu 22.04
+      # archive) is the display the smoke step below starts the app on; it is
+      # a runner tool, not something the app needs.
       - name: Install Tauri Linux dependencies
         if: matrix.platform == 'ubuntu-22.04'
         run: |
@@ -179,11 +264,13 @@ jobs:
             libayatana-appindicator3-dev \
             librsvg2-dev \
             patchelf \
-            rpm
+            rpm \
+            xvfb
 
+      # .nvmrc, as in the test job.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: 20
+          node-version-file: .nvmrc
           cache: npm
 
       # Pinned, unlike the test job. Rust 1.100 (2026-11-12) changed Cargo's
@@ -375,6 +462,89 @@ jobs:
           & (Join-Path $zip 'nexterm-cli.exe') --version
           if ($LASTEXITCODE -ne 0) { throw "the portable nexterm-cli.exe --version exited $LASTEXITCODE" }
 
+      # The smoke check: start the app that was just built and fail unless it
+      # comes up. tests/smoke/smoke.js starts it in the app's own performance
+      # mode with scenario S7 (TEST_INFRA.md, Performance mode): once its page
+      # is up, the page opens a terminal, types `echo ready` into a real shell
+      # and waits for `ready` on the terminal's screen, then runs
+      # tests/perf/control.js there, which calls nexterm-cli 200 times
+      # through the socket or pipe, backend and page. The page writes a report;
+      # tests/smoke/checkReport.js fails on a missing report, an error, a
+      # timeout or a failed call. Timings are not checked.
+      #
+      # It runs after the bundle checks above, which say it more plainly when
+      # nexterm-cli is missing beside the app (S7 needs it there).
+      # NEXTERM_PERF_TOOLS (--tools) is this checkout's tests/perf: plain Node
+      # scripts, nothing to build, run by the Node from setup-node, which the
+      # app's shells inherit; control.js imports ../../src/lib/perf, so it
+      # must stay inside the checkout. The output (app.log, the report,
+      # smoke-result.json, a screenshot when it failed) goes to the runner's
+      # temporary folder, so neither the installers step nor the release can
+      # pick it up.
+      #
+      # macOS blocks. Linux and Windows have continue-on-error until each has
+      # passed once on a PR run; then that line goes.
+      - name: The built app must start (smoke, macOS)
+        if: matrix.platform == 'macos-latest'
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The .app, as the bundle check above finds it; smoke.js starts its
+          # Contents/MacOS program directly, so the environment reaches it.
+          app=$(find src-tauri/target/release/bundle/macos -maxdepth 1 -name '*.app' -print -quit)
+          [ -n "$app" ] || { echo "::error::no .app in src-tauri/target/release/bundle/macos"; exit 1; }
+          node tests/smoke/smoke.js --app "$app" --out "$RUNNER_TEMP/smoke" --tools "$GITHUB_WORKSPACE/tests/perf"
+
+      - name: The built app must start (smoke, Linux)
+        if: matrix.platform == 'ubuntu-22.04'
+        continue-on-error: true
+        timeout-minutes: 10
+        shell: bash
+        # The runner has no GPU and no DRM device. WebKitGTK's DMA-BUF
+        # renderer (2.42 and later) needs one and is reported to leave the
+        # page blank under Xvfb without it; this variable makes it draw
+        # without. It changes how the page is drawn on this runner only, not
+        # what the check proves. Not verified yet: drop it if the first PR run
+        # shows it is not needed.
+        env:
+          WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+        run: |
+          set -euo pipefail
+          # The app's executable in target/release, found by name as the
+          # Windows steps find theirs (cargo's `nexterm`, or the product name
+          # if the bundler renamed it); nexterm-cli must be beside it.
+          exe=$(find src-tauri/target/release -maxdepth 1 -type f \( -iname nexterm -o -iname nex-term \) -print -quit)
+          [ -n "$exe" ] || { ls -la src-tauri/target/release; echo "::error::no NexTerm executable in src-tauri/target/release"; exit 1; }
+          [ -x src-tauri/target/release/nexterm-cli ] || { echo "::error::no nexterm-cli beside $exe"; exit 1; }
+          xvfb-run -a node tests/smoke/smoke.js --app "$exe" --out "$RUNNER_TEMP/smoke" --tools "$GITHUB_WORKSPACE/tests/perf"
+
+      - name: The built app must start (smoke, Windows)
+        if: matrix.platform == 'windows-latest'
+        continue-on-error: true
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          # Found as the console check above finds it (NexTerm.exe or nexterm.exe).
+          $exe = Get-ChildItem "src-tauri/target/release" -Filter *.exe -File |
+            Where-Object { $_.BaseName -ieq "nexterm" } |
+            Select-Object -First 1
+          if (-not $exe) { throw "no NexTerm binary in src-tauri/target/release" }
+          node tests/smoke/smoke.js --app $exe.FullName --out (Join-Path $env:RUNNER_TEMP 'smoke') --tools (Join-Path $env:GITHUB_WORKSPACE 'tests\perf')
+          exit $LASTEXITCODE
+
+      # Kept whether the smoke check passed or not (the log and screenshot of a
+      # failure are the point). Never named `nexterm-*`: the release job
+      # downloads every artifact matching that and publishes what it finds.
+      - name: Keep the smoke check's output
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: smoke-${{ matrix.platform }}
+          path: ${{ runner.temp }}/smoke
+          retention-days: 7
+          if-no-files-found: warn
+
       # Collect the installers into one flat directory so the release job does
       # not have to know Tauri's per-platform bundle layout.
       # NOTE: not `dist/` — that is Vite's output directory, already full of
@@ -413,7 +583,10 @@ jobs:
     # Tags only. A push to main or a pull request can never reach this job, so
     # there is no path from ordinary CI to a published release.
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    # Clippy too, so a tag cannot publish while a blocking clippy platform is
+    # red. Windows' clippy only reports: its continue-on-error is meant to let
+    # a red Windows run through here, which the first tag after it confirms.
+    needs: [build, clippy]
     runs-on: ubuntu-latest
     permissions:
       contents: write

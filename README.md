@@ -3462,6 +3462,10 @@ npm run tauri dev        # native window, hot-reloaded frontend
 npm run dev              # frontend only, in a browser, on :1420
 ```
 
+Node is the version in `.nvmrc` (24): `nvm use` or `fnm use` picks it up,
+and CI's `actions/setup-node` reads the same file in every job, so the suites
+run on the same major version here and on all three CI platforms.
+
 Anything new in the UI follows [STYLEGUIDE.md](STYLEGUIDE.md): the palette
 and its tokens, the accent, focus, corners, elevation, motion and reduced
 motion, sizes, wording and in-flight feedback, plus the decisions that were
@@ -3480,9 +3484,41 @@ plain `npm run tauri build` makes installers without it. `cargo test` and
 `cargo check` of the app need neither.
 
 CI (`.github/workflows/build.yml`) runs the test suite on every push and builds
-macOS, Windows and Linux bundles. Publishing is a separate, tag-only job:
-pushing a `v*` tag creates the release as a **draft**, checks that all eight
-expected assets are present and non-empty, uploads them, reads them back from
+macOS, Windows and Linux bundles. Beside them, a `clippy` job lints the app
+and `nexterm-cli` on all three platforms with
+`cargo clippy --locked --all-targets -- -D warnings`, on Rust 1.99.1, the build
+job's pin, so the toolchain to match locally is that one (`cargo +1.99.1 clippy`,
+under *Test*). It is pinned because clippy's lints change with every Rust
+release, and an unpinned one would turn unrelated PRs red on the day a new
+toolchain ships. macOS and Linux block; Windows only reports for now (its
+findings are in that job's log) until the Windows-only code, which clippy had
+never seen, is clean. To bump the pin, make `cargo +<new version> clippy` with
+those flags clean in `src-tauri` and in `src-tauri/cli`, then change the clippy
+job's and the build job's `toolchain:`, this file and TEST_INFRA.md together;
+`tests/adversarial/ci_workflow.test.js` holds them equal.
+
+The build job also starts the app it has just built, on all three platforms:
+the **smoke check**, `tests/smoke/smoke.js`. It uses the app's own
+performance mode with scenario S7 (TEST_INFRA.md, *Performance mode*), and
+the step fails unless all of this happens:
+- the page comes up;
+- a real shell in a terminal answers a typed `echo ready` on the terminal's
+  screen;
+- `nexterm-cli` makes 200 calls through the control API without a failure;
+- the app is still running when it is stopped.
+
+macOS blocks, so a macOS build whose app does not start never reaches a
+release. Linux (under Xvfb) and Windows only report until each has passed
+once. Each platform keeps the app's log, the report and, when the check
+failed, a screenshot as the artifact `smoke-<platform>`. The release never
+publishes that artifact, because it only takes `nexterm-*`. The smoke check
+does not look at pixels and sends no real keyboard or mouse input.
+TEST_INFRA.md, *CI*, says what it proves and what it does not, and how to run
+it by hand with an identifier and a `HOME` of its own.
+
+Publishing is a separate, tag-only job that waits for the bundles and for
+clippy: pushing a `v*` tag creates the release as a **draft**, checks that all
+eight expected assets are present and non-empty, uploads them, reads them back from
 the API to confirm the sizes match, and only then makes the release visible.
 A build that loses a platform leaves a draft behind instead of a half-finished
 public release.
@@ -3493,6 +3529,16 @@ so it behaves differently on each: ConPTY is not a unix pty, and
 `C:\Users\me\project\src` is not a path that any `/`-shaped assumption
 survives. The Windows job also reads the PE header of the binary it just built
 and refuses anything that would open a console window beside the app.
+
+Vulnerable dependencies are reported by GitHub's **Dependabot alerts**, which
+are on for this repository. GitHub reads `package-lock.json`,
+`src-tauri/Cargo.lock` and `src-tauri/cli/Cargo.lock` and lists every advisory
+that affects a locked version under the repository's **Security** tab ▸
+**Dependabot** (visible to the owner and to anyone given access to security
+alerts). They are alerts only: Dependabot opens no pull requests, there is no
+audit workflow, and an alert is not a CI gate, so a newly published advisory
+never turns an unrelated PR or a release red. Look at the list before a
+release and update an affected dependency as an ordinary change.
 
 ## Test
 
@@ -3513,8 +3559,9 @@ checked everything.
 
 Lint the Rust code in `src-tauri` and in `src-tauri/cli` with
 `cargo +1.99.1 clippy --locked --all-targets -- -D warnings`; the default
-toolchain's `cargo clippy` with the same flags is clean too. CI does not run
-clippy.
+toolchain's `cargo clippy` with the same flags is clean too. CI runs the
+pinned one in its `clippy` job (see *Build*): blocking on macOS and Linux,
+reported only on Windows.
 [TEST_INFRA.md](TEST_INFRA.md), *Backend and test stability*, covers how the
 suites stay reliable on a loaded machine: `pty::locale` probes one at a time
 behind a lock, a targeted `CI=1` run needs the agent-history fixture that
