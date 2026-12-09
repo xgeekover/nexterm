@@ -39,8 +39,10 @@ and the step passes when:
 - `nexterm-cli.exe` makes 200 calls through the named pipe without a
   failure.
 
-For now the Windows step only reports (`continue-on-error`) until it has
-passed once. Look at the step's result and at the run's
+The Windows step blocks: it passed in PR run 48311324328, so it no longer
+only reports, and a Windows build whose app does not start fails the run. The
+`clippy (windows-latest)` job, which lints the Windows-only code, blocks too
+since that run. Look at the step's result and at the run's
 `smoke-windows-latest` artifact: the app's log, the report and, when it
 failed, a screenshot.
 

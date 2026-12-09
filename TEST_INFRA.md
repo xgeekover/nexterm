@@ -2255,12 +2255,12 @@ pinned because clippy's lints change with every Rust release, and it is a
 separate job because the test job uses unpinned stable, where a lint failure
 would also stop the suites after it.
 
-- macOS and Linux block. Windows only reports: `report_only: true` in its
-  matrix entry sets the job's `continue-on-error`, until its cfg(windows)
-  code, which no clippy run had seen before, is clean. Its findings are in
-  that job's log either way.
+- All three platforms block: no `continue-on-error` on the job or its
+  steps, and no `report_only` switch in the matrix. Clippy passed on macOS,
+  Linux and Windows, the cfg(windows) code included, in PR run 48311324328.
+  Windows had only reported until then.
 - The tag-only release job needs `[build, clippy]`, so a tag cannot publish
-  while a blocking clippy platform is red.
+  while clippy is red on any platform.
 - To bump the pin: `rustup toolchain install <version> --component clippy`,
   make the command above exit 0 in both folders with `cargo +<version>`, then
   change the clippy job's and the build job's `toolchain:`, README.md and this
@@ -2300,19 +2300,20 @@ Then it stops the process it started, and nothing else.
     its own.
   - **Speed.** Timings and `cpuError` are ignored; a CI machine is not held
     to a number.
-- **Per platform:**
-  - **macOS** blocks: a macOS build whose app does not start fails, so it
-    never reaches the release.
+- **Per platform:** the step blocks on all three, so a build whose app does
+  not start fails and never reaches the release. No smoke step, and not the
+  build job, has `continue-on-error`. The check passed on macOS, Linux and
+  Windows in PR run 48311324328; Linux and Windows had only reported until
+  then.
+  - **macOS** starts the .app's `Contents/MacOS` program.
   - **Linux** runs under `xvfb-run -a` (`xvfb` comes with the build job's apt
     packages) with `WEBKIT_DISABLE_DMABUF_RENDERER=1`. The runner has no GPU
     and no DRM device, and WebKitGTK's DMA-BUF renderer is reported to leave
-    the page blank without one. That is not verified yet; drop the variable
-    if the first PR run shows it is not needed.
+    the page blank without one. With the variable set, the check is known to
+    work on ubuntu-22.04 (it passed there in that run); a run without it was
+    not tried.
   - **Windows** starts NexTerm.exe from `target/release`. S7 types into
     the default shell and quotes for it (perfRunner's `shellKindFor`).
-  - Linux and Windows have step-level `continue-on-error: true` until each
-    has passed once on a PR run; then that one line goes, together with
-    CW-21 and this paragraph.
 - **What is kept:** each platform uploads `$RUNNER_TEMP/smoke` as the
   artifact `smoke-<platform>`, with `if: always()` and kept 7 days:
   - `app.log`, the app's stdout and stderr;
@@ -2339,20 +2340,23 @@ hand".
 (no YAML package) and fails when a setup-node step names its own version or
 .nvmrc is not one major version of 22 or later; when the clippy job loses its
 pin, the clippy component, `-D warnings`, `--all-targets`, a crate or a
-platform; when a platform other than Windows stops blocking; when the clippy
+platform; when any clippy platform stops blocking (`continue-on-error` on the
+job or a step, or a `report_only` matrix key); when the clippy
 pin, the build job's pin and the version README.md and this file name differ;
 when an action is not pinned to a commit SHA; or when the release stops
 needing clippy or running on tags only. For the smoke check (CW-20 to CW-24)
 it fails when a build platform has no smoke step or one outside *Build
-bundles* … *Collect installers*; when macOS's step stops blocking or Linux's
-or Windows' loses its `continue-on-error`; when Linux's runs without
+bundles* … *Collect installers*; when the step of any platform, or the build
+job, gets `continue-on-error`; when Linux's runs without
 `xvfb-run -a` or without xvfb installed; when the output is not uploaded as
 `smoke-<platform>` with `if: always()`; or when any artifact but the build's
 bundles matches the release's `nexterm-*`, or the release downloads without a
 pattern. CW-90 to CW-97 run each check on the real file with one such
 regression put in, in memory, so a reader that finds nothing cannot pass
 everything. One of them is AC3's rename of the smoke artifact to
-`nexterm-smoke-…`.
+`nexterm-smoke-…`; CW-94 and CW-97 put `continue-on-error` back on each
+clippy step, the clippy job (also through the old Windows `report_only`
+switch), each platform's smoke step and the build job.
 
 **Vulnerable dependencies** are reported by GitHub's Dependabot alerts, which
 are on for the repository. They cover `package-lock.json`,

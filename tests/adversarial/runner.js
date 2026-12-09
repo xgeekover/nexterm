@@ -280,7 +280,7 @@ import './diagnostics_error_boundary.test.js';
 import './diagnostics_fail_closed.test.js';
 // Copy Diagnostics fails closed: every console.warn / console.error of src/ listed with its class (fixed, scrubbed, withheld); a new or changed site fails until classified (DCS-*).
 import './diagnostics_console_sites.test.js';
-// The CI workflow's shape, read line by line (T-20261207-212239-e15b): Node from .nvmrc in every setup-node step, the pinned clippy job with -D warnings in both crates (Windows report-only), the release job needing it, the smoke step on every build platform (macOS blocking, Linux under xvfb-run) and its smoke-<platform> artifact, never matching the release's nexterm-*; each check also run on the real file with one regression put in (CW-*).
+// The CI workflow's shape, read line by line (T-20261207-212239-e15b): Node from .nvmrc in every setup-node step, the pinned clippy job with -D warnings in both crates (blocking on all three platforms), the release job needing it, the smoke step on every build platform (blocking on all three, Linux under xvfb-run) and its smoke-<platform> artifact, never matching the release's nexterm-*; each check also run on the real file with one regression put in (CW-*).
 import './ci_workflow.test.js';
 // The smoke check (T-20261207-212239-e15b): checkReport.js's verdict on an S7 performance report, every failure kind by name; smoke.js with spawn, clock and signals injected — the timeout, the early exit, the stop of its own process (group) only, Windows' taskkill (SR-*).
 import './smoke_report.test.js';

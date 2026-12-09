@@ -15,13 +15,15 @@
  *   every setup-node step, and no step names a version of its own.
  * - CW-10..16: the clippy job runs on three platforms, pinned to the build
  *   job's toolchain and to the one README.md and TEST_INFRA.md name, with
- *   `-D warnings` in both crates; Windows alone only reports; it has a
- *   read-only token and pinned actions; the release job needs it and still
+ *   `-D warnings` in both crates; every platform blocks (no
+ *   continue-on-error on the job or a step, no `report_only` switch); it has
+ *   a read-only token and pinned actions; the release job needs it and still
  *   runs on tags only.
  * - CW-20..24: the smoke check (tests/smoke/smoke.js) runs in the build job
  *   on every platform of its matrix, after the bundles are built and before
- *   the installers are collected; macOS blocks, Linux (under `xvfb-run -a`)
- *   and Windows have continue-on-error; its output is kept as
+ *   the installers are collected; it blocks on every platform (no
+ *   continue-on-error on its step or on the job), Linux's under
+ *   `xvfb-run -a`; its output is kept as
  *   `smoke-<platform>` whatever happened, and no artifact but the build's
  *   bundles matches the release job's `nexterm-*`, because the release
  *   publishes whatever matches.
@@ -45,9 +47,8 @@ const read = (rel) => readFileSync(new URL(rel, ROOT), 'utf8').replace(/\r\n/g, 
 const WORKFLOW = '.github/workflows/build.yml';
 const DOCS = ['README.md', 'TEST_INFRA.md'];
 const CLIPPY_PLATFORMS = ['macos-latest', 'ubuntu-latest', 'windows-latest'];
-/** What a smoke step runs, and the build platforms whose smoke check blocks. */
+/** What a smoke step runs; it blocks on every build platform. */
 const SMOKE_SCRIPT = 'node tests/smoke/smoke.js';
-const SMOKE_BLOCKING = ['macos-latest'];
 const SMOKE_PREFIX = 'smoke-';
 const SMOKE_OUT = '${{ runner.temp }}/smoke';
 /** What performance mode looks for in NEXTERM_PERF_TOOLS (src/lib/perf/perfRunner.js). */
@@ -274,14 +275,14 @@ function clippyProblems(workflow, docs) {
   }
   if (keys['runs-on'] !== '${{ matrix.platform }}') problems.push(`clippy: runs-on is ${keys['runs-on']}`);
 
-  // Blocking on macOS and Linux, reported only on Windows.
-  if (keys['continue-on-error'] !== '${{ matrix.report_only }}') {
-    problems.push(`clippy: continue-on-error is ${keys['continue-on-error'] ?? '(unset)'}, not \${{ matrix.report_only }}`);
+  // Blocking on every platform: nothing on the job, a matrix entry or a step
+  // lets a red clippy through (it passed on all three in PR run 48311324328).
+  if ('continue-on-error' in keys) {
+    problems.push(`clippy: job-level continue-on-error (${keys['continue-on-error']}) lets a red clippy through; every platform must block`);
   }
   for (const entry of matrix) {
-    const want = entry.platform === 'windows-latest' ? 'true' : 'false';
-    if (entry.report_only !== want) {
-      problems.push(`clippy (${entry.platform}): report_only is ${entry.report_only ?? '(unset)'}, expected ${want}`);
+    if ('report_only' in entry) {
+      problems.push(`clippy (${entry.platform}): report_only is ${entry.report_only}; no platform only reports`);
     }
   }
   const steps = stepsOf(lines);
@@ -420,12 +421,9 @@ function smokeProblems(workflow) {
     }
     const { step, at, run } = mine[0];
     if (!(at > built && at < collected)) problems.push(`build (${platform}): the smoke step is not between "Build bundles" and "Collect installers"`);
+    // Blocking on every platform (each passed in PR run 48311324328).
     const coe = stepField(step, 'continue-on-error');
-    if (SMOKE_BLOCKING.includes(platform)) {
-      if (coe !== undefined && coe !== 'false') problems.push(`build (${platform}): the smoke step has continue-on-error: ${coe}; it must block`);
-    } else if (coe !== 'true') {
-      problems.push(`build (${platform}): the smoke step has continue-on-error: ${coe ?? '(unset)'}, expected true until it has passed once`);
-    }
+    if (coe !== undefined) problems.push(`build (${platform}): the smoke step has continue-on-error: ${coe}; it must block`);
     if (!/--out\s/.test(run) || !/RUNNER_TEMP/.test(run)) problems.push(`build (${platform}): the smoke step does not write to the runner's temporary folder (--out …RUNNER_TEMP…)`);
     if (!/--tools\s/.test(run) || !/GITHUB_WORKSPACE/.test(run) || !/tests[\\/]perf/.test(run)) {
       problems.push(`build (${platform}): the smoke step does not point --tools at the checkout's tests/perf`);
@@ -555,14 +553,17 @@ describe('CI workflow: Node from .nvmrc, the pinned clippy job, the smoke check,
     );
   });
 
-  test('CW-13: Windows alone only reports (continue-on-error from report_only); macOS and Linux block', () => {
+  test('CW-13: every clippy platform blocks, Windows included: no continue-on-error on the job or a step, no report_only in the matrix', () => {
     const lines = jobsOf(workflow()).get('clippy');
-    assert.equal(jobKeys(lines)['continue-on-error'], '${{ matrix.report_only }}');
-    const reportOnly = Object.fromEntries(matrixOf(lines).map((e) => [e.platform, e.report_only]));
-    assert.deepEqual(reportOnly, { 'ubuntu-latest': 'false', 'macos-latest': 'false', 'windows-latest': 'true' });
+    assert.equal(jobKeys(lines)['continue-on-error'], undefined, 'no job-level continue-on-error');
+    const matrix = matrixOf(lines);
+    assert.deepEqual(matrix.map((e) => e.platform).sort(), CLIPPY_PLATFORMS);
+    assert.deepEqual(matrix.filter((e) => Object.keys(e).join() !== 'platform'), [], 'each matrix entry is a platform and nothing else');
     for (const step of stepsOf(lines)) {
       assert.equal(stepField(step, 'continue-on-error'), undefined, `no step of its own lets a platform pass: ${step[0].trim()}`);
     }
+    // Whatever the reader's shape: no line of the job (comments are dropped) names either switch.
+    assert.deepEqual(lines.filter((line) => /continue-on-error|report_only/.test(line)), []);
   });
 
   test('CW-14: the clippy job has a read-only token, keeps no credentials, and installs the Tauri crates\' Linux headers', () => {
@@ -610,15 +611,14 @@ describe('CI workflow: Node from .nvmrc, the pinned clippy job, the smoke check,
     assert.deepEqual(problems, [], showProblems(problems));
   });
 
-  test('CW-21: macOS\'s smoke step blocks (no continue-on-error, none on the job); Linux\'s and Windows\' have continue-on-error: true', () => {
+  test('CW-21: the smoke step blocks on macOS, Linux and Windows: no continue-on-error on any smoke step, none on the job', () => {
     const lines = jobsOf(workflow()).get('build');
     assert.equal(jobKeys(lines)['continue-on-error'], undefined, 'no job-level continue-on-error');
-    const byPlatform = Object.fromEntries(
-      stepsOf(lines)
-        .filter((s) => (runOf(s) ?? '').includes(SMOKE_SCRIPT))
-        .map((s) => [stepPlatform(s), stepField(s, 'continue-on-error') ?? '(unset)'])
-    );
-    assert.deepEqual(byPlatform, { 'macos-latest': '(unset)', 'ubuntu-22.04': 'true', 'windows-latest': 'true' });
+    const smoke = stepsOf(lines).filter((s) => (runOf(s) ?? '').includes(SMOKE_SCRIPT));
+    const byPlatform = Object.fromEntries(smoke.map((s) => [stepPlatform(s), stepField(s, 'continue-on-error') ?? '(unset)']));
+    assert.deepEqual(byPlatform, { 'macos-latest': '(unset)', 'ubuntu-22.04': '(unset)', 'windows-latest': '(unset)' });
+    // Whatever the reader's shape: no line of a smoke step names continue-on-error.
+    assert.deepEqual(smoke.flat().filter((line) => /continue-on-error/.test(line)), []);
   });
 
   test('CW-22: Linux runs it under xvfb-run -a with xvfb installed first; every platform writes to the runner\'s temp folder and points --tools at tests/perf, which holds what perf mode needs', () => {
@@ -701,12 +701,31 @@ describe('CI workflow: Node from .nvmrc, the pinned clippy job, the smoke check,
     assert.ok(problems.some((p) => /README\.md says `cargo \+1\.98\.0 clippy`/.test(p)), showProblems(problems));
   });
 
-  test('CW-94: macOS or Linux made report-only, or a blanket continue-on-error, is caught', () => {
+  test('CW-94: continue-on-error put back on the clippy job (blanket, Windows only, or through report_only) or on either clippy step is caught', () => {
     const text = workflow();
-    let problems = clippyProblems(mutate(text, '- platform: macos-latest\n            report_only: false', '- platform: macos-latest\n            report_only: true'), docs());
-    assert.ok(problems.some((p) => /clippy \(macos-latest\): report_only is true, expected false/.test(p)), showProblems(problems));
-    problems = clippyProblems(mutate(text, 'continue-on-error: ${{ matrix.report_only }}', 'continue-on-error: true'), docs());
-    assert.ok(problems.some((p) => /continue-on-error is true/.test(p)), showProblems(problems));
+    const job = '    name: clippy (${{ matrix.platform }})\n';
+    let problems = clippyProblems(mutate(text, job, `${job}    continue-on-error: true\n`), docs());
+    assert.ok(problems.some((p) => /^clippy: job-level continue-on-error \(true\) lets a red clippy through/.test(p)), showProblems(problems));
+    const windowsOnly = "continue-on-error: ${{ matrix.platform == 'windows-latest' }}";
+    problems = clippyProblems(mutate(text, job, `${job}    ${windowsOnly}\n`), docs());
+    assert.ok(problems.some((p) => p.startsWith(`clippy: job-level continue-on-error (${windowsOnly.replace('continue-on-error: ', '')})`)), showProblems(problems));
+    // The switch this job had until PR run 48311324328: Windows report-only through the matrix.
+    const matrix = '        platform: [ubuntu-latest, macos-latest, windows-latest]\n    runs-on: ${{ matrix.platform }}\n';
+    const reportOnly =
+      '        include:\n' +
+      '          - platform: ubuntu-latest\n            report_only: false\n' +
+      '          - platform: macos-latest\n            report_only: false\n' +
+      '          - platform: windows-latest\n            report_only: true\n' +
+      '    runs-on: ${{ matrix.platform }}\n    continue-on-error: ${{ matrix.report_only }}\n';
+    problems = clippyProblems(mutate(text, matrix, reportOnly), docs());
+    assert.ok(problems.some((p) => /^clippy: job-level continue-on-error \(\$\{\{ matrix\.report_only \}\}\)/.test(p)), showProblems(problems));
+    assert.ok(problems.some((p) => /^clippy \(windows-latest\): report_only is true; no platform only reports/.test(p)), showProblems(problems));
+    assert.ok(!problems.some((p) => /^clippy runs on/.test(p)), `the reader still sees the three platforms: ${showProblems(problems)}`);
+    for (const [name, dir] of [['Clippy (app)', 'src-tauri'], ['Clippy (nexterm-cli)', 'src-tauri/cli']]) {
+      const step = `- name: ${name}\n        working-directory: ${dir}\n`;
+      problems = clippyProblems(mutate(text, step, `${step}        continue-on-error: true\n`), docs());
+      assert.ok(problems.some((p) => p === `clippy: step "${name}" has continue-on-error, which no platform may block past`), `${name}: ${showProblems(problems)}`);
+    }
   });
 
   test('CW-95: a release that does not wait for clippy, no clippy job, or a floating action tag is caught', () => {
@@ -733,14 +752,19 @@ describe('CI workflow: Node from .nvmrc, the pinned clippy job, the smoke check,
     assert.ok(problems.some((p) => /without a pattern takes every artifact/.test(p)), showProblems(problems));
   });
 
-  test('CW-97: macOS made non-blocking, Linux or Windows blocking, a platform without a smoke step, or Linux without xvfb-run is caught', () => {
+  test('CW-97: continue-on-error put back on the macOS, Linux or Windows smoke step or on the build job, a platform without a smoke step, or Linux without xvfb-run is caught', () => {
     const text = workflow();
-    const mac = "- name: The built app must start (smoke, macOS)\n        if: matrix.platform == 'macos-latest'\n";
-    let problems = smokeProblems(mutate(text, mac, `${mac}        continue-on-error: true\n`));
-    assert.ok(problems.some((p) => /build \(macos-latest\): the smoke step has continue-on-error: true; it must block/.test(p)), showProblems(problems));
-    const linux = "if: matrix.platform == 'ubuntu-22.04'\n        continue-on-error: true\n";
-    problems = smokeProblems(mutate(text, linux, "if: matrix.platform == 'ubuntu-22.04'\n"));
-    assert.ok(problems.some((p) => /build \(ubuntu-22\.04\): the smoke step has continue-on-error: \(unset\), expected true/.test(p)), showProblems(problems));
+    let problems;
+    for (const [label, platform] of [['macOS', 'macos-latest'], ['Linux', 'ubuntu-22.04'], ['Windows', 'windows-latest']]) {
+      const step = `- name: The built app must start (smoke, ${label})\n        if: matrix.platform == '${platform}'\n`;
+      problems = smokeProblems(mutate(text, step, `${step}        continue-on-error: true\n`));
+      // That platform's step, and no other, is named.
+      assert.deepEqual(
+        problems.filter((p) => /the smoke step has continue-on-error/.test(p)),
+        [`build (${platform}): the smoke step has continue-on-error: true; it must block`],
+        `${label}: ${showProblems(problems)}`
+      );
+    }
     problems = smokeProblems(mutate(text, "(smoke, Windows)\n        if: matrix.platform == 'windows-latest'", "(smoke, Windows)\n        if: matrix.platform == 'windows-2019'"));
     assert.ok(problems.some((p) => /build \(windows-latest\): 0 smoke steps/.test(p)), showProblems(problems));
     assert.ok(problems.some((p) => /a smoke step for windows-2019, which the matrix does not have/.test(p)), showProblems(problems));
@@ -749,6 +773,10 @@ describe('CI workflow: Node from .nvmrc, the pinned clippy job, the smoke check,
     problems = smokeProblems(mutate(text, '            rpm \\\n            xvfb\n', '            rpm\n'));
     assert.ok(problems.some((p) => /no earlier ubuntu-22\.04 step apt-installs xvfb/.test(p)), showProblems(problems));
     problems = smokeProblems(mutate(text, '    needs: test\n', '    needs: test\n    continue-on-error: true\n'));
-    assert.ok(problems.some((p) => /build: job-level continue-on-error/.test(p)), showProblems(problems));
+    assert.ok(problems.some((p) => /build: job-level continue-on-error \(true\)/.test(p)), showProblems(problems));
+    // The old Linux-and-Windows exception, written once on the job instead of on two steps.
+    const notMac = "continue-on-error: ${{ matrix.platform != 'macos-latest' }}";
+    problems = smokeProblems(mutate(text, '    needs: test\n', `    needs: test\n    ${notMac}\n`));
+    assert.ok(problems.some((p) => p.startsWith("build: job-level continue-on-error (${{ matrix.platform != 'macos-latest' }})")), showProblems(problems));
   });
 });

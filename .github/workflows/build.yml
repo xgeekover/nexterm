@@ -172,23 +172,17 @@ jobs:
   # the build job's pin, README.md and TEST_INFRA.md in the same change
   # (tests/adversarial/ci_workflow.test.js holds the two pins equal).
   #
-  # macOS and Linux block. Windows only reports (`report_only` below, which
-  # sets continue-on-error) until its cfg(windows) code, never linted before,
-  # is clean; its findings are in the job's log either way.
+  # Every platform blocks. Clippy passed on macOS, Linux and Windows (the
+  # Windows cfg(windows) code included) in PR run 48311324328, so Windows'
+  # report-only switch is gone; a red clippy on any of the three now fails the
+  # workflow.
   clippy:
     name: clippy (${{ matrix.platform }})
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: ubuntu-latest
-            report_only: false
-          - platform: macos-latest
-            report_only: false
-          - platform: windows-latest
-            report_only: true
+        platform: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.platform }}
-    continue-on-error: ${{ matrix.report_only }}
     permissions:
       contents: read
     steps:
@@ -482,8 +476,9 @@ jobs:
       # temporary folder, so neither the installers step nor the release can
       # pick it up.
       #
-      # macOS blocks. Linux and Windows have continue-on-error until each has
-      # passed once on a PR run; then that line goes.
+      # Every platform blocks. The smoke check passed on macOS, Linux and
+      # Windows in PR run 48311324328, so Linux's and Windows' continue-on-error
+      # is gone; a failed smoke check on any of the three fails the build.
       - name: The built app must start (smoke, macOS)
         if: matrix.platform == 'macos-latest'
         timeout-minutes: 10
@@ -498,15 +493,15 @@ jobs:
 
       - name: The built app must start (smoke, Linux)
         if: matrix.platform == 'ubuntu-22.04'
-        continue-on-error: true
         timeout-minutes: 10
         shell: bash
         # The runner has no GPU and no DRM device. WebKitGTK's DMA-BUF
         # renderer (2.42 and later) needs one and is reported to leave the
         # page blank under Xvfb without it; this variable makes it draw
         # without. It changes how the page is drawn on this runner only, not
-        # what the check proves. Not verified yet: drop it if the first PR run
-        # shows it is not needed.
+        # what the check proves. Known to work on ubuntu-22.04: with it set,
+        # the check passed there in PR run 48311324328 (a run without it was
+        # not tried).
         env:
           WEBKIT_DISABLE_DMABUF_RENDERER: "1"
         run: |
@@ -521,7 +516,6 @@ jobs:
 
       - name: The built app must start (smoke, Windows)
         if: matrix.platform == 'windows-latest'
-        continue-on-error: true
         timeout-minutes: 10
         shell: pwsh
         run: |
@@ -583,9 +577,8 @@ jobs:
     # Tags only. A push to main or a pull request can never reach this job, so
     # there is no path from ordinary CI to a published release.
     if: startsWith(github.ref, 'refs/tags/v')
-    # Clippy too, so a tag cannot publish while a blocking clippy platform is
-    # red. Windows' clippy only reports: its continue-on-error is meant to let
-    # a red Windows run through here, which the first tag after it confirms.
+    # Clippy too, so a tag cannot publish while clippy is red on any of its
+    # three platforms; all of them block.
     needs: [build, clippy]
     runs-on: ubuntu-latest
     permissions:

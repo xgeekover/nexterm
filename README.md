@@ -3490,9 +3490,9 @@ and `nexterm-cli` on all three platforms with
 job's pin, so the toolchain to match locally is that one (`cargo +1.99.1 clippy`,
 under *Test*). It is pinned because clippy's lints change with every Rust
 release, and an unpinned one would turn unrelated PRs red on the day a new
-toolchain ships. macOS and Linux block; Windows only reports for now (its
-findings are in that job's log) until the Windows-only code, which clippy had
-never seen, is clean. To bump the pin, make `cargo +<new version> clippy` with
+toolchain ships. It blocks on all three platforms: it passed on macOS, Linux
+and Windows (the Windows-only code included) in PR run 48311324328, so
+Windows no longer only reports. To bump the pin, make `cargo +<new version> clippy` with
 those flags clean in `src-tauri` and in `src-tauri/cli`, then change the clippy
 job's and the build job's `toolchain:`, this file and TEST_INFRA.md together;
 `tests/adversarial/ci_workflow.test.js` holds them equal.
@@ -3507,9 +3507,10 @@ the step fails unless all of this happens:
 - `nexterm-cli` makes 200 calls through the control API without a failure;
 - the app is still running when it is stopped.
 
-macOS blocks, so a macOS build whose app does not start never reaches a
-release. Linux (under Xvfb) and Windows only report until each has passed
-once. Each platform keeps the app's log, the report and, when the check
+It blocks on all three platforms (Linux's runs under Xvfb), so a build whose
+app does not start never reaches a release: it passed on macOS, Linux and
+Windows in PR run 48311324328, and Linux and Windows no longer only report.
+Each platform keeps the app's log, the report and, when the check
 failed, a screenshot as the artifact `smoke-<platform>`. The release never
 publishes that artifact, because it only takes `nexterm-*`. The smoke check
 does not look at pixels and sends no real keyboard or mouse input.
@@ -3560,8 +3561,8 @@ checked everything.
 Lint the Rust code in `src-tauri` and in `src-tauri/cli` with
 `cargo +1.99.1 clippy --locked --all-targets -- -D warnings`; the default
 toolchain's `cargo clippy` with the same flags is clean too. CI runs the
-pinned one in its `clippy` job (see *Build*): blocking on macOS and Linux,
-reported only on Windows.
+pinned one in its `clippy` job (see *Build*), blocking on macOS, Linux and
+Windows.
 [TEST_INFRA.md](TEST_INFRA.md), *Backend and test stability*, covers how the
 suites stay reliable on a loaded machine: `pty::locale` probes one at a time
 behind a lock, a targeted `CI=1` run needs the agent-history fixture that
