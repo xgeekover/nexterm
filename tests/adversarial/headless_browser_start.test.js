@@ -33,6 +33,7 @@
  *     case above (review, RB2).
  */
 import http from 'node:http';
+import path from 'node:path';
 import { describe, test, assert } from '../e2e/harness/testFramework.js';
 import {
   BrowserUnavailable,
@@ -213,11 +214,12 @@ describe('Headless browser start: bounded retries in fresh sessions, failed star
   test('HBS-07: the daemon is signalled only when its session is one this process named, and its pid file is this session\'s, fresh, and names a live agent-browser', () => {
     const OPENED = 5000000;
     const AB = '/usr/local/lib/node_modules/agent-browser/bin/agent-browser-darwin-arm64';
+    const DIR = '/home/u/.agent-browser';
     const run = (over = {}, name = 'reveal-links-headless-9-retry2') => {
       const killed = [];
       const read = [];
       const said = stopSessionDaemon(name, OPENED, {
-        dir: '/home/u/.agent-browser',
+        dir: DIR,
         platform: 'darwin',
         pid: 9,
         mtimeOf: (file) => {
@@ -235,7 +237,9 @@ describe('Headless browser start: bounded retries in fresh sessions, failed star
     const good = run();
     assert.deepEqual(good.killed, [4321]);
     assert.equal(good.said, 'its daemon (pid 4321) was sent SIGTERM');
-    assert.deepEqual(good.read, ['/home/u/.agent-browser/reveal-links-headless-9-retry2.pid'], 'the session\'s own pid file');
+    // The file in DIR as this OS joins it: the literal on macOS and Linux, its
+    // backslashed form on Windows (run 6: a POSIX literal failed there).
+    assert.deepEqual(good.read, [path.join(DIR, 'reveal-links-headless-9-retry2.pid')], 'the session\'s own pid file');
 
     const refusals = [
       [{ mtimeOf: () => { throw new Error('ENOENT'); } }, 'no daemon pid file is left'],

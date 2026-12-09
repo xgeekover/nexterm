@@ -2143,7 +2143,20 @@ mod canonical_limit_tests {
         }
 
         let mgr = PtyManager::new();
-        let _output = hold(&mgr, "ours", cat());
+        let output = hold(&mgr, "ours", cat());
+        // Measured once `cat` has answered a line: running its own program,
+        // so with pages of its own. Read at once, as it was, macOS CI caught
+        // it just after its exec with none yet: memory 0 (run 6).
+        mgr.write("ours", "nexterm-cat-up\n").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut seen = String::new();
+        // Twice: the terminal's echo of the line, then what cat wrote back.
+        while seen.matches("nexterm-cat-up").count() < 2 {
+            match output.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(bytes) => seen.push_str(&String::from_utf8_lossy(&bytes)),
+                Err(_) => panic!("cat never wrote the line back; it printed {seen:?}"),
+            }
+        }
         let asked = ["ours".to_string()];
         let first = mgr.resource_usage(&asked).unwrap();
         assert_eq!(first.len(), 1);

@@ -882,15 +882,19 @@ mod tests {
             let listing = system.processes(&[root]).expect("a listing");
             let table: Vec<(u32, u32)> = listing.iter().map(|p| (p.pid, p.parent)).collect();
             let tree = family(root, &table);
+            // Read, and with memory once it runs: just after its fork or its
+            // exec it can have no page yet (what macOS CI caught in the
+            // manager's like test, run 6), so it is read again until then.
+            let mut fresh = None;
             if let Some(&child) = tree.iter().find(|&&pid| pid != root) {
                 let seen = listing.iter().find(|p| p.pid == child).unwrap().seen;
                 match seen {
-                    Seen::Read(reading) => assert!(reading.resident_bytes > 0, "{seen:?}"),
+                    Seen::Read(reading) if reading.resident_bytes > 0 => break child,
+                    Seen::Read(_) => fresh = Some(seen),
                     other => panic!("the child could not be read: {other:?}"),
                 }
-                break child;
             }
-            assert!(Instant::now() < deadline, "no child under {root}: {tree:?}");
+            assert!(Instant::now() < deadline, "no child with memory under {root}: {tree:?}, {fresh:?}");
             std::thread::sleep(Duration::from_millis(20));
         };
         let mut sampler = Sampler::new(Box::new(System::new()));
