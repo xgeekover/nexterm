@@ -802,6 +802,12 @@ mod tests {
         }
     }
 
+    /// This file as a panic's `Location::file()` names it, which the hook
+    /// records as it is: the path cargo hands rustc, with the platform's
+    /// separator, so `src\diagnostics.rs` on Windows (CI run 48244149589).
+    /// A literal for each platform, so every entry is still matched exactly.
+    const THIS_FILE: &str = if cfg!(windows) { r"src\diagnostics.rs" } else { "src/diagnostics.rs" };
+
     #[test]
     fn diagnostics_panic_hook_records_a_panic_in_a_spawned_thread_and_calls_the_previous_hook() {
         let ring = Mutex::new(Ring::new());
@@ -838,7 +844,7 @@ mod tests {
         // column is. Still the exact text.
         assert_eq!(
             entry.message,
-            format!("panicked at src/diagnostics.rs:{line}:{column} (formatted message withheld)"),
+            format!("panicked at {THIS_FILE}:{line}:{column} (formatted message withheld)"),
             "file:line:column, and the formatted message withheld"
         );
         assert!(!entry.message.contains("canary") && !entry.message.contains("diag-panic-test"), "{}", entry.message);
@@ -932,7 +938,7 @@ mod tests {
         });
         let entries = ring.lock().snapshot().entries;
         let kept: Vec<(&str, u32)> = entries.iter().map(|e| (e.message.as_str(), e.repeat)).collect();
-        let want = format!("panicked at src/diagnostics.rs:{line}:{column} (formatted message withheld)");
+        let want = format!("panicked at {THIS_FILE}:{line}:{column} (formatted message withheld)");
         assert_eq!(kept, [(want.as_str(), 2)], "no canary, no quoted data, no words of the panic");
     }
 
@@ -968,7 +974,7 @@ mod tests {
             assert_eq!(entries.len(), 1, "{entries:?}");
             entries[0].message.clone()
         };
-        let place = format!("panicked at src/diagnostics.rs:{}:{}", at.line(), at.column());
+        let place = format!("panicked at {THIS_FILE}:{}:{}", at.line(), at.column());
         for (what, payload) in formatted {
             let text = payload.downcast_ref::<String>().unwrap_or_else(|| panic!("{what}: a String payload"));
             // This toolchain's slicing panic quotes the character it cut
@@ -1057,9 +1063,9 @@ mod tests {
         // static panic keeps its words; the thread's name is no longer kept
         // and the column is. Each entry is still matched exactly.
         assert_eq!(entries.len(), 3, "the three panics recorded: {stdout}");
-        const PREFIX: &str = "panicked at src/diagnostics.rs:";
+        let prefix = format!("panicked at {THIS_FILE}:");
         let location = |entry: &str| -> Option<(u32, u32)> {
-            let rest = entry.strip_prefix(PREFIX)?;
+            let rest = entry.strip_prefix(prefix.as_str())?;
             let (line, rest) = rest.split_once(':')?;
             let column: String = rest.chars().take_while(char::is_ascii_digit).collect();
             Some((line.parse().ok()?, column.parse().ok()?))
@@ -1072,7 +1078,7 @@ mod tests {
         for (entry, (site_line, tail)) in entries.iter().zip(expected) {
             let (line, column) = location(entry).unwrap_or_else(|| panic!("file:line:column: {entry}"));
             assert_eq!(line, site_line, "the line of the panic itself, not of the hook: {entry}");
-            assert_eq!(*entry, format!("{PREFIX}{site_line}:{column}{tail}"), "exactly");
+            assert_eq!(*entry, format!("{prefix}{site_line}:{column}{tail}"), "exactly");
             assert!(!entry.contains(canary) && !entry.contains('é') && !entry.contains("diag-hook-child"), "no data, no thread name: {entry}");
         }
         assert!(stderr.contains(&format!("value `{canary}` refused")), "the previous hook still printed the whole panic: {stderr}");

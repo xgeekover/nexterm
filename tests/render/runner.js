@@ -4024,6 +4024,9 @@ scenario(
   'the run dialog over a terminal running something: this terminal not offered, saying why — the new split chosen — and a command with no blanks shows its line',
   () => {
     reset();
+    // A zsh terminal, so a Unix machine: the store's own guess comes from
+    // `navigator`, which Node 24 has, and says Windows on a Windows runner.
+    useSystemStore.setState({ os: 'macos' });
     useTerminalStore.setState({ tabs: [tab('t1', { title: 'claude', shell: '/bin/zsh', running: true })] });
     useProjectCommandsStore.setState({ running: { id: 8, command: USER_FILE.commands[0] } });
   },
