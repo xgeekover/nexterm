@@ -3051,6 +3051,39 @@ missing, or differs from the installed runtime's, write down both. Paste
 nothing from the report into the result: write down only whether each
 search found anything.
 
+### V86 — the shell-integration folder is removed at quit (task D, T-20261207-212239-9704; README H35)
+
+On Windows, NexTerm writes PowerShell's script and Git Bash's rc file into
+`%TEMP%\nexterm-<pid>`, where `<pid>` is NexTerm's own. Since this task,
+NexTerm removes that folder when it quits (`RunEvent::Exit` in main.rs).
+Unlike macOS and Linux, Windows gets no sweep at the next start: a folder
+left by a crash stays until Windows' own clean-up removes it. `cargo test`
+covers this only in part. `the_exit_event_removes_the_process_folder` reads
+main.rs, and `on_windows_the_process_folder_is_removed_with_everything_in_it`
+removes a folder of that shape in a private folder; it runs only on a
+Windows machine and has not been run yet. No test quits the real app.
+**Not performed yet.** On a release build, started from its Start menu
+icon, with PowerShell as the default shell. Run the commands in a
+PowerShell window of another app (Windows Terminal), not in NexTerm:
+
+1. **V86-1 (made at the first shell):** Run
+   `$p = (Get-Process NexTerm).Id; Test-Path "$env:TEMP\nexterm-$p"`: True,
+   and `Get-ChildItem "$env:TEMP\nexterm-$p"` lists a `pwsh-<n>` folder.
+2. **V86-2 (gone after quitting from the window):** Close NexTerm with the
+   window's ✕ (with no unsaved file, so that nothing asks), then run
+   `Test-Path "$env:TEMP\nexterm-$p"` again: False.
+3. **V86-3 (gone after Quit):** Start NexTerm again and open a terminal.
+   Repeat V86-1 for the new pid, then quit with *File ▸ Quit*: `Test-Path`
+   says False.
+4. **V86-4 (a crash leaves it, as expected):** Start NexTerm and open a
+   terminal. Note the pid, end NexTerm.exe in Task Manager (*End task*), and
+   start NexTerm again: the old `nexterm-<pid>` folder is still there, and
+   the new NexTerm has a folder of its own. Remove the old one by hand.
+
+If a folder is still there after V86-2 or V86-3, write down which way
+NexTerm was quit, and whether a terminal's program (`claude`, a dev server)
+was still running at the time.
+
 ## What the first run found
 
 Run on 2026-09-20 against the v0.5.4 portable build, Windows 10 Pro

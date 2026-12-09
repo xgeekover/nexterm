@@ -4,8 +4,14 @@
 //! For zsh we point `ZDOTDIR` at a generated directory whose rc files first
 //! source the user's real rc files and then register `preexec`/`precmd`
 //! hooks that print OSC 133 markers (the same protocol VS Code, iTerm2 and
-//! Warp use). For bash we do the same thing with `--rcfile` plus a
-//! `trap ... DEBUG` preexec. For PowerShell (the Windows default) we wrap
+//! Warp use). The last of those files gives `ZDOTDIR` back (the user's, or
+//! none), because the directory is removed when NexTerm quits and a tmux
+//! server or editor started from the shell would otherwise start every later
+//! zsh in a directory that is gone, with none of the user's dotfiles. So a
+//! `zsh` typed inside a NexTerm terminal reads the user's files directly and
+//! gets no hooks. For bash we load the hooks with `--rcfile` (an argument,
+//! which nothing the shell starts inherits) plus a `trap ... DEBUG` preexec.
+//! For PowerShell (the Windows default) we wrap
 //! the `prompt` function and PSReadLine's line reader instead, since that
 //! shell has no preexec/precmd hooks at all. The PTY reader turns those
 //! markers into `pty-command-done` events, which is what lets a command
@@ -195,10 +201,35 @@ if [[ -f "$NEXTERM_USER_ZDOTDIR/.zshenv" ]]; then
   builtin source "$NEXTERM_USER_ZDOTDIR/.zshenv"
   if [[ "$ZDOTDIR" != "$NEXTERM_USER_ZDOTDIR" ]]; then
     NEXTERM_USER_ZDOTDIR="$ZDOTDIR"
+    # The user's own file chose this ZDOTDIR, so it is the one they keep
+    # once start-up is over, as in any other terminal.
+    NEXTERM_ORIGINAL_ZDOTDIR="$ZDOTDIR"
   fi
 fi
 ZDOTDIR="$NEXTERM_ZDOTDIR"
 export NEXTERM_USER_ZDOTDIR
+
+# ZDOTDIR points at this folder only while zsh starts: it is how zsh finds
+# these files. The folder is NexTerm's, removed when NexTerm quits, so the
+# last of these files zsh reads gives ZDOTDIR back — the one NexTerm was
+# started with, or the one the user's .zshenv set, or none at all — and drops
+# the variables naming this folder. A tmux server, an editor or a daemon
+# started from this shell then starts zsh with the user's own files, and a
+# login shell's .zlogout is the user's again.
+__nexterm_restore_zdotdir() {
+  if [[ -n "$NEXTERM_ORIGINAL_ZDOTDIR" ]]; then
+    export ZDOTDIR="$NEXTERM_ORIGINAL_ZDOTDIR"
+  else
+    unset ZDOTDIR
+  fi
+  unset NEXTERM_ORIGINAL_ZDOTDIR NEXTERM_ZDOTDIR NEXTERM_USER_ZDOTDIR
+  unfunction __nexterm_restore_zdotdir
+}
+# This is the last file for a shell that is neither interactive nor a login
+# shell, and for any shell once the user's .zshenv has unset RCS.
+if [[ ! -o rcs ]] || [[ ! -o interactive && ! -o login ]]; then
+  __nexterm_restore_zdotdir
+fi
 "#;
 
 const ZPROFILE: &str = r#"# NexTerm shell integration (zsh) — generated file, do not edit.
@@ -206,6 +237,10 @@ if [[ -f "$NEXTERM_USER_ZDOTDIR/.zprofile" ]]; then
   ZDOTDIR="$NEXTERM_USER_ZDOTDIR"
   builtin source "$NEXTERM_USER_ZDOTDIR/.zprofile"
   ZDOTDIR="$NEXTERM_ZDOTDIR"
+fi
+# The last file only if the user's .zprofile unset RCS (see .zshenv).
+if [[ ! -o rcs ]]; then
+  __nexterm_restore_zdotdir
 fi
 "#;
 
@@ -241,6 +276,13 @@ __nexterm_precmd() {
 autoload -Uz add-zsh-hook
 add-zsh-hook preexec __nexterm_preexec
 add-zsh-hook precmd __nexterm_precmd
+
+# The last file for a shell that is not a login shell (a login shell reads
+# .zlogin next), or once the user's .zshrc has unset RCS (see .zshenv). The
+# hooks above stay: they are this shell's own and name nothing in the folder.
+if [[ ! -o login || ! -o rcs ]]; then
+  __nexterm_restore_zdotdir
+fi
 "#;
 
 const ZLOGIN: &str = r#"# NexTerm shell integration (zsh) — generated file, do not edit.
@@ -249,6 +291,8 @@ if [[ -f "$NEXTERM_USER_ZDOTDIR/.zlogin" ]]; then
   builtin source "$NEXTERM_USER_ZDOTDIR/.zlogin"
   ZDOTDIR="$NEXTERM_ZDOTDIR"
 fi
+# Always the last file a login shell reads (see .zshenv).
+__nexterm_restore_zdotdir
 "#;
 
 
@@ -282,14 +326,19 @@ fn integration_dir(shell: &str) -> Result<PathBuf, String> {
     };
     #[cfg(not(unix))]
     let dir = {
-        let mut dir = std::env::temp_dir();
-        dir.push(format!("nexterm-{}", std::process::id()));
-        dir.push(name);
+        let dir = process_dir_path().join(name);
         fs::create_dir_all(&dir)
             .map_err(|e| format!("cannot create the shell-integration directory {}: {e}", dir.display()))?;
         dir
     };
     Ok(dir)
+}
+
+/// This process's own directory on Windows, `%TEMP%\nexterm-<pid>`: the user's
+/// temp directory there is their own, so the name needs no random part.
+#[cfg(not(unix))]
+fn process_dir_path() -> PathBuf {
+    std::env::temp_dir().join(format!("nexterm-{}", std::process::id()))
 }
 
 /// This process's own directory in the temp directory, made the first time
@@ -307,18 +356,226 @@ fn integration_dir(shell: &str) -> Result<PathBuf, String> {
 ///
 /// Checked again on every use, too: a temp cleaner may remove it during a
 /// long session, and then another is made.
+///
+/// Nothing used to remove it, so every start of the app (and every
+/// `cargo test` run) left one behind: a Mac that had run NexTerm for a while
+/// had hundreds in $TMPDIR, each full of rc files nobody would read again.
+/// Now the app removes its own as it exits (`remove_process_dir`, from
+/// main.rs's `RunEvent::Exit`), and since a crash, a kill or a power cut
+/// still leaves one, the first time a process asks for its own it also
+/// sweeps away those of dead processes, on a thread of its own
+/// (`sweep_stale`, started by `ProcessDir::get`).
 #[cfg(unix)]
 fn process_dir() -> Result<PathBuf, String> {
-    static DIR: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
-    let mut dir = DIR.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(existing) = dir.as_ref() {
-        if check_private_dir(existing).is_ok() {
-            return Ok(existing.clone());
+    PROCESS_DIR.get(&std::env::temp_dir())
+}
+
+/// The directory `process_dir` hands out.
+///
+/// It sweeps the temp directory when its first folder is asked for, except
+/// in this crate's own unit tests: they make their rc files through it too,
+/// and a test run must not delete what other runs and apps left in the
+/// developer's real temp directory. The sweep's tests use private
+/// directories of their own, with a `ProcessDir` of their own that does
+/// sweep.
+#[cfg(unix)]
+static PROCESS_DIR: ProcessDir = ProcessDir::new(!cfg!(test));
+
+/// A process's own rc-file directory: made when first asked for, made again
+/// if it has gone, and removed on request.
+#[cfg(unix)]
+struct ProcessDir {
+    dir: std::sync::Mutex<Option<PathBuf>>,
+    /// Whether the next `get` starts a sweep of the parent. Only the first
+    /// does: a process's dead predecessors are gone after that.
+    sweep: std::sync::atomic::AtomicBool,
+    /// The thread that sweep runs on, so that a test can wait for it. The
+    /// app never does.
+    sweeper: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+#[cfg(unix)]
+impl ProcessDir {
+    const fn new(sweep: bool) -> ProcessDir {
+        ProcessDir {
+            dir: std::sync::Mutex::new(None),
+            sweep: std::sync::atomic::AtomicBool::new(sweep),
+            sweeper: std::sync::Mutex::new(None),
         }
     }
-    let made = make_process_dir(&std::env::temp_dir())?;
-    *dir = Some(made.clone());
-    Ok(made)
+
+    fn get(&self, parent: &Path) -> Result<PathBuf, String> {
+        // The first call starts the sweep on a thread of its own, before it
+        // takes the lock. It is called from `pty_spawn`, an async command on
+        // a tokio worker, and the first sweep after an upgrade removes every
+        // folder earlier versions left (hundreds on a Mac that ran them a
+        // while): run here, it held up the first terminal, every other
+        // terminal waiting on the lock, and the worker. Nothing waits for it
+        // now. It can run beside the mkdir below because it never takes a
+        // folder named for this process's own pid.
+        if self.sweep.swap(false, Ordering::Relaxed) {
+            self.start_sweep(parent);
+        }
+        let mut dir = self.dir.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(existing) = dir.as_ref() {
+            if check_private_dir(existing).is_ok() {
+                return Ok(existing.clone());
+            }
+        }
+        let made = make_process_dir(parent)?;
+        *dir = Some(made.clone());
+        Ok(made)
+    }
+
+    /// `sweep_stale(parent)` on a new thread. If no thread can be started,
+    /// nothing is swept: the next start's sweep takes what is left, and a
+    /// shell starts either way.
+    fn start_sweep(&self, parent: &Path) {
+        let parent = parent.to_path_buf();
+        let started = std::thread::Builder::new()
+            .name("nexterm-rc-sweep".to_string())
+            .spawn(move || sweep_stale(&parent));
+        if let Ok(handle) = started {
+            *self.sweeper.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(handle);
+        }
+    }
+
+    /// Remove the directory, if one was made and it is still ours, and
+    /// forget it, so that a shell started after this gets a new one.
+    fn remove(&self) {
+        let mut dir = self.dir.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(made) = dir.take() {
+            // Nothing to tell anyone at exit; whatever stays, the next
+            // start's sweep takes.
+            let _ = remove_dir_of(&made);
+        }
+    }
+}
+
+/// Remove this process's rc-file directory with everything in it. Called as
+/// the app exits (main.rs's `RunEvent::Exit`), when the shells it started are
+/// ending too: they read their rc files when they started.
+pub(crate) fn remove_process_dir() {
+    #[cfg(unix)]
+    PROCESS_DIR.remove();
+    #[cfg(not(unix))]
+    {
+        let _ = remove_dir_of(&process_dir_path());
+    }
+}
+
+/// Remove `dir`, a directory a process made for its rc files, with
+/// everything in it, if it is still one of ours: a real directory, never a
+/// symlink to one, and on unix this user's own and private
+/// (`check_private_dir`). `remove_dir_all` follows no symlink inside it.
+fn remove_dir_of(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    check_private_dir(dir)?;
+    #[cfg(not(unix))]
+    if !fs::symlink_metadata(dir)?.file_type().is_dir() {
+        return Err(std::io::Error::other(format!("{}: not a directory", dir.display())));
+    }
+    fs::remove_dir_all(dir)
+}
+
+/// Remove from `parent` the directories that dead NexTerm processes of this
+/// user left there: a crash, a kill or a power cut ends a process before it
+/// can remove its own, and before NexTerm removed them at exit, every process
+/// left one.
+///
+/// A directory goes only when every one of these holds:
+///
+///   * its name is exactly what `make_process_dir` gives one,
+///     `nexterm-<this uid>-<pid>-<12 lowercase hex digits>`;
+///   * that pid is not this process's, and no process has it now:
+///     `kill(pid, 0)` fails with ESRCH. EPERM means a process of another
+///     user's has it, and any other answer is not a clear "no one", so the
+///     directory stays;
+///   * it is a real directory, not a symlink (`symlink_metadata`), owned by
+///     this uid, with mode 0700 exactly, as `create_private_dir` leaves it.
+///
+/// Only `parent`'s own entries are looked at, nothing is followed, and
+/// anything that fails is left as it is: a shell starts either way.
+///
+/// `kill(pid, 0)` only knows the processes of its own pid namespace on its
+/// own machine. On Linux, a NexTerm of the same user in a container or
+/// sandbox with a pid namespace of its own (toolbox without `--pid host`,
+/// for one) that shares this `/tmp`, or a `$TMPDIR` on a network file system
+/// that several machines share, has a pid no process here has: ESRCH, and
+/// its live folder is swept. That NexTerm notices the folder is gone the
+/// next time it starts a shell (`ProcessDir::get` checks it on every use)
+/// and makes a new one, so only a shell starting at that very moment can
+/// miss its rc files; its shells already running read theirs at start-up,
+/// and since ZDOTDIR is given back then (ZSHENV), nothing they start points
+/// into the folder. Such setups are best given a `$TMPDIR` of their own; the
+/// README says so too.
+#[cfg(unix)]
+fn sweep_stale(parent: &Path) {
+    // SAFETY: as in `make_process_dir`.
+    sweep_stale_as(parent, unsafe { libc::getuid() }, std::process::id());
+}
+
+/// `sweep_stale` as the process `own_pid` of the user `uid`.
+#[cfg(unix)]
+fn sweep_stale_as(parent: &Path, uid: libc::uid_t, own_pid: u32) {
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().and_then(|name| process_dir_pid(name, uid)) else {
+            continue;
+        };
+        if pid == own_pid || pid_is_alive(pid) {
+            continue;
+        }
+        let dir = parent.join(&name);
+        if is_swept_kind_of_dir(&dir, uid) {
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+}
+
+/// The pid in `name` when `name` is exactly a process directory's of the
+/// user `uid`: `nexterm-<uid>-<pid>-<12 lowercase hex digits>`, the pid
+/// written as `{}` writes it (no sign, no leading zero) and one `kill` can
+/// take. 0 and negative numbers would name process groups there.
+#[cfg(unix)]
+fn process_dir_pid(name: &str, uid: libc::uid_t) -> Option<u32> {
+    let rest = name.strip_prefix(&format!("nexterm-{uid}-"))?;
+    let (pid, random) = rest.split_once('-')?;
+    let plain_number = !pid.is_empty() && !pid.starts_with('0') && pid.bytes().all(|b| b.is_ascii_digit());
+    let random_part = random.len() == 12 && random.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    if !plain_number || !random_part {
+        return None;
+    }
+    let pid: u32 = pid.parse().ok()?;
+    libc::pid_t::try_from(pid).ok().filter(|pid| *pid > 0)?;
+    Some(pid)
+}
+
+/// Whether a process has `pid` now. Only ESRCH says no one does.
+#[cfg(unix)]
+fn pid_is_alive(pid: u32) -> bool {
+    let Some(pid) = libc::pid_t::try_from(pid).ok().filter(|pid| *pid > 0) else {
+        return true;
+    };
+    // SAFETY: signal 0 sends nothing; it only asks whether `pid` exists.
+    if unsafe { libc::kill(pid, 0) } == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+/// Whether `dir` itself, not what a symlink there points at, is a directory
+/// owned by `uid` with mode 0700 exactly.
+#[cfg(unix)]
+fn is_swept_kind_of_dir(dir: &Path, uid: libc::uid_t) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(meta) = fs::symlink_metadata(dir) else {
+        return false;
+    };
+    meta.file_type().is_dir() && meta.uid() == uid && meta.mode() & 0o7777 == 0o700
 }
 
 /// A new directory of this process's own in `parent`, named
@@ -384,32 +641,47 @@ fn zsh_integration(login: bool) -> ShellIntegration {
     // user's run once each, in the order they always did.
     let args = if login { vec!["-l".to_string()] } else { Vec::new() };
     match prepare_zsh_dir() {
-        Ok(dir) => {
-            let dir_str = dir.to_string_lossy().to_string();
-            let user_zdotdir = std::env::var("ZDOTDIR")
-                .ok()
-                .filter(|v| !v.is_empty())
-                .or_else(|| std::env::var("HOME").ok())
-                .unwrap_or_default();
-            ShellIntegration {
-                env: vec![
-                    ("ZDOTDIR".to_string(), dir_str.clone()),
-                    ("NEXTERM_ZDOTDIR".to_string(), dir_str),
-                    ("NEXTERM_USER_ZDOTDIR".to_string(), user_zdotdir),
-                ],
-                args,
-                hooks: true,
-            }
-        }
+        Ok(dir) => ShellIntegration {
+            env: zsh_env(&dir, std::env::var("ZDOTDIR").ok(), std::env::var("HOME").ok()),
+            args,
+            hooks: true,
+        },
         // If we cannot write the rc files, spawn the shell plainly rather than
         // fail — still a login shell where it should be one.
         Err(_) => ShellIntegration { env: Vec::new(), args, hooks: false },
     }
 }
 
+/// The environment a zsh gets to read the generated files in `dir`, given the
+/// ZDOTDIR and HOME NexTerm itself was started with (`received`, `home`).
+///
+/// `ZDOTDIR` sends zsh to `dir`, and `NEXTERM_ZDOTDIR` remembers it while the
+/// user's files are read with ZDOTDIR theirs. `NEXTERM_USER_ZDOTDIR` is where
+/// those files are: the received ZDOTDIR, or HOME, as zsh itself would look.
+/// `NEXTERM_ORIGINAL_ZDOTDIR` is what ZDOTDIR goes back to at the end of
+/// start-up (see ZSHENV): the received one, or empty when there was none —
+/// an empty ZDOTDIR counts as none, as above — and then ZDOTDIR is unset.
+fn zsh_env(dir: &Path, received: Option<String>, home: Option<String>) -> Vec<(String, String)> {
+    let dir = dir.to_string_lossy().to_string();
+    let received = received.filter(|v| !v.is_empty());
+    let user_zdotdir = received.clone().or(home).unwrap_or_default();
+    vec![
+        ("ZDOTDIR".to_string(), dir.clone()),
+        ("NEXTERM_ZDOTDIR".to_string(), dir),
+        ("NEXTERM_USER_ZDOTDIR".to_string(), user_zdotdir),
+        ("NEXTERM_ORIGINAL_ZDOTDIR".to_string(), received.unwrap_or_default()),
+    ]
+}
+
 /// Write (or refresh) the generated zsh rc directory and return its path.
 pub fn prepare_zsh_dir() -> Result<PathBuf, String> {
     let dir = integration_dir("zsh")?;
+    write_zsh_files(&dir)?;
+    Ok(dir)
+}
+
+/// The four generated zsh files, written into `dir`.
+fn write_zsh_files(dir: &Path) -> Result<(), String> {
     for (name, body) in [
         (".zshenv", ZSHENV),
         (".zprofile", ZPROFILE),
@@ -424,7 +696,7 @@ pub fn prepare_zsh_dir() -> Result<PathBuf, String> {
         }
         fs::write(&path, body).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     }
-    Ok(dir)
+    Ok(())
 }
 
 // ---------------------------------------------------------------------
@@ -844,6 +1116,10 @@ pub fn prepare_pwsh_integration() -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // A test's own scratch folder in the temp directory, removed when the
+    // test ends: when an assertion fails too, which used to leave it there.
+    // `Scratch::at` clears what a killed run left and makes nothing.
+    use crate::test_scratch::Scratch;
 
     /// cmd is the Windows default, so this is the path most Windows users are
     /// actually on. It round-trips the real `PROMPT` value through the real
@@ -965,8 +1241,35 @@ mod tests {
         let zsh = for_shell("/bin/zsh");
         assert!(zsh.env.iter().any(|(k, _)| k == "ZDOTDIR"));
         assert!(zsh.env.iter().any(|(k, _)| k == "NEXTERM_USER_ZDOTDIR"));
+        assert!(zsh.env.iter().any(|(k, _)| k == "NEXTERM_ORIGINAL_ZDOTDIR"));
         // Nothing but the login flag, and that only on macOS.
         assert!(zsh.args.iter().all(|a| a == "-l") && zsh.args.len() <= 1, "{:?}", zsh.args);
+    }
+
+    /// What a zsh is given to give back at the end of start-up: the ZDOTDIR
+    /// NexTerm was started with, or nothing when it had none (an empty one
+    /// counts as none), which the rc files turn into an unset ZDOTDIR. The
+    /// user's files are looked for in that ZDOTDIR, or in HOME.
+    #[test]
+    fn zsh_is_given_the_zdotdir_nexterm_was_started_with_to_give_back() {
+        let dir = Path::new("/tmp/nexterm-rc/zsh-0");
+        let env = |received: Option<&str>| -> std::collections::BTreeMap<String, String> {
+            zsh_env(dir, received.map(str::to_string), Some("/home/u".to_string())).into_iter().collect()
+        };
+
+        let set = env(Some("/home/u/.config/zsh"));
+        assert_eq!(set.len(), 4, "{set:?}");
+        assert_eq!(set["ZDOTDIR"], "/tmp/nexterm-rc/zsh-0");
+        assert_eq!(set["NEXTERM_ZDOTDIR"], "/tmp/nexterm-rc/zsh-0");
+        assert_eq!(set["NEXTERM_USER_ZDOTDIR"], "/home/u/.config/zsh");
+        assert_eq!(set["NEXTERM_ORIGINAL_ZDOTDIR"], "/home/u/.config/zsh");
+
+        for none in [None, Some("")] {
+            let unset = env(none);
+            assert_eq!(unset["ZDOTDIR"], "/tmp/nexterm-rc/zsh-0", "{none:?}");
+            assert_eq!(unset["NEXTERM_USER_ZDOTDIR"], "/home/u", "{none:?}: the user's files are in HOME");
+            assert_eq!(unset["NEXTERM_ORIGINAL_ZDOTDIR"], "", "{none:?}: no ZDOTDIR to give back, so none");
+        }
     }
 
     /// The page waits for a reporting shell's first D before it types an
@@ -1112,19 +1415,24 @@ mod tests {
         }
         let dir = prepare_zsh_dir().unwrap();
         // Isolated fake HOME so the developer's real dotfiles are not sourced.
-        let home = std::env::temp_dir().join(format!("nexterm-si-home-{}", std::process::id()));
-        fs::create_dir_all(&home).unwrap();
+        let scratch = Scratch::at(format!("nexterm-si-home-{}", std::process::id()));
+        let home = scratch.path();
+        fs::create_dir_all(home).unwrap();
         fs::write(home.join(".zshrc"), "export NEXTERM_TEST_USER_RC=loaded\n").unwrap();
 
+        // `-d` (NO_GLOBAL_RCS): no /etc/zprofile, /etc/zshrc or /etc/zlogin,
+        // as in manager.rs's quiet-start test. Ubuntu's /etc/zsh/zshrc runs
+        // compinit, which can stop to ask about insecure directories.
         let mut child = Command::new("zsh")
+            .arg("-d")
             .arg("-i")
             .env_clear()
             .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .env("HOME", &home)
+            .env("HOME", home)
             .env("TERM", "xterm-256color")
             .env("ZDOTDIR", &dir)
             .env("NEXTERM_ZDOTDIR", &dir)
-            .env("NEXTERM_USER_ZDOTDIR", &home)
+            .env("NEXTERM_USER_ZDOTDIR", home)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1142,7 +1450,6 @@ mod tests {
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
-        let _ = fs::remove_dir_all(&home);
 
         assert!(combined.contains("marker-test-loaded"), "user rc not sourced: {combined:?}");
         assert!(combined.contains("\x1b]133;C\x07"), "no C marker: {combined:?}");
@@ -1189,7 +1496,9 @@ mod tests {
     #[test]
     fn real_zsh_on_macos_gets_the_login_path() {
         let integration = for_shell("/bin/zsh");
-        let Some(combined) = run_real_zsh(&integration, "/usr/bin:/bin:/usr/sbin:/sbin") else {
+        // With the system's rc files: /etc/zprofile running is what this
+        // checks. It runs on macOS only, where none of them asks anything.
+        let Some(combined) = run_real_zsh(&integration, "/usr/bin:/bin:/usr/sbin:/sbin", true) else {
             eprintln!("zsh not installed; skipping");
             return;
         };
@@ -1229,7 +1538,8 @@ mod tests {
             (false, &[".zshenv", ".zshrc"][..]),
         ] {
             let integration = for_shell_as("/bin/zsh", login);
-            let Some(combined) = run_real_zsh(&integration, &path) else {
+            // No system rc files (see `run_real_zsh`).
+            let Some(combined) = run_real_zsh(&integration, &path, false) else {
                 eprintln!("zsh not installed; skipping");
                 return;
             };
@@ -1250,38 +1560,50 @@ mod tests {
     /// A real zsh started with `integration` and `path`, its user dotfiles in
     /// an isolated fake HOME, each saying when it is read. `None` when zsh is
     /// not installed.
+    ///
+    /// Without `system_rc_files` it runs as `zsh -d` (NO_GLOBAL_RCS), as in
+    /// manager.rs's quiet-start test: no /etc/zprofile, /etc/zshrc or
+    /// /etc/zlogin (/etc/zshenv is always read). Ubuntu's /etc/zsh/zshrc runs
+    /// compinit, which can stop to ask about insecure directories.
     #[cfg(unix)]
-    fn run_real_zsh(integration: &ShellIntegration, path: &str) -> Option<String> {
+    fn run_real_zsh(integration: &ShellIntegration, path: &str, system_rc_files: bool) -> Option<String> {
         use std::io::Write;
         use std::process::{Command, Stdio};
 
         let zsh = ["/bin/zsh", "/usr/bin/zsh"].into_iter().find(|p| Path::new(p).exists())?;
         static SEQ: AtomicU64 = AtomicU64::new(0);
-        let home = std::env::temp_dir().join(format!(
+        let scratch = Scratch::at(format!(
             "nexterm-si-zsh-home-{}-{}",
             std::process::id(),
             SEQ.fetch_add(1, Ordering::Relaxed)
         ));
-        fs::create_dir_all(&home).unwrap();
+        let home = scratch.path();
+        fs::create_dir_all(home).unwrap();
         for name in [".zshenv", ".zprofile", ".zshrc", ".zlogin"] {
             fs::write(home.join(name), format!("print -r -- startup-file:{name}\n")).unwrap();
         }
 
         let mut command = Command::new(zsh);
+        command.args(&integration.args);
+        if !system_rc_files {
+            command.arg("-d");
+        }
         // A pty makes NexTerm's zsh interactive; pipes do not.
-        command.args(&integration.args).arg("-i").env_clear();
+        command.arg("-i").env_clear();
         for (key, value) in &integration.env {
             // for_shell named this machine's real home as the user's; the
-            // fake one stands in for it.
+            // fake one stands in for it, with no ZDOTDIR of its own.
             if key == "NEXTERM_USER_ZDOTDIR" {
-                command.env(key, &home);
+                command.env(key, home);
+            } else if key == "NEXTERM_ORIGINAL_ZDOTDIR" {
+                command.env(key, "");
             } else {
                 command.env(key, value);
             }
         }
         let mut child = command
             .env("PATH", path)
-            .env("HOME", &home)
+            .env("HOME", home)
             .env("TERM", "xterm-256color")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1295,12 +1617,252 @@ mod tests {
             .write_all(b"print -r -- \"PATH=$PATH\"\nexit\n")
             .unwrap();
         let out = child.wait_with_output().expect("zsh output");
-        let _ = fs::remove_dir_all(&home);
         Some(format!(
             "{}{}",
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         ))
+    }
+
+    /// One way a zsh is started, for the ZDOTDIR tests below.
+    #[cfg(unix)]
+    struct ZdotdirCase {
+        name: &'static str,
+        login: bool,
+        /// With `-i`; otherwise the command is given with `-c`.
+        interactive: bool,
+        /// NexTerm itself was started with a ZDOTDIR: the case's `dots`.
+        received: bool,
+        /// Lines added to the end of the fake HOME's `.zshenv`; `{repoint}`
+        /// is the case's `repoint` folder.
+        home_zshenv: &'static str,
+        /// The folder ZDOTDIR names once start-up is over, None for unset.
+        expect: Option<&'static str>,
+        /// The generated .zshrc runs, so the hooks are in.
+        hooks: bool,
+    }
+
+    #[cfg(unix)]
+    const ZDOTDIR_CASES: &[ZdotdirCase] = &[
+        ZdotdirCase { name: "login, no ZDOTDIR", login: true, interactive: true, received: false, home_zshenv: "", expect: None, hooks: true },
+        ZdotdirCase { name: "non-login, no ZDOTDIR", login: false, interactive: true, received: false, home_zshenv: "", expect: None, hooks: true },
+        ZdotdirCase { name: "login, ZDOTDIR set", login: true, interactive: true, received: true, home_zshenv: "", expect: Some("dots"), hooks: true },
+        ZdotdirCase { name: "non-login, ZDOTDIR set", login: false, interactive: true, received: true, home_zshenv: "", expect: Some("dots"), hooks: true },
+        ZdotdirCase {
+            name: "login, ~/.zshenv points ZDOTDIR elsewhere",
+            login: true,
+            interactive: true,
+            received: false,
+            home_zshenv: "export ZDOTDIR='{repoint}'\n",
+            expect: Some("repoint"),
+            hooks: true,
+        },
+        ZdotdirCase {
+            name: "non-login, ~/.zshenv points ZDOTDIR elsewhere",
+            login: false,
+            interactive: true,
+            received: false,
+            home_zshenv: "export ZDOTDIR='{repoint}'\n",
+            expect: Some("repoint"),
+            hooks: true,
+        },
+        ZdotdirCase { name: "-c, not a login shell", login: false, interactive: false, received: false, home_zshenv: "", expect: None, hooks: false },
+        ZdotdirCase { name: "-c, a login shell, ZDOTDIR set", login: true, interactive: false, received: true, home_zshenv: "", expect: Some("dots"), hooks: false },
+        ZdotdirCase { name: "~/.zshenv unsets RCS", login: false, interactive: true, received: false, home_zshenv: "unsetopt rcs\n", expect: None, hooks: false },
+    ];
+
+    /// What a `ZdotdirCase` run left: the environment a process the shell
+    /// started after its start-up got, and what the shell printed.
+    #[cfg(unix)]
+    struct ZdotdirRun {
+        child_env: std::collections::BTreeMap<String, String>,
+        output: String,
+    }
+
+    /// The zsh to run, or None when none is installed.
+    #[cfg(unix)]
+    fn installed_zsh() -> Option<&'static str> {
+        ["/bin/zsh", "/usr/bin/zsh"].into_iter().find(|p| Path::new(p).exists())
+    }
+
+    /// Starts `case`'s zsh as NexTerm does, with `-d` and everything in
+    /// `root`, a folder of the test's own: the generated files in `root/rc`
+    /// (with `zsh_env`'s variables), the fake HOME in `root/home`, a user
+    /// ZDOTDIR in `root/dots` and another in `root/repoint`, each of their
+    /// files saying when it is read. Once started, the shell runs `env`, a
+    /// process of its own, which writes its environment to `root/child-env`.
+    #[cfg(unix)]
+    fn run_zdotdir_case(zsh: &str, root: &Path, case: &ZdotdirCase) -> ZdotdirRun {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        let rc = root.join("rc");
+        fs::create_dir_all(&rc).unwrap();
+        write_zsh_files(&rc).unwrap();
+        for tag in ["home", "dots", "repoint"] {
+            let dir = root.join(tag);
+            fs::create_dir_all(&dir).unwrap();
+            for name in [".zshenv", ".zprofile", ".zshrc", ".zlogin", ".zlogout"] {
+                fs::write(dir.join(name), format!("print -r -- startup-file:{tag}/{name}\n")).unwrap();
+            }
+        }
+        let home = root.join("home");
+        let extra = case.home_zshenv.replace("{repoint}", &root.join("repoint").to_string_lossy());
+        let zshenv = fs::read_to_string(home.join(".zshenv")).unwrap() + &extra;
+        fs::write(home.join(".zshenv"), zshenv).unwrap();
+
+        let env_file = root.join("child-env");
+        let run_env = format!("command env > '{}'", env_file.display());
+        let received = case.received.then(|| root.join("dots").to_string_lossy().to_string());
+        let mut command = Command::new(zsh);
+        if case.login {
+            command.arg("-l");
+        }
+        command.arg("-d");
+        if case.interactive {
+            command.arg("-i");
+        } else {
+            command.arg("-c").arg(&run_env);
+        }
+        let mut child = command
+            .env_clear()
+            .envs(zsh_env(&rc, received, Some(home.to_string_lossy().to_string())))
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("HOME", &home)
+            .env("TERM", "xterm-256color")
+            .current_dir(root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn zsh");
+        let input = if case.interactive {
+            format!("{run_env}\nprint -r -- \"histfile=$HISTFILE\"\nexit\n")
+        } else {
+            String::new()
+        };
+        child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        let out = child.wait_with_output().expect("zsh output");
+        let output = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let env_text = fs::read_to_string(&env_file)
+            .unwrap_or_else(|e| panic!("{}: the child wrote no environment ({e}): {output:?}", case.name));
+        // `KEY=value` lines; no value here holds a newline.
+        let child_env = env_text
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect();
+        ZdotdirRun { child_env, output }
+    }
+
+    /// R1: NexTerm's folder is removed when NexTerm quits, so once zsh has
+    /// started, nothing it starts may be told to find zsh's files there. A
+    /// process started after start-up sees the ZDOTDIR NexTerm was started
+    /// with, or the one the user's .zshenv set, or none at all — and no
+    /// variable that names the folder. The hooks are in all the same, and
+    /// the history stays in the user's folder. In every way zsh can start:
+    /// login or not, interactive or `-c`, and with RCS unset early.
+    #[cfg(unix)]
+    #[test]
+    fn after_start_up_zsh_gives_zdotdir_back_and_names_nexterms_folder_nowhere() {
+        let Some(zsh) = installed_zsh() else {
+            eprintln!("zsh not installed; skipping");
+            return;
+        };
+        let scratch = Scratch::at(format!("nexterm-si-zdotdir-{}", std::process::id()));
+        for (i, case) in ZDOTDIR_CASES.iter().enumerate() {
+            let root = scratch.path().join(i.to_string());
+            let run = run_zdotdir_case(zsh, &root, case);
+            let (name, output) = (case.name, &run.output);
+
+            let expected = case.expect.map(|tag| root.join(tag).to_string_lossy().to_string());
+            assert_eq!(run.child_env.get("ZDOTDIR"), expected.as_ref(), "{name}: the child's ZDOTDIR: {output:?}");
+            let rc = root.join("rc").to_string_lossy().to_string();
+            for (key, value) in &run.child_env {
+                assert!(!value.contains(&rc), "{name}: the child got {key}={value}, inside NexTerm's folder");
+            }
+            for key in ["NEXTERM_ZDOTDIR", "NEXTERM_USER_ZDOTDIR", "NEXTERM_ORIGINAL_ZDOTDIR"] {
+                assert!(!run.child_env.contains_key(key), "{name}: the child got {key}");
+            }
+            assert!(run.child_env.contains_key("HOME"), "{name}: setup: env printed nothing: {:?}", run.child_env);
+
+            if case.hooks {
+                assert!(output.contains("\x1b]133;D;0\x07"), "{name}: no D marker: {output:?}");
+                assert!(output.contains("\x1b]133;A\x07"), "{name}: no A marker: {output:?}");
+                assert!(output.contains("\x1b]133;C\x07"), "{name}: no C marker: {output:?}");
+                let start = output.find("histfile=").unwrap_or_else(|| panic!("{name}: no HISTFILE: {output:?}")) + 9;
+                let histfile = output[start..].lines().next().unwrap_or_default();
+                let folder = root.join(case.expect.unwrap_or("home"));
+                assert_eq!(histfile, folder.join(".zsh_history").to_string_lossy(), "{name}: {output:?}");
+            }
+            // A login shell reads $ZDOTDIR/.zlogout as it exits: the user's
+            // own now, not a file NexTerm's folder never had. (`exit`'s C
+            // marker comes ahead of it on its line.)
+            if case.login && case.interactive {
+                let zlogout = format!("startup-file:{}/.zlogout\n", case.expect.unwrap_or("home"));
+                assert!(output.contains(&zlogout), "{name}: no {zlogout:?}: {output:?}");
+            }
+        }
+    }
+
+    /// R1, the harm itself: a process that outlives NexTerm (a tmux server,
+    /// an editor, a daemon) starts zsh after NexTerm's folder is gone, with
+    /// the environment it inherited from a NexTerm shell. That zsh must read
+    /// the user's own files: those in the ZDOTDIR given back, or in HOME.
+    #[cfg(unix)]
+    #[test]
+    fn a_zsh_started_after_nexterms_folder_is_gone_reads_the_users_files() {
+        use std::process::Command;
+
+        let Some(zsh) = installed_zsh() else {
+            eprintln!("zsh not installed; skipping");
+            return;
+        };
+        let scratch = Scratch::at(format!("nexterm-si-zdotdir-gone-{}", std::process::id()));
+        // Not the RCS case: there the user's own .zshenv stops every zsh
+        // after itself, in NexTerm or not.
+        for (i, case) in ZDOTDIR_CASES.iter().enumerate().filter(|(_, case)| !case.home_zshenv.contains("unsetopt rcs")) {
+            let root = scratch.path().join(i.to_string());
+            let run = run_zdotdir_case(zsh, &root, case);
+            // The test's own copy of the folder, in its own scratch folder.
+            fs::remove_dir_all(root.join("rc")).unwrap();
+
+            let out = Command::new(zsh)
+                .args(["-d", "-i", "-c", "print -r -- child-done"])
+                .env_clear()
+                .envs(&run.child_env)
+                .current_dir(&root)
+                .output()
+                .expect("spawn the later zsh");
+            let output = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            let tag = case.expect.unwrap_or("home");
+            assert_eq!(
+                startup_files_read(&output),
+                [format!("{tag}/.zshenv"), format!("{tag}/.zshrc")],
+                "{}: the later zsh did not read the user's files: {output:?}",
+                case.name
+            );
+            assert!(output.contains("child-done"), "{}: {output:?}", case.name);
+        }
+    }
+
+    /// The same question for bash: the generated rcfile reaches bash as an
+    /// argument, which nothing bash starts inherits, and no variable names
+    /// NexTerm's folder. A bash started later, the folder gone, reads the
+    /// user's ~/.bashrc as it always would.
+    #[cfg(unix)]
+    #[test]
+    fn a_child_of_bash_inherits_nothing_that_names_nexterms_folder() {
+        let folder = process_dir().unwrap().to_string_lossy().to_string();
+        for login in [false, true] {
+            let Some(output) = run_real_bash(login, &[(".bashrc", "")], "command env\nexit\n") else {
+                eprintln!("bash not installed; skipping");
+                return;
+            };
+            assert!(output.contains("HOME="), "login={login}: setup: env printed nothing: {output:?}");
+            let inside: Vec<&str> = output.lines().filter(|line| line.contains(&folder)).collect();
+            assert!(inside.is_empty(), "login={login}: a child of bash got {inside:?}, inside NexTerm's folder {folder}");
+        }
     }
 
     #[test]
@@ -1341,13 +1903,14 @@ mod tests {
         let integration = bash_integration(false);
         // Under %TEMP%, so Git Bash starts in /tmp/…; a space in the name, as
         // in "My Pics".
-        let dir = std::env::temp_dir().join(format!("nexterm-si-gitbash-{}", std::process::id()));
+        let scratch = Scratch::at(format!("nexterm-si-gitbash-{}", std::process::id()));
+        let dir = scratch.path();
         let home = dir.join("home");
         fs::create_dir_all(dir.join("sub dir")).unwrap();
         fs::create_dir_all(&home).unwrap();
         let mut child = Command::new(bash)
             .args(&integration.args)
-            .current_dir(&dir)
+            .current_dir(dir)
             .env("HOME", &home)
             .env("TERM", "xterm-256color")
             .stdin(Stdio::piped())
@@ -1364,7 +1927,6 @@ mod tests {
             .unwrap();
         let out = child.wait_with_output().expect("Git Bash output");
         let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        let _ = fs::remove_dir_all(&dir);
 
         // Each OSC 7's path, after its host.
         let reported: Vec<&str> = text
@@ -1445,12 +2007,13 @@ mod tests {
         // Isolated fake HOME so the developer's real dotfiles are not sourced;
         // one per call, since these cases run in parallel.
         static SEQ: AtomicU64 = AtomicU64::new(0);
-        let home = std::env::temp_dir().join(format!(
+        let scratch = Scratch::at(format!(
             "nexterm-si-bash-home-{}-{}",
             std::process::id(),
             SEQ.fetch_add(1, Ordering::Relaxed)
         ));
-        fs::create_dir_all(&home).unwrap();
+        let home = scratch.path();
+        fs::create_dir_all(home).unwrap();
         let login_files = [".bash_profile", ".bash_login", ".profile"];
         if !files.iter().any(|(name, _)| login_files.contains(name)) {
             let sources_bashrc = "if [[ -f \"$HOME/.bashrc\" ]]; then source \"$HOME/.bashrc\"; fi\n";
@@ -1503,7 +2066,7 @@ mod tests {
             .args(&args)
             .env_clear()
             .env("PATH", path)
-            .env("HOME", &home)
+            .env("HOME", home)
             .env("TERM", "xterm-256color")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1512,7 +2075,6 @@ mod tests {
             .expect("spawn bash");
         child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
         let out = child.wait_with_output().expect("bash output");
-        let _ = fs::remove_dir_all(&home);
         Some(format!(
             "{}{}",
             String::from_utf8_lossy(&out.stdout),
@@ -2222,14 +2784,14 @@ PS0='$(__systemd_osc_context_ps0)'"${PS0:-}"
     fn a_directory_that_is_not_ours_alone_is_never_used() {
         use std::os::unix::fs::PermissionsExt;
 
-        let base = std::env::temp_dir().join(format!("nexterm-si-private-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
-        create_private_dir(&base).expect("a new directory is made");
-        check_private_dir(&base).expect("and passes the check");
+        let scratch = Scratch::at(format!("nexterm-si-private-{}", std::process::id()));
+        let base = scratch.path();
+        create_private_dir(base).expect("a new directory is made");
+        check_private_dir(base).expect("and passes the check");
 
         // Made by this call or not at all: one already there is refused, even
         // a private one of this user's. `create_dir_all` accepted any.
-        let again = create_private_dir(&base).expect_err("an existing directory was taken over");
+        let again = create_private_dir(base).expect_err("an existing directory was taken over");
         assert_eq!(again.kind(), std::io::ErrorKind::AlreadyExists, "{again}");
 
         // A symlink to a private directory — what would be planted — is
@@ -2257,8 +2819,6 @@ PS0='$(__systemd_osc_context_ps0)'"${PS0:-}"
             let err = check_private_dir(Path::new("/")).unwrap_err();
             assert!(err.to_string().contains("owned by"), "{err}");
         }
-
-        let _ = fs::remove_dir_all(&base);
     }
 
     /// The per-process directory's name cannot be worked out in advance: uid
@@ -2266,16 +2826,16 @@ PS0='$(__systemd_osc_context_ps0)'"${PS0:-}"
     #[cfg(unix)]
     #[test]
     fn the_per_process_directory_has_a_name_nobody_can_make_first() {
-        let base = std::env::temp_dir().join(format!("nexterm-si-names-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
-        create_private_dir(&base).unwrap();
+        let scratch = Scratch::at(format!("nexterm-si-names-{}", std::process::id()));
+        let base = scratch.path();
+        create_private_dir(base).unwrap();
 
-        let a = make_process_dir(&base).unwrap();
-        let b = make_process_dir(&base).unwrap();
+        let a = make_process_dir(base).unwrap();
+        let b = make_process_dir(base).unwrap();
         assert_ne!(a, b);
         let prefix = format!("nexterm-{}-{}-", unsafe { libc::getuid() }, std::process::id());
         for dir in [&a, &b] {
-            assert_eq!(dir.parent(), Some(base.as_path()));
+            assert_eq!(dir.parent(), Some(base));
             check_private_dir(dir).expect("made private");
             let name = dir.file_name().unwrap().to_string_lossy().to_string();
             let random = name.strip_prefix(&prefix).unwrap_or_else(|| panic!("unexpected name {name}"));
@@ -2284,6 +2844,334 @@ PS0='$(__systemd_osc_context_ps0)'"${PS0:-}"
                 "no random part in {name}"
             );
         }
-        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// The test's scratch folders are removed by `Scratch`, a failing test's
+    /// as well: a panic inside one leaves nothing behind.
+    #[test]
+    fn a_scratch_folder_goes_when_its_test_fails() {
+        let name = format!("nexterm-si-scratch-{}", std::process::id());
+        let path = std::env::temp_dir().join(&name);
+        let failed = std::panic::catch_unwind(|| {
+            let scratch = Scratch::at(name.clone());
+            fs::create_dir_all(scratch.path().join("sub")).unwrap();
+            fs::write(scratch.path().join("sub").join("file"), "x").unwrap();
+            assert!(path.join("sub").join("file").exists(), "setup: the folder was made");
+            panic!("a failing assertion");
+        });
+        assert!(failed.is_err(), "the closure was meant to panic");
+        assert!(fs::symlink_metadata(&path).is_err(), "{} was left behind", path.display());
+    }
+
+    /// The app removes its folder as it exits. No test can run the app's
+    /// event loop, so this reads main.rs, as power.rs's
+    /// `the_quit_path_calls_release` does.
+    #[test]
+    fn the_exit_event_removes_the_process_folder() {
+        let main = include_str!("../main.rs");
+        let exit = &main[main.find("tauri::RunEvent::Exit = event").expect("the exit event")..];
+        let exit = &exit[..exit.find('}').expect("the end of the exit arm")];
+        assert!(
+            exit.lines().any(|line| line.trim() == "pty::shell_integration::remove_process_dir();"),
+            "the exit arm no longer removes the shell-integration folder:\n{exit}"
+        );
+    }
+
+    /// A pid no process has: a child's, after it has ended and been reaped.
+    /// Checked with `kill` itself, so a pid already handed out again is not
+    /// used.
+    #[cfg(unix)]
+    fn a_dead_pid() -> u32 {
+        for _ in 0..20 {
+            let mut child = std::process::Command::new("true").spawn().expect("spawn true");
+            let pid = child.id();
+            child.wait().expect("reap true");
+            // SAFETY: signal 0 sends nothing; it only asks whether `pid` exists.
+            let gone = unsafe { libc::kill(pid as libc::pid_t, 0) } == -1
+                && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+            if gone {
+                return pid;
+            }
+        }
+        panic!("the pid of every reaped child was in use again");
+    }
+
+    /// A folder at `base/name` as a process and its first shell leave one: a
+    /// zsh-0 folder in it with an rc file, the folder then given `mode`.
+    #[cfg(unix)]
+    fn plant(base: &Path, name: &str, mode: u32) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = base.join(name);
+        create_private_dir(&dir).unwrap();
+        let rc = dir.join("zsh-0");
+        create_private_dir(&rc).unwrap();
+        fs::write(rc.join(".zshrc"), "# rc\n").unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+        dir
+    }
+
+    /// Whether `path` itself is there, a symlink included.
+    #[cfg(unix)]
+    fn there(path: &Path) -> bool {
+        fs::symlink_metadata(path).is_ok()
+    }
+
+    /// AC10: the folder the app's shells got their rc files from is removed
+    /// with everything in it, and the cache forgets it, so a shell started
+    /// after that gets a new one.
+    #[cfg(unix)]
+    #[test]
+    fn the_process_folder_is_removed_with_everything_in_it() {
+        let scratch = Scratch::at(format!("nexterm-si-exit-{}", std::process::id()));
+        let base = scratch.path();
+        create_private_dir(base).unwrap();
+        let fill = |dir: &Path| {
+            let rc = dir.join("zsh-0");
+            create_private_dir(&rc).unwrap();
+            fs::write(rc.join(".zshrc"), "# rc\n").unwrap();
+        };
+
+        let made = make_process_dir(base).unwrap();
+        fill(&made);
+        remove_dir_of(&made).expect("the folder is removed");
+        assert!(!there(&made), "{} is still there", made.display());
+
+        // Through the cache the app uses.
+        let cache = ProcessDir::new(false);
+        let first = cache.get(base).unwrap();
+        fill(&first);
+        assert_eq!(cache.get(base).unwrap(), first, "one folder per process");
+        cache.remove();
+        assert!(!there(&first), "{} is still there", first.display());
+        assert!(cache.dir.lock().unwrap().is_none(), "the removed folder is still remembered");
+        let second = cache.get(base).unwrap();
+        assert_ne!(second, first, "a shell started after the removal gets a new folder");
+        check_private_dir(&second).expect("a private folder");
+        cache.remove();
+        assert!(!there(&second), "{} is still there", second.display());
+        cache.remove();
+        assert_eq!(fs::read_dir(base).unwrap().count(), 0, "something was left in {}", base.display());
+    }
+
+    /// What is removed is a real folder of this user's alone: never a
+    /// symlink in its place, nor what that points at, nor a folder that lets
+    /// others in.
+    #[cfg(unix)]
+    #[test]
+    fn only_a_real_private_folder_is_removed() {
+        let scratch = Scratch::at(format!("nexterm-si-remove-{}", std::process::id()));
+        let base = scratch.path();
+        create_private_dir(base).unwrap();
+
+        let target = plant(base, "target", 0o700);
+        let link = base.join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(remove_dir_of(&link).is_err(), "a symlink was taken for the folder");
+        let is_symlink = fs::symlink_metadata(&link).is_ok_and(|meta| meta.file_type().is_symlink());
+        assert!(is_symlink, "the symlink went");
+        assert!(target.join("zsh-0").join(".zshrc").exists(), "what the symlink points at went");
+
+        let open = plant(base, "open", 0o755);
+        assert!(remove_dir_of(&open).is_err(), "a folder others can enter was removed");
+        assert!(open.join("zsh-0").join(".zshrc").exists());
+    }
+
+    /// On Windows the folder is `%TEMP%\nexterm-<pid>`; it goes the same way,
+    /// and a file in its place is left alone.
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_the_process_folder_is_removed_with_everything_in_it() {
+        let scratch = Scratch::at(format!("nexterm-si-exit-{}", std::process::id()));
+        let dir = scratch.path().join(format!("nexterm-{}", std::process::id()));
+        fs::create_dir_all(dir.join("pwsh-0")).unwrap();
+        fs::write(dir.join("pwsh-0").join("nexterm.ps1"), "# rc\n").unwrap();
+        remove_dir_of(&dir).expect("the folder is removed");
+        assert!(fs::symlink_metadata(&dir).is_err(), "{} is still there", dir.display());
+
+        fs::write(&dir, "").unwrap();
+        assert!(remove_dir_of(&dir).is_err(), "a file was taken for the folder");
+        assert!(dir.exists());
+    }
+
+    /// AC11: the sweep takes the folder of a process that is gone, and
+    /// nothing else: not a live process's (nor one whose pid belongs to
+    /// another user: `kill` says EPERM), not a symlink with such a name or
+    /// what it points at, not a file, not a name that is not exactly a
+    /// process folder's, not a folder whose mode is not 0700, and nothing
+    /// outside the folder it sweeps.
+    #[cfg(unix)]
+    #[test]
+    fn the_sweep_removes_only_folders_of_dead_processes_of_this_user() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let scratch = Scratch::at(format!("nexterm-si-sweep-{}", std::process::id()));
+        let base = scratch.path();
+        create_private_dir(base).unwrap();
+        let outside = Scratch::at(format!("nexterm-si-sweep-outside-{}", std::process::id()));
+        create_private_dir(outside.path()).unwrap();
+
+        // SAFETY: both only read this process's own ids.
+        let (uid, parent) = unsafe { (libc::getuid(), libc::getppid() as u32) };
+        let own = std::process::id();
+        let dead = a_dead_pid();
+        let name = |pid: &dyn std::fmt::Display, random: &str| format!("nexterm-{uid}-{pid}-{random}");
+
+        let stale = [plant(base, &name(&dead, "0123456789ab"), 0o700), plant(base, &name(&dead, "fedcba987654"), 0o700)];
+
+        let live = [own, parent, 1].map(|pid| plant(base, &name(&pid, "0123456789ab"), 0o700));
+        if uid != 0 {
+            // SAFETY: as in `a_dead_pid`.
+            let refused = unsafe { libc::kill(1, 0) } == -1
+                && std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+            assert!(refused, "setup: pid 1 is another user's, so kill says EPERM");
+        }
+
+        let target = plant(outside.path(), "target", 0o700);
+        let link = base.join(name(&dead, "aaaaaaaaaaaa"));
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let file = base.join(name(&dead, "bbbbbbbbbbbb"));
+        fs::write(&file, "").unwrap();
+
+        // Each unlike any other name here in more than case: macOS's file
+        // system ignores case.
+        let other_names = [
+            format!("nexterm-{uid}-{dead}"),
+            name(&dead, "0123456789a"),
+            name(&dead, "0123456789abc"),
+            name(&dead, "ABCDEF012345"),
+            name(&dead, "0123456789ag"),
+            name(&dead, "0123456789ab-x"),
+            format!("{}.old", name(&dead, "0123456789ab")),
+            name(&format!("0{dead}"), "0123456789ab"),
+            name(&format!("+{dead}"), "0123456789ab"),
+            name(&0, "0123456789ab"),
+            name(&2147483648u64, "0123456789ab"),
+            name(&4294967296u64, "0123456789ab"),
+            format!("nexterm-{}-{dead}-0123456789ab", uid + 1),
+            format!("nexterm-si-home-{dead}"),
+            format!("Nexterm-{uid}-{dead}-0a1b2c3d4e5f"),
+            format!("xnexterm-{uid}-{dead}-0123456789ab"),
+        ]
+        .map(|n| plant(base, &n, 0o700));
+
+        let modes = [(0o750, "cccccccccc01"), (0o711, "cccccccccc02"), (0o1700, "cccccccccc03")]
+            .map(|(mode, random)| plant(base, &name(&dead, random), mode));
+        // Owner-only, yet not 0700. Empty: the owner cannot write in it.
+        let read_only = base.join(name(&dead, "dddddddddddd"));
+        create_private_dir(&read_only).unwrap();
+        fs::set_permissions(&read_only, fs::Permissions::from_mode(0o500)).unwrap();
+
+        let elsewhere = plant(outside.path(), &name(&dead, "eeeeeeeeeeee"), 0o700);
+
+        for round in 1..=2 {
+            sweep_stale(base);
+            for dir in &stale {
+                assert!(!there(dir), "round {round}: a dead process's folder stayed: {}", dir.display());
+            }
+            for dir in live.iter().chain(&other_names).chain(&modes).chain([&elsewhere]) {
+                assert!(dir.join("zsh-0").join(".zshrc").exists(), "round {round}: {} was swept", dir.display());
+            }
+            assert!(there(&read_only), "round {round}: {} was swept", read_only.display());
+            let is_symlink = fs::symlink_metadata(&link).is_ok_and(|meta| meta.file_type().is_symlink());
+            assert!(is_symlink, "round {round}: the symlink went");
+            assert!(target.join("zsh-0").join(".zshrc").exists(), "round {round}: the symlink was followed");
+            assert!(fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file()), "round {round}: the file went");
+        }
+    }
+
+    /// The owner and the own-pid rules on their own. A folder another user
+    /// owns cannot be made without root, so the sweep runs as if this
+    /// process were that user: the name says that uid, the folder is this
+    /// one's. And a process keeps its own folder even if `kill` said no one
+    /// had its pid.
+    #[cfg(unix)]
+    #[test]
+    fn the_sweep_keeps_another_users_folder_and_its_own() {
+        let scratch = Scratch::at(format!("nexterm-si-sweep-as-{}", std::process::id()));
+        let base = scratch.path();
+        create_private_dir(base).unwrap();
+        // SAFETY: as in `make_process_dir`.
+        let uid = unsafe { libc::getuid() };
+        let own = std::process::id();
+        let dead = a_dead_pid();
+
+        let other = uid + 1;
+        let not_theirs = plant(base, &format!("nexterm-{other}-{dead}-0123456789ab"), 0o700);
+        sweep_stale_as(base, other, own);
+        assert!(there(&not_theirs), "a folder the sweeping user does not own was swept");
+
+        let own_folder = plant(base, &format!("nexterm-{uid}-{dead}-0123456789ab"), 0o700);
+        sweep_stale_as(base, uid, dead);
+        assert!(there(&own_folder), "the sweeping process's own folder was swept");
+
+        // Swept as itself, by any other process, it goes; the other uid's stays.
+        sweep_stale_as(base, uid, own);
+        assert!(!there(&own_folder), "the control folder stayed");
+        assert!(there(&not_theirs));
+    }
+
+    // Test-only, so it lives here and not in `impl ProcessDir` above: an
+    // attribute `#[cfg(test)]` above production code would end
+    // fs::git's console-window spawn scan there (its
+    // `nothing_but_tests_follows_the_first_cfg_test`).
+    #[cfg(unix)]
+    impl ProcessDir {
+        /// Wait for the sweep this cache started, if it started one, and say
+        /// which thread it ran on.
+        fn wait_for_sweep(&self) -> Option<std::thread::ThreadId> {
+            let handle = self.sweeper.lock().unwrap().take()?;
+            let thread = handle.thread().id();
+            handle.join().expect("the sweep thread panicked");
+            Some(thread)
+        }
+    }
+
+    /// Only the first folder a process asks for starts a sweep, and it runs
+    /// on a thread of its own, not the caller's: the caller is `pty_spawn`,
+    /// on a tokio worker, with other terminals waiting on the cache's lock.
+    /// One asked for without the sweep (as `cargo test`'s own are) sweeps
+    /// nothing. The sweep can run beside the mkdir: it never takes a folder
+    /// named for the sweeping process's own pid.
+    #[cfg(unix)]
+    #[test]
+    fn only_the_first_folder_a_process_makes_sweeps() {
+        let scratch = Scratch::at(format!("nexterm-si-sweep-once-{}", std::process::id()));
+        let base = scratch.path();
+        create_private_dir(base).unwrap();
+        // SAFETY: as in `make_process_dir`.
+        let uid = unsafe { libc::getuid() };
+        let dead = a_dead_pid();
+        let stale = |random: &str| plant(base, &format!("nexterm-{uid}-{dead}-{random}"), 0o700);
+
+        let first_stale = stale("0123456789ab");
+        let cache = ProcessDir::new(true);
+        let first = cache.get(base).unwrap();
+        check_private_dir(&first).expect("the folder was made");
+        let sweeper = cache.wait_for_sweep().expect("the first folder asked for started no sweep");
+        assert_ne!(sweeper, std::thread::current().id(), "the sweep ran on the caller's thread");
+        assert!(!there(&first_stale), "the first folder made did not sweep");
+        check_private_dir(&first).expect("the sweep took the process's own folder");
+
+        let later_stale = stale("fedcba987654");
+        assert_eq!(cache.get(base).unwrap(), first);
+        cache.remove();
+        let second = cache.get(base).unwrap();
+        assert_ne!(second, first);
+        assert!(cache.wait_for_sweep().is_none(), "a folder asked for after the first started a sweep");
+        assert!(there(&later_stale), "a folder made after the first swept again");
+
+        let quiet = ProcessDir::new(false);
+        quiet.get(base).unwrap();
+        assert!(quiet.wait_for_sweep().is_none(), "a cache made not to sweep started a sweep");
+        assert!(there(&later_stale), "a cache made not to sweep swept");
+
+        // The next process's cache: its first folder sweeps the stale one and
+        // keeps the live process's.
+        let next = ProcessDir::new(true);
+        let made = next.get(base).unwrap();
+        next.wait_for_sweep().expect("a new sweeping cache started no sweep");
+        assert!(!there(&later_stale), "a new sweeping cache did not sweep");
+        check_private_dir(&made).expect("and made its folder");
+        assert!(there(&second), "a live process's folder was swept");
     }
 }

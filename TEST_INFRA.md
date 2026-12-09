@@ -128,6 +128,17 @@ JS suites without them and those cases report `SKIPPED`, never `passed`. In CI
 they fail outright, because there `cargo test` always runs first and a missing
 fixture means the contract went unchecked.
 
+A targeted adversarial run with `CI=1` (`run-one.mjs`, or a runner that did
+not start with `cargo test`) therefore fails AH-00 when
+`tests/fixtures/agent-history.json` is missing. One cargo test writes it, so
+run that first instead of the whole `cargo test`:
+
+```
+cd src-tauri && cargo test --locked agent_history::contract_tests::dump_the_backends_answers_for_the_mock_contract_test
+```
+
+AH-00's failure message and the AH-01/AH-02 skip messages name this command.
+
 ## Skipped is not passed
 
 The harness (`tests/e2e/harness/testFramework.js`) has `skip(reason)`. A case
@@ -543,9 +554,11 @@ end, each with its teardown case.
   to a 40px terminal by the registry's `ensureGpuRenderer` (harness
   `gpu()`): the pixels come from a CDP `Page.captureScreenshot` decoded in
   the page (harness `inked()`), each cell's most common inked colour. On,
-  live off and on again, with the write count unchanged. Without the theme
-  re-assign and `clearTextureAtlas()` in the registry it fails, with bold
-  red drawn 204,0,0 against the plain red's 219,70,70; it skips, saying
+  live off and on again, with the write count unchanged, each read once
+  two screenshots agree. Without the theme re-assign in the registry it
+  fails, with bold red drawn 204,0,0 against the plain red's 219,70,70
+  (without only `clearTextureAtlas()` it passes in headless Chromium); it
+  skips, saying
   so, in a browser without WebGL2. Its own agent-browser session, without
   the variables that attach one to another browser; skips without
   agent-browser. README H28 is left for WKWebView and WebView2.
@@ -1225,10 +1238,634 @@ quitting) and [WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V85 (a
 release build with no console, `C:\Users\<name>` masked in both slash forms,
 the WebView2 version shown).
 
+### Backend and test stability (T-20261207-212239-9704)
+
+**Commands on the blocking pool.** `fs_read_dir`, `fs_search`,
+`fs_write_file`, `fs_delete_path` and `git_status` (src-tauri/src/commands/
+fs.rs) are `async fn` commands that run their body through
+`tauri::async_runtime::spawn_blocking`, as `fs_read_file` and
+`fs_read_image` already did. Before, `#[tauri::command(async)]` ran them on
+one of the async runtime's worker threads, which every other async command
+shares. Their IPC names, argument names, return types and refusals did not
+change. Only a panic inside the body (a `JoinError`) gives a new answer, the
+command's own error string: "Reading the folder stopped unexpectedly: …",
+"The search stopped unexpectedly: …", "Saving the file stopped
+unexpectedly: …", "The delete stopped unexpectedly: …" and "Reading the
+folder's git status stopped unexpectedly: …". None of them goes to stderr
+or the diagnostics ring, so `diagnostics_backend_sites` (DBS) pins no new
+site.
+
+- **`cargo test dispatch_tests`** in `src-tauri`.
+  `the_copy_and_the_listing_run_on_the_blocking_pool` lists the five names
+  beside the eight it had. Each name was turned back into
+  `#[tauri::command(async, …)] pub fn` with its old body, one at a time, and
+  each time the test failed with "<name> is gone, or no longer an async fn".
+- **`cargo test commands::fs`**.
+  `entry_tests::a_folder_is_listed_inside_the_open_folder_and_nowhere_else`
+  checks that `read_dir_in`, the helper `fs_read_dir` hands to the blocking
+  pool, confines paths exactly as `confined` did: a folder inside the open
+  folder is listed by a relative path, an absolute path or one through
+  `..`, and nested as deep as asked. A folder outside is refused, and so
+  is every path while no folder is open.
+- **ET-10** (`explorer_trash.test.js`) is retargeted. The reason is written
+  next to it: the signature is now `pub async fn fs_delete_path(state:
+  State<'_, AppState>, …)` and the body works on a clone of the workspace.
+  It still pins the same four parameters and the same flag that chooses
+  between the bin and the permanent delete with the same mover. It now
+  also pins the snake_case attribute and the `spawn_blocking` that holds
+  the branch. Two mutations were each shown to fail it: the old sync form,
+  and the bin branch calling `delete_in`.
+  - **CRLF (review RB1, run 9).** The first retarget put a literal `\n`
+    between the attribute and the signature, and this file's `read()`
+    does not normalise line endings. Windows checks the repo out with CRLF
+    (there is no `.gitattributes`, and the adversarial runner runs on
+    `windows-latest`), where that pin fails; the base pin used only `\s*`.
+    The line break is now `\r?\n`, and ET-10 holds both pins against an LF
+    and a CRLF copy of fs.rs made in memory, so the check does not depend
+    on how this checkout ended its lines. An in-memory check
+    (evidence-run9/et10-crlf-check.txt): the run-1 regex matches the LF copy
+    and not the CRLF copy; the new one matches both, and still rejects a
+    sync `fn` and a blank line between the attribute and the `fn`. With the
+    `\n` put back, ET-10 fails on "fs_delete_path pin, CRLF copy" in this
+    LF checkout. The other pins this task added or changed were checked for
+    the same mistake: none has a literal `\n` against unnormalised source
+    (main.rs's exit-arm test reads lines and trims them; the `fs.rs`
+    dispatch test reads line by line; DBS normalises CRLF before it scans,
+    and DCS is unchanged).
+
+**A known flake: SIGTRAP in `pty::locale`.** A `cargo test` run on macOS
+died once (2026-11-22) with `signal: 5, SIGTRAP`. The crash report showed
+the faulting thread in `locale_exists` → `newlocale` →
+`__time_load_locale`, where the allocator trapped. The next 17 runs
+passed. The likely cause is parallel test threads calling
+`newlocale`/`freelocale` at the same time, but that is not proven.
+`locale_exists` now holds a process-wide `Mutex` (`LOCALE_PROBE`) around
+those two calls, in product code. The app probes only during `lang_for`'s
+one-time setup, so the lock costs it nothing.
+
+- **`cargo test pty::locale`** in `src-tauri` ran 10 times in a row with
+  18/18 passing each time.
+  `a_probe_waits_while_another_one_holds_the_c_library` holds the lock
+  and starts `locale_exists("C")` on another thread, which reports when it
+  has started. The probe has not answered 300 ms later. After the lock is
+  released it answers `true`. With the lock taken out of `locale_exists`
+  the test fails (`left: Ok(true)`, `right: Err(Timeout)`). The 300 ms is
+  only how long the test watches. A held lock can never let the probe
+  answer, so a loaded machine cannot make the test fail.
+- What this cannot show: the SIGTRAP was seen once in 18 runs, so no number
+  of green runs proves it gone. The test shows only that two probes no
+  longer overlap. Code elsewhere in the process that calls `newlocale` on
+  its own thread (WebKit, say) does not take this lock.
+
+**Races and clocks in the Rust tests.** A test may wait for an event, but
+it may not bet on how fast the machine is. The rule used here: an upper
+time bound that only stands for "before the end" or "not forever" becomes
+an order or event check. A wait that is still needed becomes a hang guard
+(30 s, or the child's own end), which only turns a hang into a failure.
+Lower bounds stay, and so does a bound that is itself the property.
+
+- **`scrollback::tests::a_sweep_never_lands_in_the_middle_of_a_write`.**
+  The 40 writes could end before the sweeper thread first ran, and then
+  the test checked nothing. Now the sweeper signals its first finished
+  sweep on a channel and counts sweeps in an `AtomicU32`. The writes start
+  only after that signal and go on past the 40 until a whole sweep has
+  begun and ended among them. The writer also stops if the sweeper thread
+  has ended, so a failed sweeper is reported by the join instead of hanging
+  the test. A new premise checks that at least 2 sweeps ended during the
+  writes. Every old assertion stays. Ran 10 times in a row. With the lock
+  taken out of `retain_only`, the write fails and the test fails.
+- **`pty::flow_gate`**:
+  - `a_silent_page_is_given_the_far_mark_after_the_stall_…` had
+    `waited < 3 s`, and `a_word_from_the_page_ends_the_stall` slept 1.5 s
+    and then looked. Both only meant "the stall let go of the reader by
+    itself". That is now checked as an event under the hang guard, with
+    nothing acknowledged and the gate never closed. `waited >= 300 ms` (the
+    stall) stays.
+  - `while_every_window_is_minimised_…` had `< 1 s`, which only told the
+    250 ms poll apart from the 30 s stall. The stall is now beyond the hang
+    guard, so being let go at all is the poll's doing.
+  - Ran 10 times in a row. With the stall made 1000 times longer, the first
+    two tests fail at the guard. With the poll removed, the third does.
+  - Left as they are: the "still held" checks (`!is_finished()` after a
+    sleep). They are lower bounds. Load can only make them pass where they
+    should not; a loaded machine cannot turn them red.
+- **`pty::output_batch::tests::held_output_goes_by_its_deadline_…`** had
+  `< 1000 ms`, worded "sent by its deadline, not at the end". The end of the
+  stream is `drop(tx)`, after the receive, so output kept for the end can
+  never arrive there. The receive (under the hang guard) is the order
+  check. `>= 15 ms` stays. The deadline's value is pinned without a clock
+  by the `Batcher` tests. A sender made to wait an hour past the deadline
+  fails the test.
+- **`pty::manager::output_path_tests::a_sender_gone_never_holds_the_reader_again`**
+  had `< 2 s`, which stood for "not held for good". The only wait in that
+  pump is a hold, and `held <= 1` counts every hold. The pump now runs on
+  its own thread. The test checks that it drains to the end by itself;
+  under the hang guard, the gate is closed so the failure is reported.
+  With the stall disabled, the test fails.
+- **`commands::agent::tests::a_failing_cli_says_why_and_a_hanging_one_is_given_up_on`**
+  had `sleep 5` against `< 3 s`. "The deadline held" is an order: the call
+  gave up (the child was still running at the deadline) and returned
+  before the child would have ended by itself. The child is now `sleep 60`,
+  and its own end is the bound. With `kill_tree` waiting instead of
+  killing, the test fails at 60 s.
+
+**What the replaced upper bounds no longer catch (review RB3).** F5 asked
+for these replacements, and AC5 records each one, so they stay. The cost:
+the old bounds also caught a moderate slowdown, and the new checks do not.
+
+- `pty::flow_gate`: a stall that lets go of the reader at 10 times its
+  configured 300 ms (3 s) passes; the old `< 3 s` caught it. Only a stall
+  past the 30 s hang guard fails now.
+- `pty::output_batch`: an emitter that sends held output 2 s after its
+  16 ms-scale deadline passes; the old `< 1000 ms` caught it. The
+  `Batcher` unit tests pin the deadline's value, but not that
+  `run_emitter`'s `recv_timeout` uses it.
+- `commands::agent`: a `run_with_deadline` that gives up at 10 s instead
+  of 200 ms passes; the old `< 3 s` caught it, the child's 60 s does not.
+- The proofs recorded above are extreme mutations (a stall 1000 times
+  longer, an hour late, never killed). No moderate-scale mutation is
+  recorded, because these tests no longer claim to catch one.
+- `pty::manager`'s `held <= 1` still catches a reader held once per stall,
+  so that test lost nothing.
+
+A slowdown of this size is left to the performance runs and to review.
+Each test still proves that its event happens and keeps its lower bound.
+
+**Timing cases in the adversarial suites.** OP-25, MP-26 and MW-20 failed
+once in task C's run 8 at a load of about 25, then passed alone and in a
+second full run.
+
+- **MW-20.** The bound that failed was not the property. The warm-up
+  render ('# warm') was `too-complex` because the cold worker's start took
+  longer than the 1 s limit. The test assumed that a cold worker answers in
+  about 0.1 s. Now `nodeMarkdownWorker()` has a `ready` promise: the thread
+  posts `WORKER_READY` once its module has loaded, and the client's
+  listener never sees that message. MW-20 gives '# warm' and '# again' a
+  worker that has loaded, so the 1 s limit covers a parse only. The
+  `took >= 950 && took < 4000` bounds are the limit itself and stay, with
+  a comment. With a worker module that takes 1.5 s to load, the base test
+  fails with "the worker answers", as in run 8, and the new one passes.
+- **OP-25 and MP-26.** Here the budget is the property, so it stays.
+  OP-25: a hover runs on the window's thread at every mouse move, and
+  10 ms is its budget. MP-26: its name says "in under 2 s", and the worker
+  gives up at 5 s. What both measure is the code's own cost, the fastest
+  try. OP-25 already took the fastest of 3. It still takes at least 3 and
+  goes on, up to 20, while every try so far is over budget. MP-26 times
+  one try, as before, and only a try over 2 s is made again, up to 3 in
+  all. Every try is in the message. Another process taking the CPU only
+  adds to a try. Code whose own cost is over the budget is over it every
+  time: with a 12 ms hover OP-25 fails ("12.1 ms"), and with a 2.1 s bound
+  MP-26 fails ("2121 ms, 2118 ms, 2118 ms").
+
+**State one suite leaves for the next.** Every adversarial file runs in one
+process, so the stores are shared. ASM-22 (agent_sessions_menus) and AT-25
+(attention) passed in the full runner but failed when certain files ran
+shortly before them, as targeted runs do. Both causes were state a test file
+left behind, not product code:
+
+- **ASM-22: an editor leaf.** A case that places files leaves an editor leaf
+  above the terminals. When the terminal store is still initialised, the next
+  suite keeps that layout. ASM-22 takes the first leaf of the group on
+  screen as a terminal pane, splits it and makes it active, so its setup check
+  "the other pane is the active one" failed. Run one at a time before
+  agent_sessions_menus, seven files made ASM-22 fail: control_dispatcher,
+  editor_preview_tabs, workbench_editors, workbench_drag,
+  workbench_prompts_mounted, workbench_active and workbench_layout. Each now
+  calls `clearEditorLeaves()` (the store's own action, which
+  workbench_restore's teardown already used) in its teardown, and then
+  asserts that no editor leaf is left. control_dispatcher does it in
+  `withEditors` and checks in CD-99, because its `teardown()` runs in a
+  `finally`, where an assertion could hide the case's own error.
+  In the six teardowns the leaves are read right after
+  `clearEditorLeaves()` and asserted at the very end, after `dispose()`,
+  `resetSettings()` and the `localStorage` restore (review RB4, run 9):
+  asserted where they were read, a failure skipped those restores and
+  spread into later suites. workbench_editors' view check is read after its
+  restore and asserted last in the same way. With `clearEditorLeaves()`
+  taken out again, editor_preview_tabs fails 34 cases and workbench_editors
+  9, each on "teardown: no editor leaf is left for the next suite"; with
+  the view restore taken out, WE-11 fails on "the views are where the case
+  found them" (evidence-run9, M12 to M14).
+- **AT-25: the Terminal view moved.** WE-11 (workbench_editors) moves Search
+  to the bottom panel and the Terminal view to the right side bar.
+  `viewLocations`, `chosenViews` and the region flags are not settings, so
+  `resetSettings()` left them as they were. AT-25 then showed the Terminal
+  view on the right, and the bottom panel it checks stayed hidden.
+  workbench_editors now takes the view layout in `setUp`, puts it back in
+  `teardown` and asserts it.
+- **Still left behind, harmless today.** Eight more files leave an editor
+  leaf: editor_tab_reorder, editor_models, editor_read_failures,
+  editor_unsaved, editor_session_restore, editor_windows_paths,
+  project_commands_store and unsaved_guard. Each leaves the store
+  uninitialised, so the next `init()` builds a fresh layout, and ASM-22
+  passed after each of them. activity_bar leaves a moved view, but never
+  the Terminal view.
+- **How to find such a leak.** Run the suspect file and then the failing
+  file alone with `run-one.mjs`. Add a probe file, outside the repo, between
+  them that prints the store. Every file that leaves a store as it should
+  not is a candidate. The fix goes in that file's teardown, never in the
+  order of the runner.
+
+**BH-05 waits for a settled drawing, and its checks change nothing.**
+`bold_bright_colors_headless.test.js` reads the WebGL renderer's colours from
+screenshots. It used to take one after a fixed wait (the harness's `settle`:
+two frames and 300 ms), which could catch a redraw half done on a loaded
+machine.
+
+- **Polling.** `inkedRow` takes screenshots a frame apart (`settle` is now
+  that one frame wait) and decodes each one until two in a row agree: every
+  letter (B, r, b) drawn on at least 20 pixels, each in the same colour as
+  the reading before. After 15 s (`SETTLE_DEADLINE_MS`) it fails and shows
+  the last two readings. A letter that was never drawn fails with the old
+  message, "the WebGL renderer drew no B". A drawing that never settles fails
+  with "did not settle". On this machine the row settles after two or three
+  screenshots. What settles is then checked against the colours, as before,
+  so a redraw that settles on the wrong colour still fails.
+- **The probe has no side effects.** `gpu()` in the harness used to call
+  `getContext('webgl2')` on every canvas in `.xterm-screen`. There are two
+  such canvases, and on one without a context that call creates one. Now
+  the WebGL canvas is the one the addon made. It is found through
+  `webglInternals` (src/lib/webglLifecycle.js), the app's one reader of
+  addon-webgl's private fields. That reader takes `WebglAddon._renderer._gl`
+  (addon-webgl 0.19), and the context's own `canvas` is the canvas. It must
+  be one of the screen's canvases, and its context must be a live WebGL2
+  one. If an addon upgrade renames those fields, `webgl2Canvas` comes back
+  false and BH-05 fails; it does not pass unchecked. The availability probe's
+  throwaway context is lost on purpose (`WEBGL_lose_context`), and BH-05
+  checks that (`probeReleased`).
+- **Mutation runs** (evidence-run4). Each mutation was undone afterwards
+  and the md5 checked.
+  - The registry without its theme re-assign: BH-05 fails, "turned off
+    live: B is not drawn in the palette red the plain r gets (B 204,0,0,
+    r 219,70,70, b 239,41,41)".
+  - The option not set on live terminals: BH-04 and BH-05 fail.
+  - The decoder made never to settle: "did not settle within 15000 ms (231
+    screenshots)", with the two readings.
+  - B drawn on 3 pixels: "drew no B".
+  - The addon canvas not found: "no WebGL2 canvas in .xterm-screen".
+  - The probe's context kept: "the WebGL2 probe kept its throwaway context".
+  - Without only `clearTextureAtlas()` in the registry, BH-05 passes in
+    headless Chromium. It passed that way before this change as well (two
+    control runs with the base test and harness), so this rewrite did not
+    lose that check. The theme re-assign alone already redraws there.
+- BH-01 to BH-05 passed 6 times in a row alone.
+
+**The headless browser start holds up under load (RV-01).** RV-01 failed
+once in task C's test run at a load of about 25, with "agent-browser could
+not start: spawnSync agent-browser ETIMEDOUT" after 40 s. The `open` and then
+teardown's `close` each spent their 20 s. That session's daemon (pid 55318,
+session `reveal-links-headless-53390`, started 18:06:03, two minutes into
+that run) was still running the next morning. Its Chrome was stuck at launch,
+with two processes and 0.08 s of CPU. A longer wait would not have saved
+that start. A new session, with a new daemon and a new Chrome, does.
+`openHarness` (tests/adversarial/headless_browser.js) now starts the browser
+through `startWithRetries` with `START_LIMITS`:
+
+- **At most 3 attempts, each in a fresh session.** The first attempt uses the
+  caller's session, or `<prefix>-<pid>` when it gave none. Later ones use
+  `<session>-retry<k>`, or `<prefix>-<pid>-retry<k>` when the caller gave
+  none. (Until run 9 the first attempt without a caller's session took the
+  name agent-browser gives the worktree, which two runs in one worktree
+  share, so one run's daemon stop could reach the other's daemon: review
+  R2. Every caller that passes a session builds it from `process.pid`.) A start that works the first time is exactly what it was. A
+  retry prints one line to stderr ("the browser started on attempt 2, …,
+  after: …"). `openHarness` returns `session`, the name the page is in;
+  `tests/perf/hidden-memory.js` now uses it instead of the name it asked
+  for.
+- **One budget.** The whole start, retries and teardowns included, has
+  60 s. A new attempt begins only if at least 15 s of it are left. Every
+  agent-browser and CDP call is cut to what is left: `open` gets at most
+  25 s (it launches the daemon and Chrome, 0.8 s on an idle machine), the
+  other calls 20 s as before, and `close` 10 s. Once the budget is spent a
+  call still gets 1 s (`MIN_CALL_MS`), and only the last attempt can run
+  past the deadline: a new attempt needs 15 s left. HBS-10 adds up the
+  worst case from the values headless_browser.js exports (`VITE_MS`,
+  `READY_MS`, `PS_MS`, `MIN_CALL_MS`, `START_LIMITS`; review RB5, run 9):
+  the vite server's 20 s, the 60 s budget, 1 s for each of the 6 calls an
+  attempt makes past the deadline (counted by running the attempt itself),
+  a close and `ps` (15 s) and the page's 15 s to get ready, 116 s, inside
+  the runner's 120 s per case. Not counted, so not covered: the vite poll's
+  last request (up to 2 s past its budget), a CDP call that hangs to its own
+  15 s at the end of the readiness wait, the `platform` reload, and the
+  case body, which shares the runner's 120 s.
+- **A failed attempt is torn down.** First its session is closed. If
+  `close` does not answer, the session's daemon is sent SIGTERM directly
+  (`stopSessionDaemon`), and on SIGTERM it closes its Chrome. This uses an
+  agent-browser 0.34 internal: the daemon keeps its pid in
+  `~/.agent-browser/<session>.pid`. The signal is sent only when all of
+  these hold: the session is one this process named (`namedByThisProcess`:
+  this process's pid is one of the name's dash-separated parts; checked
+  before any file is read, run 9, R2); the file was written
+  no earlier than that attempt (1 s allowed); the pid is alive; and `ps`
+  shows it is agent-browser. The final teardown does the same.
+- **A real failure still fails.** When no attempt starts, the error is
+  `BrowserUnavailable` "agent-browser could not start: attempt 1 of 3
+  (session …): … [closed]; attempt 2 of 3 …", on one line. RV-01 does not
+  catch it, so RV-01 fails, with or without CI. Suites that skip on
+  `BrowserUnavailable` skip, as before.
+- **The `--version` probe.** `HEADLESS_AVAILABLE` now gives it 20 s (was
+  10 s). A probe that runs out of time found the program, so it counts as
+  installed (`installedFrom`). Before, a slow probe made every headless
+  case skip as "agent-browser is not installed", even under CI.
+- **`headless_browser_start.test.js` (HBS-01 to HBS-13)** checks this logic
+  with stand-ins for agent-browser, the clock and `ps`, so CI runs it
+  without a browser: the retry, the fresh names, what is released and
+  when, the budget, the error that names every attempt, the guards before a
+  daemon is signalled, the probe, and that the limits fit the runner.
+  - **HBS-11 to HBS-13 run `openHarness` itself** (review RB2, run 9). Its
+    start is `startBrowser`: `browserAttempt` (one attempt, every call cut
+    by `left()`) under `startWithRetries`. `openHarness` takes a `driver`
+    option, used only by these cases, that puts stand-ins in place of
+    agent-browser, the CDP socket, the sender and the start's clock; the
+    page is served on a real local port through `serve`. HBS-11: a first
+    start whose `wait` hangs is released and the page opens in
+    `<prefix>-<pid>-retry2`; each call of the second attempt gets exactly
+    what was left of the budget (`open`, `wait` and `get cdp-url` are cut);
+    teardown closes the page's session and socket once. HBS-12: an attempt
+    that fails after its socket opened (no page of the harness's url)
+    closes that socket. HBS-13: a browser that never starts makes
+    `openHarness` reject with `BrowserUnavailable`; each session is closed
+    once, and teardown closes none again.
+  - Mutations (run 9, in place, md5 restored; evidence-run9,
+    `mutate_run9.py`):
+
+    | mutation | fails |
+    | --- | --- |
+    | `openHarness` back to a single try (the driver kept) | HBS-11, 12, 13 |
+    | `startBrowser` given `attempts: 1` | HBS-11, 12, 13 |
+    | `left()` no longer cuts calls to the budget | HBS-10, 11 |
+    | a failed attempt keeps its socket | HBS-12 |
+    | teardown closes a session after a failed start | HBS-13 |
+    | attempt 1 unnamed again (the worktree name) | HBS-03, 05, 11, 12, 13 |
+    | no ownership check before the signal | HBS-07 |
+    | ownership by substring (`19` taken for pid 9) | HBS-05, 07 |
+    | `READY_MS` 20 s | HBS-10 |
+    | `MIN_CALL_MS` 2 s | HBS-10 |
+- **Shown with a stand-in agent-browser** first on PATH (evidence-run4,
+  `fake-ab/` and `rv_proof.sh`). For each "old" run, the base bytes of
+  headless_browser.js were put back for that run, and afterwards the new
+  bytes were written back and the md5 checked.
+
+  | stand-in | old code | new code |
+  | --- | --- | --- |
+  | first `open` fails | RV-01 fails at once | 13/13; started on attempt 2 |
+  | first `open` hangs (its daemon starting), and its `close` hangs too | RV-01 fails after 40 s with `spawnSync agent-browser ETIMEDOUT`, the flake's own message; the session's daemon and Chrome are left running | 13/13; attempt 1's daemon got SIGTERM; no session or browser left |
+  | every `open` fails | — | RV-01 fails, naming all 3 attempts |
+  | `--version` hangs | all 13 skipped as "not installed", exit 0 under CI=1 | 13/13 |
+
+  Every suite that uses the starter passed once with the new code against
+  the real browser, with no retry needed: reveal_links, ime_composition,
+  split_lock, editor_models, prompt_marks, webgl_hidden_release,
+  terminal_right_click, preview, workbench_drag, workbench_focus,
+  claude_startup, output_path, wheel, osc8_file_links and
+  bold_bright_colors (all `*_headless`).
+- **Not changed:** `mouse_reporting_headless.test.js` has its own copy of
+  the plumbing (20 s per call, no retry).
+
+**The shell-integration folder is removed, and stale ones are swept.**
+Every NexTerm process, and every `cargo test` run, made a
+`nexterm-<uid>-<pid>-<random>` folder in the temp directory
+(`%TEMP%\nexterm-<pid>` on Windows) for the shells' rc files, and nothing
+removed it. A Mac that runs these suites had more than 400. Now
+`shell_integration::remove_process_dir()` removes the process's own folder
+from main.rs's `RunEvent::Exit`, and empties the cache, so a shell started
+later gets a new folder. On macOS and Linux, the first time a process asks
+for its folder, `ProcessDir::get` starts a sweep of the folders of dead
+processes (`sweep_stale`) on a thread of its own, before it takes its lock
+(run 8, R3: it used to run inside `make_process_dir`, under the lock, on
+`pty_spawn`'s tokio worker; the sweep never takes a folder named for its
+own pid, so it can run beside the mkdir). A folder goes only if all of these hold: its name is
+exactly `nexterm-<own uid>-<pid>-<12 lowercase hex>`; the pid is not the
+process's own; `kill(pid, 0)` says ESRCH (EPERM counts as alive); and
+`symlink_metadata` shows a real directory owned by the uid, with mode 0700
+exactly. Windows keeps exit-only removal. Nothing goes to stderr, so
+diagnostics_backend_sites pins no new site. All tests are in
+`cargo test pty::shell_integration`:
+
+- **`cargo test` never sweeps the real temp directory.** The process-wide
+  cache is `ProcessDir::new(!cfg!(test))`. Each test that sweeps makes its
+  own `ProcessDir`, or calls `sweep_stale` directly, on a private folder it
+  makes under a `Scratch` guard. A `cargo test` run still leaves its own one
+  folder, as before; the next NexTerm start sweeps it (AC12 allows one per
+  run). Ten runs of `cargo test shell_integration` raised the count of
+  `nexterm-*` in $TMPDIR by exactly ten.
+- **AC10:** `the_process_folder_is_removed_with_everything_in_it` removes a
+  `make_process_dir` folder with an rc file in it, and then does the same
+  through the cache: the folder is removed, forgotten, and made anew.
+  `only_a_real_private_folder_is_removed` checks the refusals: a symlink
+  (the link and its target stay) and a folder others can enter.
+  `the_exit_event_removes_the_process_folder` reads main.rs's Exit arm, as
+  power.rs's `the_quit_path_calls_release` does. The Windows variant,
+  `on_windows_the_process_folder_is_removed_with_everything_in_it`, runs
+  only on Windows.
+- **AC11:** `the_sweep_removes_only_folders_of_dead_processes_of_this_user`
+  takes the dead pid from a child it reaped, and checks with `kill` that no
+  process has it. These are removed: two folders named for that pid. These
+  stay: folders for the test's own pid, its parent's, and pid 1 (EPERM); a
+  symlink with a matching name, and its target outside the swept folder; a
+  file with a matching name; 16 names that are not exactly the pattern
+  (no random part, 11 or 13 digits, capitals, a non-hex digit, a suffix, a
+  leading zero, a sign, pid 0, pids beyond `pid_t` and `u32`, another uid,
+  other prefixes); modes 0750, 0711, 01700 and 0500; and a matching folder
+  outside the swept one. The sweep runs twice.
+  `the_sweep_keeps_another_users_folder_and_its_own` sweeps as if it were
+  another uid, to check the owner rule: no test can make a folder that
+  another user owns without root. It also sweeps as if the dead pid were
+  its own. `only_the_first_folder_a_process_makes_sweeps` checks that
+  only the first folder asked for starts a sweep, on a thread that is not
+  the caller's (the test joins it through `ProcessDir::wait_for_sweep`, a
+  test-only method, so it waits for no clock), that later folders and a
+  cache made not to sweep start none, and that the next sweeping cache
+  sweeps a stale folder and keeps a live one. Until run 8 it checked that
+  `make_process_dir` swept before its mkdir; that function no longer
+  sweeps (R3).
+- **The pid-namespace caveat (R4) has no test.** `kill(pid, 0)` only sees
+  the processes of its own pid namespace on its own machine, so a live
+  NexTerm in another namespace that shares `/tmp`, or on another machine
+  sharing a network `$TMPDIR`, looks dead. No test here can make a second
+  pid namespace; the comment on `sweep_stale` and the README paragraph
+  say what happens (that NexTerm makes a new folder at its next shell).
+- **Mutations** (evidence-run5, `mutate_p6.py`, md5 restored after each).
+  Each one fails the test named:
+  a random part of 11 to 13 digits, a leading zero, or the uid in the name
+  ignored (AC11 test); liveness never alive; EPERM counted as dead;
+  `metadata` in place of `symlink_metadata`; the owner check gone (sweep-as
+  test); owner-only in place of exactly 0700, or special bits ignored; the
+  own-pid skip gone (sweep-as test); a sweep on every folder made, or
+  `make_process_dir` not sweeping (sweep-once test); `remove` keeping the
+  cache, or `remove_dir_of` without its check (AC10 tests); the Exit
+  arm's call moved to start-up or commented out (source test); `Scratch`
+  keeping its folder on a panic (`a_scratch_folder_goes_when_its_test_fails`).
+- **The real-zsh tests start zsh with `-d`** (NO_GLOBAL_RCS), as d660710 did
+  for manager.rs's quiet-start test: Ubuntu's /etc/zsh/zshrc runs
+  compinit, which can stop to ask about insecure directories.
+  `real_zsh_emits_markers_around_a_command` and
+  `real_zsh_reads_each_user_file_once_in_order` pass it. Only
+  `real_zsh_on_macos_gets_the_login_path` reads the system files (macOS
+  only), because it checks that /etc/zprofile's path_helper runs: with
+  `-d` it failed, "/etc/zprofile never ran" (evidence-run5,
+  `zsh-d-unconditional.log`).
+- **zsh gives ZDOTDIR back at the end of start-up (run 8, R1, the human's
+  decision).** Removing the folder broke every zsh started later by a
+  process that outlived NexTerm (a tmux server, an editor, a daemon): the
+  generated files left `ZDOTDIR` pointing into the folder, and such a zsh
+  read none of the user's files once the folder was gone. Now the last
+  generated file zsh reads (.zlogin for a login shell, .zshrc otherwise,
+  .zshenv for `-c` without `-l` or when the user's .zshenv unsets RCS)
+  gives `ZDOTDIR` back and unsets `NEXTERM_ZDOTDIR`,
+  `NEXTERM_USER_ZDOTDIR` and `NEXTERM_ORIGINAL_ZDOTDIR`. What it gives
+  back is `NEXTERM_ORIGINAL_ZDOTDIR`, the ZDOTDIR NexTerm was started with
+  (Rust's `zsh_env`), or, when the user's own .zshenv points ZDOTDIR
+  elsewhere, that value, as in any other terminal; with neither, ZDOTDIR is
+  unset. A nested `zsh` therefore gets no hooks (README). Tests, all with
+  `zsh -d`, a fake HOME and user ZDOTDIRs under a `Scratch` folder (never
+  the user's files), and the generated files written by `write_zsh_files`
+  into that folder:
+  - `after_start_up_zsh_gives_zdotdir_back_and_names_nexterms_folder_nowhere`
+    runs nine ways of starting zsh (login or not, ZDOTDIR received or not,
+    ~/.zshenv pointing ZDOTDIR elsewhere, `-c` with and without `-l`,
+    ~/.zshenv unsetting RCS). In each, `env` started by the shell after
+    start-up writes its environment to a file. `ZDOTDIR` is the expected
+    folder or absent, no value names the generated folder, and none of the
+    three NEXTERM_ variables is there. Where the hooks are in, the C, D and
+    A markers come out and `HISTFILE` is `<user folder>/.zsh_history`. A
+    login shell reads the user's own `.zlogout` as it exits.
+  - `a_zsh_started_after_nexterms_folder_is_gone_reads_the_users_files`
+    takes that environment, removes the test's generated folder, and starts
+    `zsh -d -i -c` with exactly that environment: it reads the user's
+    `.zshenv` and `.zshrc` from the expected folder (the RCS case is left
+    out: there the user's own .zshenv stops every zsh).
+  - `zsh_is_given_the_zdotdir_nexterm_was_started_with_to_give_back`
+    checks `zsh_env`: a received ZDOTDIR is given back; none, or an empty
+    one, gives back nothing, and the user's files are in HOME.
+  - `a_child_of_bash_inherits_nothing_that_names_nexterms_folder`: bash
+    gets the rcfile as an argument, so `env` started by a login and a
+    non-login bash shows nothing inside the process folder. pwsh gets its
+    script as an argument too; cmd's `PROMPT` names no file. Nothing else
+    needed changing.
+  - `run_real_zsh` passes an empty `NEXTERM_ORIGINAL_ZDOTDIR`, so the
+    existing real-zsh tests do not depend on a ZDOTDIR in the developer's
+    own environment.
+- **Run 8 mutations** (evidence-run8, `mutate_run8.py`, md5 restored after
+  each). Each fails the tests named: the restore made a no-op (both R1
+  real-zsh tests); HOME given back in place of an unset ZDOTDIR (nine-ways
+  test); the ZDOTDIR the user's .zshenv set not kept (both); no restore at
+  the end of .zshrc, of .zlogin, or in .zshenv (both, each); the three
+  variables kept (nine-ways test); Rust giving HOME to give back (nine-ways
+  test and `zsh_is_given_…`); the HISTFILE fix gone (nine-ways test); the
+  first sweep run inline on the caller, a sweep on every `get`, or a sweep
+  thread that sweeps nothing (sweep-once test).
+- **This file's scratch folders** (`nexterm-si-home`, `-zsh-home`,
+  `-bash-home`, `-gitbash`, `-private`, `-names`, `-zdotdir`,
+  `-zdotdir-gone` and the new ones) are removed by a `Scratch` Drop guard,
+  so a failing assertion no longer leaves them behind.
+
+**A failing Rust test leaves no scratch folder behind.** Each Rust test
+that needs files makes a folder of its own in the temp directory, named for
+the test and the process (`nexterm-<tag>-<pid>`), because cargo runs the
+tests in parallel. The helpers returned a bare `PathBuf` and each test
+removed its folder as its last step, so a failing assertion skipped that
+step and every failed run left folders behind. Now one shared guard,
+`Scratch` in src-tauri/src/test_scratch.rs (a test-only module: the file
+carries `#![cfg(test)]`, and main.rs declares it without a cfg, so the
+source scans in fs/git.rs and diagnostics_backend_sites need no exception),
+removes the folder in `Drop`, which also runs while a panic unwinds:
+
+- **What it removes.** Exactly the one path it made, `<temp>/<name>`, with
+  `remove_dir_all`, which removes a link as a link. The name must be one
+  plain path component (no `..`, no separator, not absolute, not empty, not
+  `.`), checked before anything is removed. Never a pattern and never a
+  parent.
+- **Path, spelling and freshness are kept.** `Scratch::new(name)` clears
+  what a killed run left and makes the folder, as the helpers did.
+  `Scratch::canonical(name)` is seen through `dunce::canonicalize`, as the
+  helpers that returned an open folder's spelling were.
+  `Scratch::at(name)` clears but does not make, for the tests that make the
+  folder themselves. `seen_as(path)` keeps the guard and hands the test a
+  path inside the folder, or the spelling a helper made of it (`set_root`'s
+  answer, fs/mod.rs's `canonical()`). The guard dereferences to that path
+  (`&PathBuf`) and compares and prints as it, so the tests' `dir.join(..)`,
+  `&dir` and `assert_eq!(.., dir)` did not change.
+- **Where.** fs/project_commands.rs (`nexterm-projcmd`),
+  fs/external_editor.rs (`-xe`), fs/preview.rs (`-preview`), fs/mod.rs
+  (`-smallfile`, `-confine`, `-open-folder`, `-outside`, `-read`,
+  `-rename`, `-copy`, `-off-machine`, `-off-chain`, `-rooted`, and the
+  `nexterm_test_crud_`, `nexterm_test_tree_` and `nexterm_contract_`
+  folders), fs/git.rs (`-branch`, `-git`), commands/fs.rs (`-entry`,
+  `-entry-outside`, `-bin`, `-open-root`), claude_conversations.rs
+  (`-claude-conversations`), power.rs, fs/reveal.rs, fs/watcher.rs,
+  fs/search.rs, fs/trash.rs (`-bin-size`, `-trash-entry`), the ten
+  inline folders of commands/agent.rs, pty/manager.rs (`-output-path`,
+  `-quiet-start`), commands/clipboard.rs, and control/mod.rs's two inline
+  `nxc-cli` and `nxc-inst-cli` folders. shell_integration.rs's own guard
+  (run 5) is now this one. Already guarded, and left as they were:
+  scrollback.rs and agent_history.rs (their guards also release the
+  module's claims), control's socket folders (`nxc-<tag>`, `nxc-cli-<tag>`),
+  the cli crate's `TempDir`, and manager.rs's `Probe` file.
+- **Tests,** in `cargo test test_scratch`:
+  `a_scratch_folder_goes_when_its_test_fails` panics inside each kind of
+  guard (`at`, `new`, `canonical`, `seen_as`) under `catch_unwind` and
+  checks that the folder is gone. `a_scratch_folder_is_fresh_and_spelled_as_asked`
+  covers freshness and spelling. `a_scratch_folder_takes_nothing_but_itself`
+  keeps a folder whose name only starts the same, the target of a link
+  inside, and the target of a link at the path. `a_scratch_name_is_one_plain_component`
+  checks the names that would reach the temp directory or its parent on
+  the rule alone, so a broken rule cannot make the test remove either.
+- **Mutations** (evidence-run6, `mutate_p7.py`, run with TMPDIR set to a
+  private folder reached through the `/tmp` link, md5 restored after each).
+  Each fails the test named: `Drop` removing nothing (the panic tests here
+  and in shell_integration, and two more); `Drop` removing the path seen
+  instead of the folder made (panic test, `seen_as`); `at` without its name
+  check, or the rule accepting `..` and a separator (name test); `at` not
+  clearing a killed run's leftovers, or `canonical` not canonical
+  (freshness test).
+- **AC12.** Two full `cargo test --locked` runs in src-tauri raised the
+  count of `nexterm-*` in $TMPDIR by one each: the run's own
+  shell-integration process folder, which the next NexTerm start sweeps.
+  No `nexterm-projcmd`, `-xe`, `-preview`, `-smallfile`, `-branch`,
+  `-entry`, `-claude-conversations` or `-si` folder was left. The cli
+  crate's tests left nothing.
+
+**Clippy is clean, warnings denied.** main.rs carries `#![deny(warnings)]`,
+so under clippy every lint is an error. These four exit 0, in `src-tauri`
+and in `src-tauri/cli`:
+
+```
+cargo +1.99.1 clippy --locked --all-targets -- -D warnings   # the toolchain CI's build job pins
+cargo clippy --locked --all-targets -- -D warnings           # the default toolchain (1.97.1 here)
+```
+
+CI does not run clippy, so run both before a change lands. The cli crate
+was already clean. The app had 24 findings (9 in product code, 15 in tests),
+all older than this task; each was fixed without a change in behaviour:
+`sort_by_key` with `Reverse` for a descending `sort_by` (both sorts are
+stable, so ties keep their order), `is_none_or` for `map_or(true, …)`,
+`is_multiple_of`, `Default` for the app's close gate, `assert!` for
+`assert_eq!(…, true/false)`, a `const` block for an assertion on a constant,
+`\u{0}1` for the octal-looking `\01` (the same two characters), a string for
+a `format!` with no arguments, an array for a `vec!`, `slice::from_ref`, a
+slice for an index loop, and a type alias in a test. `PtyManager::spawn`
+now takes a `SpawnRequest` instead of seven arguments; `pty_spawn` is its
+only caller, and every value goes through unchanged. Two `#[allow]`s remain,
+each with its reason on the line above:
+
+- `too_many_arguments` on `pty_spawn` (commands/pty.rs). Tauri takes each
+  argument from the IPC call by name, so one struct would change what the
+  page sends.
+- `join_absolute_paths` on `a_name_that_starts_with_a_backslash_is_trashed_as_itself`
+  (commands/fs.rs, unix only). On unix `\..` is one relative name, which is
+  what that test is about; the lint reads `\` as a root on every platform.
+
+A new lint from a newer toolchain is fixed in the code the same way. An
+`#[allow]` is only for a line the lint misreads, with its reason next to it.
+
 ## Adding a test
 
 Write the test first and **watch it fail**. A test added after the fix, that
 has never been red, has not been shown to test anything.
+
+A Rust test that needs a folder in the temp directory takes a
+`crate::test_scratch::Scratch`, so a failing run leaves nothing behind.
 
 Then mutate: undo the fix, or break one rule of the thing under test, and
 check that the covering case turns red. Every case in the adversarial suite

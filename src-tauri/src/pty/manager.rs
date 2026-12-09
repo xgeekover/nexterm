@@ -609,6 +609,17 @@ fn set_session_env(cmd: &mut CommandBuilder, control: Option<&SessionEnv>, claud
     }
 }
 
+/// What `pty_spawn` asks `PtyManager::spawn` for. One value rather than seven
+/// arguments, so the size and the two flags are named where they are passed.
+pub struct SpawnRequest {
+    pub cols: u16,
+    pub rows: u16,
+    pub cwd: Option<String>,
+    pub shell: Option<String>,
+    pub claude_normal_screen: bool,
+    pub auto_typed: bool,
+}
+
 pub struct PtyManager {
     sessions: Arc<Mutex<HashMap<String, Arc<PtySession>>>>,
     counter: AtomicU64,
@@ -779,16 +790,8 @@ impl PtyManager {
         None
     }
 
-    pub fn spawn(
-        &self,
-        app_handle: AppHandle,
-        cols: u16,
-        rows: u16,
-        cwd: Option<String>,
-        shell: Option<String>,
-        claude_normal_screen: bool,
-        auto_typed: bool,
-    ) -> Result<PtySessionInfo, String> {
+    pub fn spawn(&self, app_handle: AppHandle, request: SpawnRequest) -> Result<PtySessionInfo, String> {
+        let SpawnRequest { cols, rows, cwd, shell, claude_normal_screen, auto_typed } = request;
         let session_id = format!("pty-{}", self.counter.fetch_add(1, Ordering::SeqCst));
         let shell_path = Self::resolve_shell(shell.as_deref());
 
@@ -1479,7 +1482,7 @@ mod tests {
         assert_eq!(manager.list_sessions().len(), 3);
         let [token_a, token_b, token_c] = [&a, &b, &c].map(|id| control.token_for_test(id));
 
-        let reaped = manager.retain_only(&[b.clone()]);
+        let reaped = manager.retain_only(std::slice::from_ref(&b));
         assert_eq!(reaped, 2, "it reports how many it killed");
         // A reaped session's token is no longer good; a kept one's is.
         assert!(!control.knows(&token_a) && !control.knows(&token_c));
@@ -3078,10 +3081,32 @@ mod output_path_tests {
         flow.sent(4096 + 4096); // stranded in the dead sender's queue
         let (outgoing, queued) = mpsc::channel::<Outgoing>();
         drop(queued);
-        let mut source = std::io::Cursor::new(vec![b'x'; 1024 * 1024]);
+        const SIZE: usize = 1024 * 1024;
+        let pump = {
+            let flow = flow.clone();
+            std::thread::spawn(move || {
+                let mut source = std::io::Cursor::new(vec![b'x'; SIZE]);
+                let held = pump_output(&mut source, &flow, &mut None, || {}, &outgoing, &mut unanswered());
+                (held, source.position())
+            })
+        };
+        // Checked: the reader drains to the end by itself, held once at most.
+        // It was `< 2 s`, which stood for "not held for good": the only wait
+        // in this pump is a hold, and every hold is counted. That bound a
+        // loaded machine could cross (task D, T-20261207-212239-9704); the
+        // guard below only turns a reader held for good into a failure (the
+        // gate is closed then, so that it is reported, not hung on).
         let started = std::time::Instant::now();
-        let held = pump_output(&mut source, &flow, &mut None, || {}, &outgoing, &mut unanswered());
-        assert!(started.elapsed() < Duration::from_secs(2), "drained in {:?}", started.elapsed());
+        while !pump.is_finished() && started.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let drained = pump.is_finished();
+        if !drained {
+            flow.close();
+        }
+        let (held, read) = pump.join().expect("the reader");
+        assert!(drained, "the reader was held for good with its sender gone ({:?})", started.elapsed());
+        assert_eq!(read, SIZE as u64, "drained to the end");
         assert!(held <= 1, "held {held} times: once at most, before it knew");
     }
 
@@ -3098,7 +3123,8 @@ mod output_path_tests {
         // does: the half goes out as it is, never held for ever.
         printed.extend_from_slice(&"한".as_bytes()[..2]);
         let expected = format!("{expected}\u{FFFD}");
-        let dir = std::env::temp_dir().join(format!("nexterm-output-path-{}", std::process::id()));
+        // Removed when the test ends, a failing one too.
+        let dir = crate::test_scratch::Scratch::at(format!("nexterm-output-path-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let file = dir.join("printed.bin");
         std::fs::write(&file, &printed).expect("write the output");
@@ -3756,8 +3782,8 @@ fi
             eprintln!("/bin/zsh not installed; skipping the quiet-start repro");
             return;
         }
-        let root = std::env::temp_dir().join(format!("nexterm-quiet-start-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
-        fs::create_dir_all(&root).unwrap();
+        // Removed when the test ends, a failing one too.
+        let root = crate::test_scratch::Scratch::new(format!("nexterm-quiet-start-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
         let without = run(false, &root);
         let with = run(true, &root);
         let _ = fs::remove_dir_all(&root);

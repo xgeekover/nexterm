@@ -405,7 +405,8 @@ mod tests {
         use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString, NSPasteboardWriting};
         use objc2_foundation::{NSArray, NSString, NSURL};
 
-        let dir = std::env::temp_dir().join(format!("nexterm-clipboard-files-{}", std::process::id()));
+        // Removed when the test ends, a failing one too.
+        let dir = crate::test_scratch::Scratch::at(format!("nexterm-clipboard-files-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a directory of the test's own");
         // A space, and Hangul decomposed into jamo (NFD), as Finder names it.
         let names = ["a b.txt", "\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF}.txt"];

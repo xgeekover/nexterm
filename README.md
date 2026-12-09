@@ -773,6 +773,55 @@ reading what its program prints, and it gets a new renderer the moment it is
 shown again, at the same size. Showing it within the 5 minutes starts the
 count again. This is always on, with no setting.
 
+**Where the shell integration's files go, and when they go away.** For zsh
+and bash, NexTerm writes small rc files that read yours first and then add
+its hooks; PowerShell gets a script. They are kept in a folder of the
+running NexTerm's own in the temp directory. On macOS and Linux that is
+`nexterm-<uid>-<pid>-<random>` in `$TMPDIR` (`/tmp` when it is not set): only
+you can enter it, and nobody can make one with its name first. On Windows it
+is `%TEMP%\nexterm-<pid>`. The folder is removed when NexTerm quits. zsh
+finds its files there through `ZDOTDIR`, which points at the folder only
+while zsh starts: the last of the files gives `ZDOTDIR` back (the one
+NexTerm was started with, the one your `~/.zshenv` sets, or none). So a tmux
+server, an editor or a daemon started from a NexTerm terminal that keeps
+running after NexTerm quits still starts zsh with your own dotfiles, and a
+login shell reads your `.zlogout` when it exits. The price: a `zsh` you
+start inside a NexTerm terminal (typing `zsh`, or `exec zsh`) reads your
+files directly and gets no shell integration, so it shows no command blocks,
+exit codes or directory changes until you `exit` back to the outer shell or
+open a new terminal. bash and PowerShell get their file as an argument, which
+nothing they start inherits. A NexTerm that crashed, was killed or lost
+power leaves its folder behind. On macOS and Linux the next NexTerm removes
+those, in the background, the first time it starts a shell. It removes a
+folder only when all of these hold: the name is exactly that pattern, with
+your user id; it is a real folder, not a symlink; you own it; its mode is
+0700; and no process has the pid in its name any more. That last check sees
+only the processes on the same machine and in the same pid namespace. On
+Linux, a NexTerm of yours that runs in a container or sandbox with a pid
+namespace of its own (toolbox without `--pid host`, for one) and shares your
+`/tmp`, or one on another machine that shares a `$TMPDIR` on a network
+drive, looks dead, and its folder can be removed while it runs. It makes a
+new one the next time it starts a shell, so at worst a shell starting at
+that very moment comes up without the integration. Give such setups a
+`$TMPDIR` of their own. Earlier versions removed none, and left one folder
+per start, so the first start of this version clears all of those at once. On Windows a crashed
+NexTerm's folder stays until Windows' own clean-up (Storage Sense, Disk
+Cleanup) takes it. `cargo test pty::shell_integration` checks the removal
+and the sweep in private folders of its own, and never sweeps the real temp
+directory. A run leaves its own one folder, as before, and the next NexTerm
+start sweeps it. No test quits the real app, so that needs a person, and
+nobody has checked it yet (Windows:
+[WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V86):
+
+- **H35** — on macOS, in Terminal.app, run
+  `ls -d "$TMPDIR"nexterm-$(id -u)-* | wc -l` and write down the number. Start
+  NexTerm and open a terminal. In Terminal.app, `ls -d "$TMPDIR"nexterm-$(id -u)-*`
+  now lists one folder whose middle number is NexTerm's pid
+  (`pgrep -x nexterm`), plus one for each other NexTerm that is still
+  running; the folders of NexTerm processes that have ended are gone. Quit
+  NexTerm with `⌘Q` and list again: its folder is gone too. **Not performed
+  yet.**
+
 **Select, copy and paste — the way Warp does it.** Drag over any text to
 select it; double-click takes a word, triple-click a line. The selection is on
 the clipboard the moment you let go (Settings ▸ Terminal ▸ *Copy on Select*
@@ -3462,6 +3511,18 @@ hand-written string. Without the fixture those cases report as `SKIPPED`
 rather than passing, so a run that checked nothing cannot look like a run that
 checked everything.
 
+Lint the Rust code in `src-tauri` and in `src-tauri/cli` with
+`cargo +1.99.1 clippy --locked --all-targets -- -D warnings`; the default
+toolchain's `cargo clippy` with the same flags is clean too. CI does not run
+clippy.
+[TEST_INFRA.md](TEST_INFRA.md), *Backend and test stability*, covers how the
+suites stay reliable on a loaded machine: `pty::locale` probes one at a time
+behind a lock, a targeted `CI=1` run needs the agent-history fixture that
+AH-00 checks (one `cargo test` writes it), BH-05 polls until the drawing
+settles, RV-01's headless browser start gets three attempts, each in a
+fresh session, and a Rust test's temp folder is a `Scratch` guard that
+removes it even when the test fails.
+
 ## Verify on Windows
 
 NexTerm is built on a Mac and used on Windows, and the suites cannot close
@@ -3501,7 +3562,10 @@ src-tauri/src
   fs/             folder-confined file commands + watcher; project_commands.rs reads
                   .nexterm/commands.json without following links or leaving the machine
   menu.rs         native menu described as data, so it is testable off-thread
-  commands/       the #[tauri::command] surface
+  commands/       the #[tauri::command] surface; nothing that touches the disk runs on the
+                  event-loop thread, and folder reads and searches, whole-file reads and
+                  saves, deletes and git status run on the blocking pool, so a big folder or a
+                  slow drive never holds the threads every other command shares
 src
   stores/         zustand stores (terminal tree, editor, settings, system info)
   components/     layout, terminal, editor, explorer, command palette

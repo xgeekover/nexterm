@@ -763,6 +763,10 @@ describe('Markdown preview: limits, nesting and time (AC-B3-5)', () => {
       'quotes one deeper each line': [stairs.slice(0, SIZE), true],
       'one run of backticks': ['`'.repeat(SIZE), false],
     };
+    const modelled = (bounded) => {
+      const processor = unified().use(remarkParse).use(remarkGfm).use(remarkMarkdownPreview, AT).use(remarkRehype);
+      return processor.runSync(processor.parse(bounded));
+    };
     for (const [name, [text, cut]] of Object.entries(inputs)) {
       assert.ok(text.length >= SIZE - 4, `${name}: 2 MB`);
       const started = performance.now();
@@ -770,10 +774,24 @@ describe('Markdown preview: limits, nesting and time (AC-B3-5)', () => {
       // A bound that does not hold fails here, before a parse that would take minutes.
       assert.equal(bounded.flattened, cut, `${name}: cut`);
       if (cut) assert.ok(bounded.text.length <= 400_000, `${name}: bounded to ${bounded.text.length}`);
-      const processor = unified().use(remarkParse).use(remarkGfm).use(remarkMarkdownPreview, AT).use(remarkRehype);
-      const hast = processor.runSync(processor.parse(bounded.text));
-      const took = performance.now() - started;
-      assert.ok(took < 2000, `${name}: ${took.toFixed(0)} ms`);
+      const hast = modelled(bounded.text);
+      // The 2 s is the property (the name says so; the worker gives up at
+      // its 5 s limit, MW-02, so 2 MB of the worst shapes stays well inside
+      // it) and is kept. What it measures is the code's own cost, bounding
+      // included: about 0.15 s here for the slowest input. Its one failure,
+      // 2205 ms at a load of about 25 (task C run 8), was other processes'
+      // time, which only adds to a try. So a try over the budget is made
+      // again, 3 tries at most, and the fastest counts; code whose own cost
+      // is over 2 s is over it every try. Every try is in the message
+      // (task D, T-20261207-212239-9704).
+      const tries = [performance.now() - started];
+      while (Math.min(...tries) >= 2000 && tries.length < 3) {
+        const again = performance.now();
+        modelled(boundMarkdownSource(text).text);
+        tries.push(performance.now() - again);
+      }
+      const took = Math.min(...tries);
+      assert.ok(took < 2000, `${name}: ${tries.map((t) => t.toFixed(0)).join(' ms, ')} ms`);
       assert.ok(depthOf(hast) <= 2 * MARKDOWN_MAX_DEPTH + 8, `${name}: depth ${depthOf(hast)}`);
     }
     const markup = render(boundMarkdownSource(inputs['one line of >'][0]).text);

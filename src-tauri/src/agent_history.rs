@@ -754,7 +754,7 @@ fn merge(incoming: Entry, others: Vec<Entry>, unarchive: bool) -> Entry {
     let started_at = all.iter().map(|e| e.started_at).fold(all[0].started_at, u64::min);
     let mut newest_first: Vec<&Entry> = all.iter().collect();
     // Stable: of two used at the same time, the incoming one comes first.
-    newest_first.sort_by(|a, b| b.last_used_at.cmp(&a.last_used_at));
+    newest_first.sort_by_key(|e| std::cmp::Reverse(e.last_used_at));
     let newest = newest_first[0];
     let title = if all[0].session_id.is_some() {
         newest_first.iter().find_map(|e| e.title.clone())
@@ -779,7 +779,7 @@ fn merge(incoming: Entry, others: Vec<Entry>, unarchive: bool) -> Entry {
 /// Most recently used first; of two used at the same time, the one that was
 /// first stays first.
 fn sort_newest_first(entries: &mut [Entry]) {
-    entries.sort_by(|a, b| b.last_used_at.cmp(&a.last_used_at));
+    entries.sort_by_key(|e| std::cmp::Reverse(e.last_used_at));
 }
 
 /// Drop the least recently used unprotected entries until CAP are left —
@@ -2877,7 +2877,7 @@ mod tests {
         put(&scratch, &json!({"version": 2, "entries": [nulls, longest], "groups": [{"id": format!("{}{}", "Az09_-".repeat(10), "abcd"), "name": "n".repeat(MAX_GROUP_NAME_CHARS)}]}));
         let kept = list(&base).unwrap();
         assert_eq!(kept.len(), 2);
-        assert_eq!(curation(&kept[0]).1, false);
+        assert!(!curation(&kept[0]).1);
         assert_eq!(kept[0].name.as_ref().map(|n| n.chars().count()), Some(MAX_NAME_CHARS));
         assert_eq!(kept[0].group_id.as_ref().map(String::len), Some(MAX_GROUP_ID_CHARS));
         assert_eq!(curation(&kept[1]), (None, false, false, None), "all null: nothing curated");
@@ -3850,7 +3850,7 @@ mod contract_tests {
         let claude = |started: u64, used: u64| entry("claude", Some(CLAUDE_A), "/w", None, started, used);
         // `tests::write_two`: an OpenCode conversation that ended, then a
         // Claude Code one still running.
-        let write_two = vec![
+        let write_two = [
             upsert_op(ended(entry("opencode", Some(OPENCODE_A), "/w", Some("Title"), 1, 2), 2, "closed"), None),
             upsert_op(claude(3, 4), None),
         ];

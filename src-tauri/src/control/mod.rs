@@ -612,9 +612,8 @@ pub(crate) mod tests {
 
     #[test]
     fn the_cli_is_found_beside_the_app_only_when_it_is_there() {
-        let dir = std::env::temp_dir().join(format!("nxc-cli-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        // Removed when the test ends, a failing one too.
+        let dir = crate::test_scratch::Scratch::new(format!("nxc-cli-{}", std::process::id()));
         let exe = dir.join(if cfg!(windows) { "NexTerm.exe" } else { "nexterm" });
         assert_eq!(cli_beside(&exe), None);
         std::fs::create_dir(dir.join(CLI_NAME)).unwrap();
@@ -834,8 +833,8 @@ pub(crate) mod tests {
     /// folder, and the link in it as NEXTERM_CLI.
     #[tokio::test]
     async fn shells_get_the_cli_s_own_folder_once_it_is_installed() {
-        let scratch = std::env::temp_dir().join(format!("nxc-inst-cli-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&scratch);
+        // Removed when the test ends, a failing one too.
+        let scratch = crate::test_scratch::Scratch::new(format!("nxc-inst-cli-{}", std::process::id()));
         std::fs::create_dir_all(scratch.join("install")).unwrap();
         let real = scratch.join("install").join(CLI_NAME);
         std::fs::write(&real, b"cli").unwrap();

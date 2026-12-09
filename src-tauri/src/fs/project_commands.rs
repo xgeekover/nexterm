@@ -357,18 +357,17 @@ mod tests {
     use super::*;
     use std::fs;
     use std::path::PathBuf;
+    use crate::test_scratch::Scratch;
 
     /// A folder of its own for one test, canonical — as an open folder is —
-    /// and fresh: cargo runs tests in parallel.
-    fn scratch(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("nexterm-projcmd-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dunce::canonicalize(&dir).unwrap()
+    /// and fresh: cargo runs tests in parallel. Removed when the test ends,
+    /// a failing one too.
+    fn scratch(tag: &str) -> Scratch {
+        Scratch::canonical(format!("nexterm-projcmd-{tag}-{}", std::process::id()))
     }
 
     /// A scratch folder holding `.nexterm/commands.json` with these bytes.
-    fn holding(tag: &str, bytes: &[u8]) -> PathBuf {
+    fn holding(tag: &str, bytes: &[u8]) -> Scratch {
         let base = scratch(tag);
         fs::create_dir_all(base.join(DIR)).unwrap();
         fs::write(base.join(DIR).join(FILE), bytes).unwrap();

@@ -21,6 +21,10 @@ pub mod perf;
 pub mod power;
 pub mod pty;
 pub mod scrollback;
+// Test-only: the file carries `#![cfg(test)]`. Declared here without a cfg so
+// that the source scans (fs/git.rs, diagnostics_backend_sites) need no
+// exception for a test module in a file of its own.
+mod test_scratch;
 
 use std::sync::Arc;
 use tauri::Manager;
@@ -189,7 +193,7 @@ fn main() {
                         loop {
                             std::thread::sleep(std::time::Duration::from_millis(300));
                             ticks = ticks.wrapping_add(1);
-                            if WINDOW_FOCUSED.load(std::sync::atomic::Ordering::Relaxed) && ticks % 10 != 0 {
+                            if WINDOW_FOCUSED.load(std::sync::atomic::Ordering::Relaxed) && !ticks.is_multiple_of(10) {
                                 continue;
                             }
                             let windows = handle.webview_windows();
@@ -297,11 +301,15 @@ fn main() {
     // The control socket is removed as the app exits (src/control/unix.rs);
     // a crash leaves it to the next start's sweep. Keep-awake is let go of
     // here too, whichever way the app is left (src/power.rs); a crash leaves
-    // that to its helper, which ends with NexTerm.
+    // that to its helper, which ends with NexTerm. The folder of rc files
+    // the shells started with is removed here too
+    // (src/pty/shell_integration.rs); a crash leaves it to the next start's
+    // first shell on macOS and Linux, and on Windows it stays.
     app.run(move |_, event| {
         if let tauri::RunEvent::Exit = event {
             control.shutdown();
             power::release();
+            pty::shell_integration::remove_process_dir();
         }
     });
 }

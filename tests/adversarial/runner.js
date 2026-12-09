@@ -119,6 +119,8 @@ import './output_paths.test.js';
 import './output_context.test.js';
 import './reveal_links.test.js';
 import './reveal_links_headless.test.js';
+// The *_headless suites' browser start (headless_browser.js): bounded retries in fresh sessions, failed starts torn down; no browser needed (HBS-*).
+import './headless_browser_start.test.js';
 import './paste_warning.test.js';
 // Bundle 7, F7: files copied in Finder or Explorer paste as their paths (right-click, the browser's paste with 'Files', the setting, read-only); PF-99 tears down.
 // Here, not at the end: like paste_warning above, it imports @xterm/headless statically, before later files register the module hooks that turn `@xterm/*` into test doubles.

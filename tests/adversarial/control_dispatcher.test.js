@@ -36,6 +36,7 @@ import {
 import { readScreen, READ_MAX_BYTES, secretPromptOnScreen } from '../../src/lib/controlScreen.js';
 import { installProgramNotifications } from '../../src/lib/programNotifications.js';
 import { installInputGate } from '../../src/lib/readOnly.js';
+import { leavesOfKind } from '../../src/components/terminal/splitLayout.js';
 
 const { Terminal } = headless;
 const S = terminalStore.useTerminalStore;
@@ -2022,6 +2023,12 @@ describe('Control requests beside editor panes (editor placement C2)', () => {
     try {
       await inStore(fn);
     } finally {
+      // The file panes these cases placed go with them. An editor leaf left
+      // above the terminals is the first pane of its group for whichever
+      // suite comes next: agent_sessions_menus' ASM-22 split it and made it
+      // active as a terminal pane, and failed when this file ran shortly
+      // before it. CD-99 checks that none is left.
+      S.getState().clearEditorLeaves();
       terminalStore.setEditorBridge(before);
     }
   };
@@ -2097,5 +2104,7 @@ describe('Control: teardown', () => {
     useControlLogStore.setState({ entries: [], open: false });
     settings().resetSettings();
     assert.deepEqual(S.getState().reportedStatus, {});
+    const editorLeaves = S.getState().groups.flatMap((g) => leavesOfKind(g.tree, 'editor').map((l) => `${g.id}/${l.id}`));
+    assert.deepEqual(editorLeaves, [], 'no file pane of the editor cases is left for the next suite');
   });
 });

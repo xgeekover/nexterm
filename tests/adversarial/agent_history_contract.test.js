@@ -32,6 +32,13 @@ const FIXTURE = path.join(here, '..', 'fixtures', 'agent-history.json');
 const available = existsSync(FIXTURE);
 const fixture = available ? JSON.parse(readFileSync(FIXTURE, 'utf8')) : null;
 /**
+ * The one cargo test that writes the fixture (agent_history.rs,
+ * `contract_tests`): all a targeted run needs first, without the whole
+ * `cargo test`. Named in every message below, so a run without the fixture
+ * says exactly how to get it.
+ */
+const WRITE_FIXTURE = 'cd src-tauri && cargo test --locked agent_history::contract_tests::dump_the_backends_answers_for_the_mock_contract_test';
+/**
  * A file of the repo as the checks read it: with LF line ends. Windows checks
  * the repo out with CRLF, and AH-20 looks for whole lines, so without this it
  * found none of them there. `as` changes the text first; AH-21 gives it a
@@ -147,15 +154,15 @@ describe('Agent session history: the browser mock against the backend', () => {
       const where = path.relative(process.cwd(), FIXTURE);
       // In CI `cargo test` always runs first, so a missing fixture there
       // means the contract went unchecked — a failure, not a skip.
-      assert.equal(Boolean(process.env.CI), false, `${where} is missing in CI — the mock went unchecked against the backend`);
-      skip(`no ${where} — run \`cd src-tauri && cargo test\` first`);
+      assert.equal(Boolean(process.env.CI), false, `${where} is missing in CI — the mock went unchecked against the backend. Write it first: \`${WRITE_FIXTURE}\` (or the whole \`cd src-tauri && cargo test\`)`);
+      skip(`no ${where} — run \`${WRITE_FIXTURE}\` (or the whole \`cd src-tauri && cargo test\`) first`);
     }
     assert.ok(fixture.platform, 'the fixture says which platform produced it');
     assert.ok(Array.isArray(fixture.scenarios) && fixture.scenarios.length >= 10, 'and holds the sequences');
   });
 
   test('AH-01: every sequence the backend ran gives the same answers, file and asides in the mock', async () => {
-    if (!available) skip('no tests/fixtures/agent-history.json — run `cd src-tauri && cargo test` first');
+    if (!available) skip(`no tests/fixtures/agent-history.json — run \`${WRITE_FIXTURE}\` (or the whole \`cd src-tauri && cargo test\`) first`);
     for (const scenario of fixture.scenarios) {
       await fresh(async () => {
         const results = await replay(scenario.ops);
@@ -174,7 +181,7 @@ describe('Agent session history: the browser mock against the backend', () => {
   });
 
   test('AH-02: the fixture covers what the mock is held to', () => {
-    if (!available) skip('no tests/fixtures/agent-history.json — run `cd src-tauri && cargo test` first');
+    if (!available) skip(`no tests/fixtures/agent-history.json — run \`${WRITE_FIXTURE}\` (or the whole \`cd src-tauri && cargo test\`) first`);
     const ops = fixture.scenarios.flatMap((s) => s.ops.map((o) => o.op));
     for (const op of [
       'list', 'upsert', 'remove', 'clear', 'delete_file', 'write_file',

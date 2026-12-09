@@ -757,13 +757,11 @@ mod tests {
         }
     }
 
-    /// A directory of its own under the system's temp directory.
+    /// A directory of its own under the system's temp directory, removed
+    /// when the test ends, a failing one too.
     #[cfg(unix)]
-    fn scratch(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("nexterm-power-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    fn scratch(name: &str) -> crate::test_scratch::Scratch {
+        crate::test_scratch::Scratch::new(format!("nexterm-power-{name}-{}", std::process::id()))
     }
 
     #[cfg(unix)]

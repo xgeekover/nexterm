@@ -900,7 +900,7 @@ mod tests {
             "tab-term-\u{1d7cf}",  // MATHEMATICAL BOLD DIGIT ONE
             "tab-term-1\0",
             "\0tab-term-1",
-            "tab-term-\01",
+            "tab-term-\u{0}1", // NUL, then the digit
             "tab-term-1 ",
             " tab-term-1",
             "tab-term-1\n",
@@ -1361,28 +1361,58 @@ mod tests {
     /// another never meet halfway: without the lock, the sweep takes the
     /// write's temporary file for one a crash left, and the write's rename
     /// fails.
+    ///
+    /// The overlap is made by events, not left to the scheduler (task D,
+    /// T-20261207-212239-9704): 40 writes could once end before the sweeper
+    /// thread first ran, and the test then checked nothing. The sweeper says
+    /// when its first sweep is done, and only then do the writes start; they
+    /// go on past the 40 until a sweep that began after the first write has
+    /// ended too. Ending the writes when the sweeper thread is finished keeps
+    /// a sweeper that failed from holding the writer for good (its panic is
+    /// raised by the join below).
     #[test]
     fn a_sweep_never_lands_in_the_middle_of_a_write() {
+        use std::sync::atomic::{AtomicBool, AtomicU32};
+        use std::sync::{mpsc, Arc};
         let scratch = Scratch::new("concurrent");
         let base = scratch.base();
         write(&base, "tab-term-1", "first").unwrap();
-        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done = Arc::new(AtomicBool::new(false));
+        let swept = Arc::new(AtomicU32::new(0));
+        let (first_sweep_done, first_sweep) = mpsc::channel::<()>();
         let sweeper = {
-            let (base, done) = (base.clone(), done.clone());
+            let (base, done, swept) = (base.clone(), done.clone(), swept.clone());
             std::thread::spawn(move || {
                 let keep = vec!["tab-term-1".to_string()];
                 let mut sweeps = 0u32;
                 while !done.load(Ordering::SeqCst) {
                     retain_only(&base, &keep).unwrap();
                     sweeps += 1;
+                    swept.store(sweeps, Ordering::SeqCst);
+                    if sweeps == 1 {
+                        let _ = first_sweep_done.send(());
+                    }
                 }
                 sweeps
             })
         };
+        // A sweeper that failed before its first sweep drops the sender: the
+        // wait ends, and its panic comes out of the join.
+        let _ = first_sweep.recv();
         let content = "z".repeat(64 * 1024);
-        let failures: Vec<String> = (0..40).filter_map(|_| write(&base, "tab-term-1", &content).err()).collect();
+        let at_start = swept.load(Ordering::SeqCst);
+        let mut failures: Vec<String> = Vec::new();
+        let mut writes = 0u32;
+        // The sweep in progress when the writes start may end in the first
+        // one; the one after it begins and ends among the writes.
+        while (writes < 40 || swept.load(Ordering::SeqCst) < at_start + 2) && !sweeper.is_finished() {
+            failures.extend(write(&base, "tab-term-1", &content).err());
+            writes += 1;
+        }
+        let during = swept.load(Ordering::SeqCst) - at_start;
         done.store(true, Ordering::SeqCst);
         let sweeps = sweeper.join().unwrap();
+        assert!(during >= 2, "premise: a whole sweep ran among the {writes} writes ({during} ended during them)");
         assert!(sweeps > 0, "premise: the sweeps ran alongside");
         assert_eq!(failures, Vec::<String>::new());
         assert_eq!(names_in(&scratch.folder()), ["tab-term-1.scrollback"]);

@@ -1360,13 +1360,15 @@ fn resolve_inside(root: &Path, path: &Path, path_str: &str) -> Result<PathBuf, S
 #[cfg(test)]
 mod confine_tests {
     use super::*;
+    use crate::test_scratch::Scratch;
 
-    fn temp_root(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("nexterm-confine-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+    /// Removed when the test ends, a failing one too.
+    fn temp_root(tag: &str) -> Scratch {
+        let dir = Scratch::new(format!("nexterm-confine-{tag}-{}", std::process::id()));
         fs::create_dir_all(dir.join("inner")).unwrap();
         fs::write(dir.join("inner/file.txt"), "ok").unwrap();
-        dir.canonical().unwrap()
+        let canonical = dir.canonical().unwrap();
+        dir.seen_as(canonical)
     }
 
     #[test]
@@ -1590,7 +1592,8 @@ mod confine_tests {
             "a directory that is not there falls back"
         );
 
-        let root = workspace.set_root(&temp_root("spawn")).unwrap();
+        let spawn = temp_root("spawn");
+        let root = workspace.set_root(&spawn).unwrap();
         assert_eq!(workspace.spawn_dir(None), root);
         assert_eq!(workspace.spawn_dir(Some("inner")), root.join("inner"));
         assert_eq!(
@@ -1780,10 +1783,12 @@ mod confine_tests {
         let _ = fs::remove_dir_all(&elsewhere);
     }
 
-    fn temp_store(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("nexterm-open-folder-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        dir.join(OPEN_FOLDER_FILE)
+    /// The file the open folder is written to, in a folder of the test's
+    /// own that is not made yet. Removed when the test ends, a failing one too.
+    fn temp_store(tag: &str) -> Scratch {
+        let dir = Scratch::at(format!("nexterm-open-folder-{tag}-{}", std::process::id()));
+        let file = dir.join(OPEN_FOLDER_FILE);
+        dir.seen_as(file)
     }
 
     #[test]
@@ -1858,7 +1863,7 @@ mod confine_tests {
     #[test]
     fn rejects_symlink_escape() {
         let root = temp_root("symlink");
-        let outside = std::env::temp_dir().join(format!("nexterm-outside-{}", std::process::id()));
+        let outside = Scratch::at(format!("nexterm-outside-{}", std::process::id()));
         fs::create_dir_all(&outside).unwrap();
         fs::write(outside.join("secret"), "x").unwrap();
         std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
@@ -1872,10 +1877,11 @@ mod confine_tests {
 mod tests {
     use super::*;
     use std::fs;
+    use crate::test_scratch::Scratch;
 
     #[test]
     fn test_file_crud_operations() {
-        let temp_dir = std::env::temp_dir().join(format!("nexterm_test_crud_{}", uuid::Uuid::new_v4().simple()));
+        let temp_dir = Scratch::at(format!("nexterm_test_crud_{}", uuid::Uuid::new_v4().simple()));
         let dir_str = temp_dir.to_string_lossy().to_string();
 
         // Create dir
@@ -1924,11 +1930,9 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    fn scratch(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("nexterm-read-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
+    /// Removed when the test ends, a failing one too.
+    fn scratch(tag: &str) -> Scratch {
+        Scratch::new(format!("nexterm-read-{tag}-{}", std::process::id()))
     }
 
     /// The words a size is said in: tenths of a MB rounded up, so a byte past
@@ -2047,7 +2051,7 @@ mod tests {
 
     #[test]
     fn test_read_dir_hierarchy_and_skips() {
-        let temp_dir = std::env::temp_dir().join(format!("nexterm_test_tree_{}", uuid::Uuid::new_v4().simple()));
+        let temp_dir = Scratch::at(format!("nexterm_test_tree_{}", uuid::Uuid::new_v4().simple()));
         fs::create_dir_all(temp_dir.join("src")).unwrap();
         fs::create_dir_all(temp_dir.join(".git")).unwrap();
         fs::create_dir_all(temp_dir.join("node_modules")).unwrap();
@@ -2090,16 +2094,16 @@ mod tests {
 #[cfg(test)]
 mod rename_tests {
     use super::*;
+    use crate::test_scratch::Scratch;
 
     /// Each test gets its own directory. Sharing one fixed path between tests
     /// is what made the shell-integration suite flaky under cargo's parallel
     /// harness; do not repeat it here.
-    fn temp_root(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir()
-            .join(format!("nexterm-rename-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir.canonical().unwrap()
+    /// Removed when the test ends, a failing one too.
+    fn temp_root(tag: &str) -> Scratch {
+        let dir = Scratch::new(format!("nexterm-rename-{tag}-{}", std::process::id()));
+        let canonical = dir.canonical().unwrap();
+        dir.seen_as(canonical)
     }
 
     fn s(p: &Path) -> String {
@@ -2238,10 +2242,11 @@ mod rename_tests {
 #[cfg(test)]
 mod explorer_contract_tests {
     use super::*;
+    use crate::test_scratch::Scratch;
 
-    fn build_tree(tag: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("nexterm_contract_{tag}_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+    /// Removed when the test ends, a failing one too.
+    fn build_tree(tag: &str) -> Scratch {
+        let root = Scratch::at(format!("nexterm_contract_{tag}_{}", std::process::id()));
         fs::create_dir_all(root.join("src").join("components")).unwrap();
         fs::create_dir_all(root.join("tests")).unwrap();
         fs::create_dir_all(root.join("node_modules")).unwrap(); // must be skipped
@@ -2403,10 +2408,11 @@ mod explorer_contract_tests {
 #[cfg(test)]
 mod copy_tests {
     use super::*;
+    use crate::test_scratch::Scratch;
 
-    fn temp_root(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("nexterm-copy-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+    /// Removed when the test ends, a failing one too.
+    fn temp_root(tag: &str) -> Scratch {
+        let dir = Scratch::at(format!("nexterm-copy-{tag}-{}", std::process::id()));
         fs::create_dir_all(dir.join("proj").join("src")).unwrap();
         fs::write(dir.join("proj").join("src").join("a.txt"), "a").unwrap();
         dir
@@ -2482,23 +2488,22 @@ mod copy_tests {
 #[cfg(all(test, unix))]
 mod off_machine_link_tests {
     use super::*;
+    use crate::test_scratch::Scratch;
 
     /// A folder holding `docs`, a link spelled as a folder on another machine
     /// (`//…`, a local path on Unix, so the link would reach a real folder
     /// here if it were followed), and the open folder canonical, as
     /// `set_root` makes it.
-    fn folder_with_off_machine_link(tag: &str) -> (PathBuf, PathBuf) {
-        let root = std::env::temp_dir().join(format!("nexterm-off-machine-{tag}-{}", std::process::id()));
-        let reachable = std::env::temp_dir().join(format!("nexterm-off-machine-{tag}-share-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let _ = fs::remove_dir_all(&reachable);
-        fs::create_dir_all(&root).unwrap();
-        fs::create_dir_all(&reachable).unwrap();
+    /// Both folders are removed when the test ends, a failing one too.
+    fn folder_with_off_machine_link(tag: &str) -> (Scratch, Scratch) {
+        let root = Scratch::new(format!("nexterm-off-machine-{tag}-{}", std::process::id()));
+        let reachable = Scratch::new(format!("nexterm-off-machine-{tag}-share-{}", std::process::id()));
         fs::write(reachable.join("doc.md"), "on the share").unwrap();
         let spelled = format!("/{}", dunce::canonicalize(&reachable).unwrap().display());
         assert!(is_network_path(&spelled), "premise: {spelled} reads as another machine");
         std::os::unix::fs::symlink(&spelled, root.join("docs")).unwrap();
-        (dunce::canonicalize(&root).unwrap(), reachable)
+        let canonical = dunce::canonicalize(root.path()).unwrap();
+        (root.seen_as(canonical), reachable)
     }
 
     /// Found in review: the refusal of paths on another machine looked only
@@ -2528,12 +2533,11 @@ mod off_machine_link_tests {
 #[cfg(all(test, unix))]
 mod off_machine_chain_tests {
     use super::*;
+    use crate::test_scratch::Scratch;
 
-    fn scratch(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("nexterm-off-chain-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dunce::canonicalize(&dir).unwrap()
+    /// Removed when the test ends, a failing one too.
+    fn scratch(tag: &str) -> Scratch {
+        Scratch::canonical(format!("nexterm-off-chain-{tag}-{}", std::process::id()))
     }
 
     /// Found in the last review: only a link's first step was judged, so
@@ -2648,6 +2652,7 @@ mod junction_target_tests {
 #[cfg(test)]
 mod rooted_target_tests {
     use super::*;
+    use crate::test_scratch::Scratch;
 
     #[test]
     fn a_rooted_target_with_no_drive_is_not_judged_as_local() {
@@ -2667,10 +2672,7 @@ mod rooted_target_tests {
     #[cfg(unix)]
     #[test]
     fn a_link_to_a_rooted_target_with_no_drive_leads_off_the_machine() {
-        let dir = std::env::temp_dir().join(format!("nexterm-rooted-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let dir = dunce::canonicalize(&dir).unwrap();
+        let dir = Scratch::canonical(format!("nexterm-rooted-{}", std::process::id()));
         std::os::unix::fs::symlink(r"\Device\HarddiskVolume2\share", dir.join("raw")).unwrap();
         std::os::unix::fs::symlink("plain", dir.join("ordinary")).unwrap();
         assert!(link_leads_off_machine(&dir.join("raw")));
@@ -2686,12 +2688,11 @@ mod rooted_target_tests {
 #[cfg(test)]
 mod small_file_tests {
     use super::*;
+    use crate::test_scratch::Scratch;
 
-    fn scratch(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("nexterm-smallfile-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dunce::canonicalize(&dir).unwrap()
+    /// Removed when the test ends, a failing one too.
+    fn scratch(tag: &str) -> Scratch {
+        Scratch::canonical(format!("nexterm-smallfile-{tag}-{}", std::process::id()))
     }
 
     #[test]

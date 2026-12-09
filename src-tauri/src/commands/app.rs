@@ -314,6 +314,13 @@ impl Gate {
     }
 }
 
+/// The same gate as `new`, which stays a `const fn` for the `static` below.
+impl Default for Gate {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// The app's gate. One webview, one answer to "is anything unsaved".
 static GATE: Mutex<Gate> = Mutex::new(Gate::new());
 

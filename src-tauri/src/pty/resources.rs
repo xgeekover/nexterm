@@ -582,12 +582,15 @@ mod tests {
         Process { pid, parent, seen: Seen::Read(Reading { start, cpu_ns, resident_bytes }) }
     }
 
+    /// The roots each call was asked for, in call order.
+    type Roots = Arc<Mutex<Vec<Vec<u32>>>>;
+
     /// Answers the listings it was given, one a call, and counts the calls
     /// and the roots each was asked for.
     struct Script {
         listings: VecDeque<Option<Vec<Process>>>,
         calls: Arc<AtomicUsize>,
-        roots: Arc<Mutex<Vec<Vec<u32>>>>,
+        roots: Roots,
     }
 
     impl Enumerate for Script {
@@ -598,7 +601,7 @@ mod tests {
         }
     }
 
-    fn sampler(listings: Vec<Option<Vec<Process>>>) -> (Sampler, Arc<AtomicUsize>, Arc<Mutex<Vec<Vec<u32>>>>) {
+    fn sampler(listings: Vec<Option<Vec<Process>>>) -> (Sampler, Arc<AtomicUsize>, Roots) {
         let calls = Arc::new(AtomicUsize::new(0));
         let roots = Arc::new(Mutex::new(Vec::new()));
         let script = Script { listings: listings.into(), calls: calls.clone(), roots: roots.clone() };

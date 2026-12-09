@@ -1042,11 +1042,11 @@ mod tests {
         let (open, _stop) = listening(&shared);
         let mut idle: Vec<_> = (0..MAX_CONNECTIONS).map(|_| open()).collect();
         let mut hooks = Vec::new();
-        for round in 0..3 {
+        for oldest in &mut idle[..3] {
             let mut hook = open();
             ok_on(&mut hook, &token).await;
             let started = Instant::now();
-            assert!(read_answer(&mut idle[round]).await.is_none(), "the oldest idle one is closed");
+            assert!(read_answer(oldest).await.is_none(), "the oldest idle one is closed");
             assert_eq!(started.elapsed(), Duration::ZERO, "made room for, not timed out");
             hooks.push(hook);
         }

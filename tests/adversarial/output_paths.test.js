@@ -65,6 +65,32 @@ function loadGraphemesAddonAsInBrowser() {
 
 const write = (term, data) => new Promise((resolve) => term.write(data, resolve));
 
+/**
+ * OP-25's hover budget, in ms, and how it is measured. The budget is the
+ * property: a hover runs on the window's thread at every mouse move, and
+ * 10 ms is what the product allows it (a bracket counted for every one
+ * dropped was 8 ms a hover). It is kept. What is measured is the code's own
+ * cost, as before: the fastest of several hovers, never fewer than the 3 it
+ * always took. Another process taking the CPU only adds to a hover, so a
+ * loaded machine (one hover of 24.7 ms at a load of about 25, task C run 8)
+ * is answered with more tries, up to HOVER_TRIES, and not with a larger
+ * budget; code whose own cost is over the budget is over it every time
+ * (task D, T-20261207-212239-9704).
+ */
+const HOVER_BUDGET_MS = 10;
+const HOVER_TRIES = 20;
+
+/** The fastest of `hover()`'s runs: at least 3, more while over the budget. */
+function fastestHover(hover) {
+  let fastest = Infinity;
+  for (let i = 0; i < HOVER_TRIES && (i < 3 || fastest >= HOVER_BUDGET_MS); i += 1) {
+    const t0 = performance.now();
+    hover();
+    fastest = Math.min(fastest, performance.now() - t0);
+  }
+  return fastest;
+}
+
 /** A headless xterm showing `lines`, measuring widths as the app does. */
 async function screenOf(lines, { cols = 100 } = {}) {
   const term = new HeadlessTerminal({ cols, rows: lines.length + 2, allowProposedApi: true });
@@ -390,13 +416,8 @@ describe('Output paths: which of them are offered', () => {
     const buffer = big.buffer.active;
     let last = buffer.length;
     while (last > 1 && !buffer.getLine(last - 1).translateToString(true)) last -= 1;
-    let best = Infinity;
-    for (let i = 0; i < 3; i += 1) {
-      const t0 = performance.now();
-      assert.deepEqual(pathsAtRow(buffer, Math.floor(last / 2)), []);
-      best = Math.min(best, performance.now() - t0);
-    }
-    assert.ok(best < 10, `${best.toFixed(1)} ms for a hover in the middle of the blob`);
+    const best = fastestHover(() => assert.deepEqual(pathsAtRow(buffer, Math.floor(last / 2)), []));
+    assert.ok(best < HOVER_BUDGET_MS, `${best.toFixed(1)} ms for a hover in the middle of the blob`);
     assert.deepEqual(pathsAtRow(buffer, last).map((c) => c.text), ['src/after.ts'], 'and the name after it, on the last row');
     big.dispose();
 
@@ -406,13 +427,8 @@ describe('Output paths: which of them are offered', () => {
       const dense = new HeadlessTerminal({ cols: 120, rows: 24, scrollback: 5000, allowProposedApi: true });
       await write(dense, `${unit.repeat(Math.ceil(100000 / unit.length))}\r\n`);
       const rows = dense.buffer.active;
-      let fastest = Infinity;
-      for (let i = 0; i < 3; i += 1) {
-        const t0 = performance.now();
-        pathsAtRow(rows, Math.floor(rows.length / 2));
-        fastest = Math.min(fastest, performance.now() - t0);
-      }
-      assert.ok(fastest < 10, `${JSON.stringify(unit)} repeated: ${fastest.toFixed(1)} ms for a hover`);
+      const fastest = fastestHover(() => pathsAtRow(rows, Math.floor(rows.length / 2)));
+      assert.ok(fastest < HOVER_BUDGET_MS, `${JSON.stringify(unit)} repeated: ${fastest.toFixed(1)} ms for a hover`);
       dense.dispose();
     }
   });

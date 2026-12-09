@@ -74,7 +74,7 @@ impl Batcher {
         let quiet = self.held.is_empty()
             && self
                 .last_sent
-                .map_or(true, |sent| now.saturating_duration_since(sent) >= self.window);
+                .is_none_or(|sent| now.saturating_duration_since(sent) >= self.window);
         if quiet {
             self.last_sent = Some(now);
             return Some(data);
@@ -315,12 +315,22 @@ mod tests {
         tx.send(out("first")).unwrap();
         let held_at = Instant::now();
         tx.send(out("held")).unwrap();
-        // No more output, and the reader still holding its end.
-        let (_, _) = out_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        let (item, at) = out_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        // No more output, and the reader still holding its end: the end of
+        // the stream is `drop(tx)` below, after these receives. "Sent by its
+        // deadline, not at the end" is that order: output kept for the end
+        // never arrives here, and the receive fails at the hang guard. It was
+        // `< 1000 ms`, which stood for the order and which a loaded machine
+        // could cross (task D, T-20261207-212239-9704). The guard turns a
+        // hang into a failure; it is not what is checked.
+        let hang_guard = Duration::from_secs(30);
+        let (_, _) = out_rx.recv_timeout(hang_guard).unwrap();
+        let (item, at) = out_rx
+            .recv_timeout(hang_guard)
+            .expect("sent by its deadline, not at the end: nothing came while the reader held its end");
         assert_eq!(item, out("held"));
+        // The lower bound is the deadline itself: held, not sent at once.
         let waited = at.duration_since(held_at);
-        assert!(waited >= ms(15) && waited < ms(1000), "sent by its deadline, not at the end: {waited:?}");
+        assert!(waited >= ms(15), "sent by its deadline, not at the end: {waited:?}");
         drop(tx);
         sender.join().unwrap();
     }

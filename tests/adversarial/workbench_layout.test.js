@@ -96,7 +96,18 @@ async function freshStart() {
   await S.getState().init();
 }
 
+/** The editor leaves still in the terminal store, as `group/pane`. */
+const editorLeavesLeft = () => S.getState().groups.flatMap((g) => leavesOfKind(g.tree, 'editor').map((l) => `${g.id}/${l.id}`));
+
 function teardown() {
+  // The file panes go with the case. An editor leaf left above the terminals
+  // is the first pane of its group for whichever suite comes next:
+  // agent_sessions_menus' ASM-22 made it active as a terminal pane, and
+  // failed when this file ran shortly before it.
+  S.getState().clearEditorLeaves();
+  // Read here, asserted last: a failure must not skip the restores below
+  // and spread into later suites (review, RB4).
+  const editorLeavesAfterCase = editorLeavesLeft();
   S.getState().dispose();
   setEditorBridge(null);
   useSettingsStore.getState().resetSettings();
@@ -105,6 +116,7 @@ function teardown() {
     else delete globalThis.localStorage;
     installed = false;
   }
+  assert.deepEqual(editorLeavesAfterCase, [], 'teardown: no editor leaf is left for the next suite');
 }
 
 // --- hand-made trees ----------------------------------------------------------

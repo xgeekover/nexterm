@@ -335,17 +335,16 @@ fn text_of(line: &[u8], (kind, field): (&str, &str)) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use crate::test_scratch::Scratch;
 
     const A: &str = "d4bef4d0-c043-40ef-b157-640fb31ac0ea";
     const B: &str = "60a62d81-6923-4289-9d6d-7ce3f8f44043";
     const C: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
 
-    /// A Claude Code config folder of the test's own, empty, in the temporary folder.
-    fn config(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("nexterm-claude-conversations-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
+    /// A Claude Code config folder of the test's own, empty, in the temporary
+    /// folder. Removed when the test ends, a failing one too.
+    fn config(tag: &str) -> Scratch {
+        Scratch::new(format!("nexterm-claude-conversations-{tag}-{}", std::process::id()))
     }
 
     /// `config/projects/<folder>`, made.

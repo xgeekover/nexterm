@@ -352,14 +352,13 @@ mod os {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_scratch::Scratch;
 
     /// A folder of its own for one test, canonical: cargo runs tests in
     /// parallel, and a shared one made them flaky elsewhere in this crate.
-    fn scratch(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("nexterm-reveal-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dunce::canonicalize(&dir).unwrap()
+    /// Removed when the test ends, a failing one too.
+    fn scratch(tag: &str) -> Scratch {
+        Scratch::canonical(format!("nexterm-reveal-{tag}-{}", std::process::id()))
     }
 
     fn s(path: &Path) -> String {
