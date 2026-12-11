@@ -186,9 +186,14 @@ NexTerm is dense, like VS Code. The sizes in `tailwind.config.js`:
   highlights on hover, after a drag too: a press focuses the separator, and
   PanelLayout lets go of that focus when the press ends
   (`src/lib/separatorFocus.js`): it blurs only a separator that the press
-  itself focused. A separator focused before the press (by Tab) keeps its
-  focus and its ring, whatever press ends elsewhere and also when it is
-  dragged itself: the user chose keyboard focus.
+  itself focused, and gives the keyboard back to what had it before the
+  press (the terminal or the editor being typed in), unless that is gone,
+  the body, another separator or a button. A press of any mouse button
+  counts, as a web view may focus a separator on a right or middle press,
+  and a drag with two fingers ends when the last one lifts. A separator
+  focused before the press (by Tab) keeps its focus and its ring, whatever
+  press ends elsewhere and also when it is dragged itself: the user chose
+  keyboard focus.
 - A strip of tabs or chips scrolls sideways and shows no scroll bar
   (`.no-scrollbar`). The side with more tabs fades out over its last 20px:
   `useEdgeFade` sets `data-edge-fade` on the scroller (`start`, `end`, `both`
@@ -361,6 +366,16 @@ says it in a toast, over the bottom right corner above the status bar
 - At most three are up, the newest at the bottom; a fourth drops the oldest.
   The same text again replaces the toast already up and starts its 3 s again,
   so it is never shown twice.
+- An error can be taken down from the keyboard without focusing it. Escape
+  takes down the newest error, one per press, only when the key is nobody
+  else's: never from a terminal (its programs live on Escape), never while
+  the palette, a dialog, a menu or the bell's list is open, and never once
+  another handler has called `preventDefault` on it (a field that closes on
+  Escape, the bell's list). The bell's list needs both: its listener and
+  the app's are both on the window, in either order. The
+  'escape' command never calls `preventDefault` itself. The palette's
+  *Dismiss Error Toasts*, listed only while an error is up, takes down every
+  error. A confirmation is never taken down this way; it goes by itself.
 - A toast never takes focus, and its Dismiss keeps focus where it was, so
   typing in the terminal goes on. Toasts sit beside the corner notices
   (OpenFailureNotice, AgentHistoryNotice), never over them: in the next 400px
@@ -383,6 +398,24 @@ says it in a toast, over the bottom right corner above the status bar
   it"). Copy Path is off, with its reason, for a terminal that has no
   directory yet. The other copy actions (Copy Relative Path, a terminal's or
   an editor's selection, the rest) are later work.
+- Copy Diagnostics (the palette, and the error screen's button) is the one
+  copy that cannot run inside the click: the report exists only once the
+  backend's facts are in, so it waits for them (at most 5 s, then it goes
+  without them) and writes through the native `clipboard_write_text`, which
+  needs no click (`src/lib/diagnosticsReport.js`). It says "Diagnostics
+  copied (N problems, masked) — paste it into your report" ("1 problem" for
+  one). Its errors start "Not copied: " and use fixed words only, never
+  what the clipboard's refusal said, so no part of the report can be
+  quoted on screen.
+- When the window itself cannot be drawn (an error while React draws it),
+  the error screen takes its place (`src/components/common/ErrorBoundary.jsx`):
+  one card in the elevation above on `bg-vsc-panel`, with the title, the
+  masked error on one line in mono (no stack), what Copy Diagnostics holds,
+  and Copy Diagnostics as the primary button, disabled while it runs. Its
+  result is said beside the button, a confirmation as `role="status"` and an
+  error as `role="alert"`, because the toast host went with the window.
+  There is no reload button: a reload would empty the page's record of the
+  error before it is copied.
 - Bundle 4 uses the same toasts. Copy Last Command Output says "Copied N
   lines of the output of "<command>" (secrets masked)", the command masked
   and shortened, and says when its start or its oldest lines are missing;

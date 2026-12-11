@@ -476,13 +476,13 @@ fn after_doctype(bytes: &[u8]) -> Option<&[u8]> {
 mod tests {
     use super::*;
     use std::fs;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
+    use crate::test_scratch::Scratch;
 
-    fn scratch(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("nexterm-preview-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
+    /// A fresh folder of the test's own, removed when the test ends, a
+    /// failing one too.
+    fn scratch(tag: &str) -> Scratch {
+        Scratch::new(format!("nexterm-preview-{tag}-{}", std::process::id()))
     }
 
     fn s(path: &Path) -> String {

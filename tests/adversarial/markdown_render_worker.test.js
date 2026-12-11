@@ -389,17 +389,35 @@ describe('Markdown worker: its answers (AC-B3-5)', () => {
  * through the client's worker interface. The worker's scope is given the
  * two functions a Web Worker has (`addEventListener('message')` and
  * `postMessage`), so the module answers as it does in the app.
+ *
+ * `ready` settles once the module has loaded and listens (MW-20 waits for
+ * it): the thread says so with WORKER_READY, which never reaches the
+ * client's listener. Nothing else changes for a test that does not wait.
  */
+const WORKER_READY = 'nexterm-test: the worker module has loaded';
+
 function nodeMarkdownWorker() {
   const code = [
     "const { parentPort } = require('node:worker_threads');",
     "globalThis.addEventListener = (type, listener) => { if (type === 'message') parentPort.on('message', (data) => listener({ data })); };",
     'globalThis.postMessage = (data) => parentPort.postMessage(data);',
-    `import(${JSON.stringify(WORKER_URL)});`,
+    `import(${JSON.stringify(WORKER_URL)}).then(() => parentPort.postMessage(${JSON.stringify(WORKER_READY)}));`,
   ].join('\n');
   const thread = new Worker(code, { eval: true });
+  const ready = new Promise((resolve, reject) => {
+    const loaded = (data) => {
+      if (data !== WORKER_READY) return;
+      thread.off('message', loaded);
+      resolve();
+    };
+    thread.on('message', loaded);
+    thread.once('exit', (code) => reject(new Error(`the worker exited (${code}) before its module loaded`)));
+  });
+  // Only a test that waits for it hears of a worker that never loaded.
+  ready.catch(() => {});
   const adapter = {
     thread,
+    ready,
     exited: new Promise((resolve) => thread.once('exit', resolve)),
     postMessage: (data) => thread.postMessage(data),
     terminate: () => {
@@ -408,8 +426,11 @@ function nodeMarkdownWorker() {
     },
     terminateCalls: 0,
     addEventListener(type, listener) {
-      if (type === 'message') thread.on('message', (data) => listener({ data }));
-      else if (type === 'error') thread.on('error', (err) => listener({ message: String(err?.message ?? err) }));
+      if (type === 'message') {
+        thread.on('message', (data) => {
+          if (data !== WORKER_READY) listener({ data });
+        });
+      } else if (type === 'error') thread.on('error', (err) => listener({ message: String(err?.message ?? err) }));
       else if (type === 'messageerror') thread.on('messageerror', (err) => listener({ message: String(err?.message ?? err) }));
     },
   };
@@ -421,10 +442,31 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 describe('Markdown worker: a real worker thread (AC-B3-5)', () => {
   test('MW-20: \'[a](\' and \'[^a]\' repeated to 2 MB pass the time limit: too-complex, the thread exits, and the window\'s thread runs on meanwhile', async () => {
     const workers = [];
-    // 1 s: a cold worker thread answers in about 0.1 s, so the renders that follow a stop are not cut short.
-    const renderer = createMarkdownRenderer({ createWorker: () => workers[workers.push(nodeMarkdownWorker()) - 1], timeoutMs: 1000 });
+    // 1 s, the limit under test. The renders that must answer ('# warm' and
+    // '# again') get a worker whose module has loaded (`ready`, an event),
+    // so the limit is a parse's alone. It was assumed instead ("a cold
+    // worker thread answers in about 0.1 s"), and at a load of about 25 the
+    // cold start alone took the second (task C run 8: '# warm' was
+    // too-complex; task D, T-20261207-212239-9704). Every assertion stays.
+    let spare = null;
+    const loadedWorker = async () => {
+      spare = nodeMarkdownWorker();
+      let guard;
+      const hung = new Promise((resolve) => { guard = setTimeout(() => resolve('not loaded'), 30_000); });
+      const loaded = await Promise.race([spare.ready.then(() => 'loaded'), hung]).finally(() => clearTimeout(guard));
+      assert.equal(loaded, 'loaded', 'the worker module loads (a hang guard, not the limit)');
+    };
+    const renderer = createMarkdownRenderer({
+      createWorker: () => {
+        const made = spare ?? nodeMarkdownWorker();
+        spare = null;
+        return workers[workers.push(made) - 1];
+      },
+      timeoutMs: 1000,
+    });
     try {
       // Started and answering first, so that the limit below is the parse's alone.
+      await loadedWorker();
       assert.equal((await renderer.render('# warm', AT)).status, 'ok', 'the worker answers');
       for (const hostile of ['[a]('.repeat(500_000), '[^a]'.repeat(500_000)]) {
         assert.ok(hostile.length <= MARKDOWN_PREVIEW_MAX_BYTES, 'within the 2 MB limit: only the parse is slow');
@@ -436,6 +478,9 @@ describe('Markdown worker: a real worker thread (AC-B3-5)', () => {
         const took = performance.now() - started;
         clearInterval(ticker);
         assert.deepEqual(result, { status: 'too-complex' }, hostile.slice(0, 8));
+        // Both bounds are the limit itself, the property: stopped at 1 s,
+        // not before it and not long after it (the window's thread is free
+        // to fire the timer, ticks below).
         assert.ok(took >= 950 && took < 4000, `stopped after ${took.toFixed(0)} ms`);
         assert.ok(ticks >= 20, `the window's thread ticked ${ticks} times while the worker parsed`);
         assert.equal(worker.terminateCalls, 1, 'terminate() was called');
@@ -443,11 +488,16 @@ describe('Markdown worker: a real worker thread (AC-B3-5)', () => {
         assert.notEqual(exit, 'still running', 'the thread really stopped: its exit event fired');
         // The next render starts a fresh worker, which answers.
         const count = workers.length;
+        await loadedWorker();
         assert.equal((await renderer.render('# again', AT)).status, 'ok');
         assert.equal(workers.length, count + 1, 'a fresh worker');
       }
     } finally {
       renderer.dispose();
+      if (spare) {
+        spare.thread.terminate();
+        workers.push(spare);
+      }
       await Promise.all(workers.map((w) => w.exited));
     }
   });

@@ -72,6 +72,7 @@ that layout the next time you open it.
   - [Settings and themes](#settings-and-themes)
   - [Keyboard shortcuts](#keyboard-shortcuts)
 - [Platform notes](#platform-notes)
+- [Reporting a problem: Copy Diagnostics](#reporting-a-problem-copy-diagnostics)
 - [Troubleshooting](#troubleshooting)
 - [Develop](#develop) · [Build](#build) · [Test](#test) ·
   [Verify on Windows](#verify-on-windows) ·
@@ -168,8 +169,39 @@ the command, and Copy Session ID (AGENT SESSIONS) shows "Session ID copied".
 If the clipboard refuses, or there is nothing to copy, an error says so and
 stays. The other copy actions, such as Copy Relative Path in the Explorer or
 copying a terminal's selection, do not show a toast yet; that is later work.
+*Copy Diagnostics* in the command palette confirms the same way, with
+"Diagnostics copied (3 problems, masked) — paste it into your report"; see
+[Reporting a problem](#reporting-a-problem-copy-diagnostics).
 Send to Agent says what it typed and where, and a read-only terminal says
 why it dropped what you typed, the same way.
+
+An error toast can be dismissed from the keyboard too. **Escape** takes down
+the newest one, one per press, when nothing else wants the key: not in a
+terminal (Claude Code, vim and the shell keep their Escape), and not while the
+command palette, a dialog, a menu or the notification bell's list is open, or
+a field such as the Explorer's
+filter or a terminal's find bar is using it, since those close on Escape
+themselves. *Dismiss Error Toasts* in the command palette, listed only while
+an error toast is up, takes down every error at once. Neither touches a
+confirmation, and neither moves the keyboard. The suites check this through
+the keyboard table with the context the app builds (`toast_store` TO-13,
+TO-14, TO-15) and in the palette mounted on a stand-in page (`palette_mounted`
+PM-21). What none drives is the app's own web view and its editor, so that
+needs a person, and none has checked it yet:
+
+- **H30** — in the app on macOS (WKWebView), make an error toast appear (for
+  example, make a terminal read-only from the command palette and type a
+  letter in it: a toast says why nothing was typed), then click an empty
+  part of the status bar, so no terminal has the keyboard, and press Escape:
+  the error goes. Make two, press Escape twice: the newer goes first. Make one, click
+  into the editor and press Escape: it goes, and the editor keeps the
+  keyboard. Make one, click into another terminal (not read-only) running
+  `vim` (or Claude Code) and press Escape: the error stays and the program gets the Escape. Make one,
+  open the command palette and press Escape: the palette closes and the error
+  stays. Make one, open the bell's list in the status bar and press Escape: the
+  list closes and the error stays. With an error and a confirmation up, run *Dismiss Error Toasts* from
+  the palette: the error goes, the confirmation fades as usual, and the
+  keyboard is back where it was. **Not performed yet.**
 
 The words this README uses:
 
@@ -318,7 +350,11 @@ No click in a preview can take the window away from the app.
 
 **Images in Markdown.** A relative image inside the open folder is read
 from disk and drawn inline, at most 50 images and 50 MB of them per
-document. Each image also has the image-tab limits above. Remote images
+document. Each image also has the image-tab limits above. Images past the
+first 50 shown are drawn as boxes. An image that is missing or too large is
+a box that does not count toward the 50, and the next image is shown in its
+place. The preview checks the size of at most 200 image files per document;
+any image after those is a box too. Remote images
 (`http`, `https`) are **never fetched**. They, and images given as an
 absolute path, `file:` or `data:`, or a path out of the folder, are drawn as
 a dimmed box with their alt text and address. When an image changes on
@@ -503,6 +539,29 @@ on from the terminal being split: it opens in that terminal's current folder,
 in the same shell — a Git Bash split stays Git Bash, in the same directory.
 Settings ▸ Terminal ▸ *Split Directory* makes splits start like any new
 terminal instead (VS Code's `terminal.integrated.splitCwd`).
+
+Dragging a divider does not take the keyboard away: once you let go, what
+you type goes where it went before the press, the terminal or the editor
+you were typing in, with no click needed. That holds for a right or middle
+press on a divider too, and for a drag with two fingers, which ends when the
+last one lifts. A program that asked to be told about focus sees the
+terminal lose it for the drag and get it back after. A divider you reached
+with Tab keeps the keyboard and its ring, even when you drag it. The suites
+check this on a stand-in page (`separator_focus` DV-15 to DV-18) and with a
+real mouse drag in headless Chromium (`workbench_focus_headless` WF-13).
+What none drives is the app's own web views, or whether they focus a
+divider on a right or middle press, so that needs a person, and none has
+checked it yet:
+
+- **H29** — in the app on macOS (WKWebView), click into a terminal and type
+  a few letters, drag a divider of the split and let go, and type again
+  without clicking: the letters reach the same terminal, and the divider's
+  highlight is back to the plain line. Then right-click a divider (and
+  middle-click it, if the mouse has a middle button) and type again: the
+  letters still reach that terminal, and the divider shows no focus ring.
+  Then drag that divider with the main button: the highlight follows the
+  pointer across its whole hit area. Do the same after typing in the
+  editor: the keys go back to the editor. **Not performed yet.**
 
 **Even out and rearrange panes.** *Equalize Splits* in the command palette
 gives every pane of the group the same share, nested splits included, and
@@ -713,6 +772,55 @@ holds on the GPU. Its text, scrollback history and marks stay, it keeps
 reading what its program prints, and it gets a new renderer the moment it is
 shown again, at the same size. Showing it within the 5 minutes starts the
 count again. This is always on, with no setting.
+
+**Where the shell integration's files go, and when they go away.** For zsh
+and bash, NexTerm writes small rc files that read yours first and then add
+its hooks; PowerShell gets a script. They are kept in a folder of the
+running NexTerm's own in the temp directory. On macOS and Linux that is
+`nexterm-<uid>-<pid>-<random>` in `$TMPDIR` (`/tmp` when it is not set): only
+you can enter it, and nobody can make one with its name first. On Windows it
+is `%TEMP%\nexterm-<pid>`. The folder is removed when NexTerm quits. zsh
+finds its files there through `ZDOTDIR`, which points at the folder only
+while zsh starts: the last of the files gives `ZDOTDIR` back (the one
+NexTerm was started with, the one your `~/.zshenv` sets, or none). So a tmux
+server, an editor or a daemon started from a NexTerm terminal that keeps
+running after NexTerm quits still starts zsh with your own dotfiles, and a
+login shell reads your `.zlogout` when it exits. The price: a `zsh` you
+start inside a NexTerm terminal (typing `zsh`, or `exec zsh`) reads your
+files directly and gets no shell integration, so it shows no command blocks,
+exit codes or directory changes until you `exit` back to the outer shell or
+open a new terminal. bash and PowerShell get their file as an argument, which
+nothing they start inherits. A NexTerm that crashed, was killed or lost
+power leaves its folder behind. On macOS and Linux the next NexTerm removes
+those, in the background, the first time it starts a shell. It removes a
+folder only when all of these hold: the name is exactly that pattern, with
+your user id; it is a real folder, not a symlink; you own it; its mode is
+0700; and no process has the pid in its name any more. That last check sees
+only the processes on the same machine and in the same pid namespace. On
+Linux, a NexTerm of yours that runs in a container or sandbox with a pid
+namespace of its own (toolbox without `--pid host`, for one) and shares your
+`/tmp`, or one on another machine that shares a `$TMPDIR` on a network
+drive, looks dead, and its folder can be removed while it runs. It makes a
+new one the next time it starts a shell, so at worst a shell starting at
+that very moment comes up without the integration. Give such setups a
+`$TMPDIR` of their own. Earlier versions removed none, and left one folder
+per start, so the first start of this version clears all of those at once. On Windows a crashed
+NexTerm's folder stays until Windows' own clean-up (Storage Sense, Disk
+Cleanup) takes it. `cargo test pty::shell_integration` checks the removal
+and the sweep in private folders of its own, and never sweeps the real temp
+directory. A run leaves its own one folder, as before, and the next NexTerm
+start sweeps it. No test quits the real app, so that needs a person, and
+nobody has checked it yet (Windows:
+[WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V86):
+
+- **H35** — on macOS, in Terminal.app, run
+  `ls -d "$TMPDIR"nexterm-$(id -u)-* | wc -l` and write down the number. Start
+  NexTerm and open a terminal. In Terminal.app, `ls -d "$TMPDIR"nexterm-$(id -u)-*`
+  now lists one folder whose middle number is NexTerm's pid
+  (`pgrep -x nexterm`), plus one for each other NexTerm that is still
+  running; the folders of NexTerm processes that have ended are gone. Quit
+  NexTerm with `⌘Q` and list again: its folder is gone too. **Not performed
+  yet.**
 
 **Select, copy and paste — the way Warp does it.** Drag over any text to
 select it; double-click takes a word, triple-click a line. The selection is on
@@ -1120,6 +1228,21 @@ With it on, the rules are:
 - **Live output only.** Output a terminal received before you first looked at
   it, and restored scrollback, is ignored: what a program copied an hour ago
   in a background tab is not what you want on the clipboard now.
+- **At most 4 copies in 2 seconds per terminal.** A program that copies
+  faster does not make the clipboard flicker: the copies beyond that are
+  merged, and only the latest is put on the clipboard once the 2 seconds
+  allow it, so the clipboard still ends with the program's last copy — up to
+  2 seconds late. Anything you copy yourself in that gap can be overwritten
+  by it. Just before that late copy, NexTerm checks again that the setting
+  is still on; if you turned it off meanwhile, the copy is dropped.
+- **A flood stops copies.** More than 50 copy requests within 10 seconds is
+  not copying — it is output nobody meant as copies, such as a replayed log
+  or a file shown with `cat`. NexTerm then takes no copies from that
+  terminal, the waiting one included, until it has gone 10 seconds without a
+  request. The first time, it prints one notice in that terminal saying so
+  (it never says what the text was); it does not repeat in that terminal
+  until NexTerm restarts, and like the other notices it waits for a
+  full-screen program to leave the screen.
 - **Nothing is logged.** What a program copies is never written to the log,
   kept in notifications, or saved with the scrollback.
 
@@ -1413,7 +1536,21 @@ what it is doing right now:
   that is also what a screen reader says. Every row moves on together, once a
   minute on the minute, from one clock that runs only while a row has a time
   to count; a plain shell's row, and every row with Show Agent and Status
-  off, shows no time and is not redrawn for it.
+  off, shows no time and is not redrawn for it. After the computer wakes from
+  sleep, or a window that was in the background comes to the front, the time
+  is right within 10 seconds: the clock reads the wall clock again when the
+  window shows or gets focus, and looks at it every 10 seconds while a row
+  has a time to count, still redrawing a row only when the minute changed.
+  The suites check it on a fake clock (`elapsed_time` MIN-14 to MIN-16). What
+  none drives is a real sleep, and whether the app's web view tells the
+  window it is back, so that needs a person, and none has checked it yet:
+  - **H31** — in the app on macOS, start Claude Code in a terminal and give
+    it work so its row says *Working*; close the lid or choose Sleep for at
+    least 5 minutes, wake the Mac, and read the row at once: within 10
+    seconds it says the minutes that really passed (sleep included), not
+    the number from before the sleep. Do it once with NexTerm in front and
+    once with another app in front, switching back after the wake. **Not
+    performed yet.**
 - **The git branch of its folder**, or *detached* and the commit when the head
   is detached.
 - **The last notification**, dimmed once read. Hover it for the whole text
@@ -1586,7 +1723,11 @@ in alongside what you already have.
 layout template: open it and each terminal types its command the moment its
 shell has drawn its first prompt — the same wait NexTerm uses before typing an
 agent, so nothing is typed ahead of the prompt and echoed twice (a shell that
-never reports its prompt, like fish or sh, gets it after three seconds). It is
+never reports its prompt, like fish or sh, gets it after three seconds; one
+that reports it but is slow, or asks something first, keeps the command
+waiting for as long as it takes, with a strip above the terminal to type it
+now or cancel it: see *Held for the first prompt* under *What NexTerm types is
+not taken by a start-up question*). It is
 typed as you would type it, with `Enter`, in zsh, bash, PowerShell or cmd
 alike — in the default shell, since a saved group does not remember which
 shell each terminal ran. Right-click the saved group → *Edit Startup
@@ -1622,7 +1763,11 @@ join its group instead of rearranging the editor. Settings ▸ Text Editor ▸
 Code runs in a terminal, and that terminal comes back offering the
 conversation: *Resume* types the command that continues it. Nothing starts by
 itself — an agent spends tokens — and the terminal's scrollback is not
-restored, only the conversation inside the agent. It works for an agent you
+restored, only the conversation inside the agent. *Resume* types once the
+shell has drawn its first prompt; a shell that is slow to start, or asks
+something first, holds the command, with *Type Now* and *Cancel* on a strip
+above the terminal (see *Held for the first prompt*), and *Cancel* leaves the
+offer up. It works for an agent you
 typed yourself (`opencode`, `opencode -c`, `claude`, `claude --resume <id>`) as
 well as one started from a pane's menu (right-click the empty part of its tab
 strip → *New opencode Terminal* / *New Claude Code Terminal*); a line that
@@ -1799,6 +1944,11 @@ restored terminal's *Resume*, it checks Claude Code's transcripts:
   looking at another config folder than your shell's, for instance when
   `CLAUDE_CONFIG_DIR` is set only in your shell profile), something unreadable
   or a link, or no answer within about 2 seconds.
+
+Because the check can take that long, NexTerm looks again right after it for a
+password prompt that came up meanwhile (sudo in a shell startup file, an ssh
+key's passphrase). If there is one, nothing is typed into it, the offer to
+resume stays on screen, and the terminal says why.
 
 When the list is loaded, an entry whose conversation was never saved, by the
 same test, is removed from it, unless a terminal in this window is running or
@@ -2493,11 +2643,14 @@ the startup commands of a layout template or a saved workspace, a resumed or
 forked conversation, *Resume* in a restored terminal that offers its
 conversation back, `nexterm-cli new-split` with a command, and a project
 command run in a new split or a new tab. It types once the shell has drawn
-its first prompt, or after 3 seconds. Oh My Zsh's "Update Oh My Zsh? [Y/n]"
-and powerlevel10k's configuration wizard come up while `.zshrc` runs, before
-that first prompt. Without the variables below, the wait runs out and the
-question takes the first character of the line as its answer: `codex` runs
-as `odex`, and a command starting with `y` (`yarn dev`) starts an update. So
+its first prompt; a shell that never reports its prompt gets the line after
+3 seconds (see *Held for the first prompt* below). Oh My Zsh's "Update Oh My
+Zsh? [Y/n]" and powerlevel10k's configuration wizard come up while `.zshrc`
+runs, before that first prompt. Before NexTerm held the line for that prompt,
+the wait ran out and the question took the first character of the line as
+its answer: `codex` ran as `odex`, and a command starting with `y`
+(`yarn dev`) started an update. The line now waits for the answer, but the
+question would still stop every such terminal until it is answered. So
 NexTerm starts:
 
 - **every terminal** with `POWERLEVEL9K_DISABLE_CONFIGURATION_WIZARD=true`:
@@ -2518,8 +2671,9 @@ Oh My Zsh honours `DISABLE_AUTO_UPDATE` only while `.zshrc` sets no
 `zstyle ':omz:update' mode`. With none, which is how Oh My Zsh's template
 ships, it would ask, and the variable stops it; the modes `auto`, `reminder`
 and `disabled` never ask. But a `.zshrc` that says
-`zstyle ':omz:update' mode prompt` still asks in every terminal, and the
-question still takes the first character of what NexTerm types. Use
+`zstyle ':omz:update' mode prompt` still asks in every terminal. NexTerm
+holds what it would type until the question is answered, but *Type Now*
+pressed while it asks gives the question the line's first character. Use
 `reminder` there to be told about updates without being asked. bash, fish
 and a zsh without Oh My Zsh or powerlevel10k are not affected.
 
@@ -2536,10 +2690,68 @@ not run. This check still needs a person, and none has been made yet:
   asks nothing and updates nothing, while a plain New Terminal beside it
   still asks (answer `n`). Then add `zstyle ':omz:update' mode prompt` to
   `.zshrc`, make the update due again and open the group: write down what
-  happens. Expected: it asks, takes the `y` as its answer and updates, and
+  happens. Expected since the line is held (below): it asks, the strip above
+  the terminal names `startup command: yes nexterm | head -n 1`, and nothing
+  is typed; answer `n`, and `nexterm` is printed after the prompt. *Type
+  Now* pressed while it asks gives it the `y` as its answer: it updates, and
   zsh then reports `es` as not found; that is the known limit. With
   powerlevel10k and no `~/.p10k.zsh`, neither a new terminal nor the group's
   starts the wizard, and `p10k configure` still does.
+
+**Held for the first prompt.** zsh, bash, PowerShell and cmd tell NexTerm
+each time they draw a prompt, the first one included. In those, NexTerm
+waits for that first prompt as long as it takes before it types a line of
+its own, so a slow `.zshrc`, or one that asks something first (compinit's
+"Ignore insecure directories and continue [y] or abort compinit [n]?", a
+`read`), no longer gets the line as its answer. While a line waits, a thin
+strip above the terminal says *Waiting for the shell's first prompt to
+type:* and names what waits: *Claude Code*, *opencode (resume)*, *Claude
+Code (fork)*, `startup command: npm run dev`, `project command: make test`.
+It has two buttons:
+
+- *Type Now* types the line at once, as NexTerm used to after 3 seconds.
+  It is greyed out while the terminal asks for a password, since the line
+  would not be typed into that anyway. A later line NexTerm types into the
+  same shell does not wait again.
+- *Cancel* types nothing. A new agent terminal stays a plain shell, a
+  restored terminal offers *Resume* again, a fork's terminal is left as it
+  is, and a startup or project command is reported in the terminal as not
+  typed (`startup command not typed — cancelled: npm run dev`).
+
+The strip never takes the keyboard. Answer the question in the terminal and
+the line follows the prompt. The strip goes when the line is typed, when you
+cancel, or when the terminal closes or its shell exits or restarts. There is
+no time limit. A program's `nexterm-cli send` never waits for it.
+**The limits:** an rc file that execs tmux or another shell never lets the
+outer shell report its first prompt, so the line waits until you pick *Type
+Now* or *Cancel*. fish, sh, WSL, any other shell, and a shell whose NexTerm
+integration could not be set up still get the line after 3 seconds. On
+Windows, a `bash` in the Windows folder (System32's `bash.exe`), one
+in a `\Microsoft\WindowsApps\` folder (the Store's WSL alias) and a plain
+`bash`, whichever one `PATH` finds, count as WSL and keep the 3 seconds; Git
+Bash, given by its full path, is held.
+
+The suites check the hold on the browser mock (`prompt_hold` PH-00 to PH-09),
+the strip mounted with real React (`prompt_wait_strip_mounted` PW-01 to
+PW-06), and which shells report (`cargo test` pty::shell_integration). None
+runs a real slow rc file in the app, so that needs a person, and none has
+checked it yet:
+
+- **H32** — in the app on macOS, with zsh as the default shell, on a test
+  account or with a `.zshrc` you have a copy of. (1) Put `sleep 8` at the
+  top of `.zshrc`, save a group whose one terminal has the startup command
+  `echo held`, and open it: for about 8 seconds the strip names
+  `startup command: echo held` and nothing is typed, then `held` is printed
+  once, after the prompt, and the strip goes. (2) Make compinit ask: create
+  a folder, make it group-writable (`chmod g+w`), and add it to `fpath`
+  before `compinit` runs in `.zshrc`. Open a New Claude Code Terminal:
+  compinit asks whether to ignore insecure directories, the strip names
+  *Claude Code*, and the question gets no letter; answer `y`, and `claude`
+  is typed after the prompt. (3) Do (2) again and click *Type Now* while it
+  asks: the line goes in at once, and the question takes its first letter.
+  (4) Do (2) again and click *Cancel*: nothing is typed, the strip goes, and
+  the terminal stays a plain shell. Each time, the keyboard stays in the
+  terminal: what you type after a click reaches it. **Not performed yet.**
 
 ### Settings and themes
 
@@ -2912,8 +3124,236 @@ macOS keeps its traffic lights and the system menu bar.
   as failed when the helper has already ended by the time it looks, but it
   may end a moment later. `systemd-inhibit --list` shows the lock while it
   holds.
+- Paste a *Copy Diagnostics* report before you quit NexTerm: the clipboard
+  goes with the program that copied, unless a clipboard manager keeps it
+  ([Reporting a problem](#reporting-a-problem-copy-diagnostics)).
+
+## Reporting a problem: Copy Diagnostics
+
+When something goes wrong, run *Copy Diagnostics* in the command palette
+(`⌘⇧P`; it is always listed). It puts a report of the recent problems and
+the app's facts on the clipboard, masked, for you to paste into a bug
+report. A toast says "Diagnostics copied (3 problems, masked) — paste it
+into your report". If the clipboard refuses, an error starting
+"Not copied: " says so and stays. The report is plain text and nothing is
+sent anywhere: read it before you share it.
+
+**Where the problems come from.** NexTerm keeps two lists of problems in
+memory, from the moment it starts. There is no setting; it is always on.
+
+- The native side's: every problem or warning it prints (a config folder it
+  cannot find, a window that would not close, scrollback or agent history it
+  could not save or read, a folder it could not watch or remember,
+  `nexterm-cli` not on the PATH, keep-awake failing on Windows), kept as a
+  fixed sentence written for that place in the code, which says what went
+  wrong and carries none of the line's data (no folder, path or reason);
+  standard error still prints the line as before. And any panic of the
+  native side: where it happened (file, line and column) and, when the
+  panic's text is fixed in the source (`panic!("…")`), that text, with
+  quoted parts written `<text>`, cut to 200 characters; a panic whose text
+  was built from data (most are) is kept as
+  `(formatted message withheld)`. Standard error still shows it whole.
+- The page's: uncaught errors and unhandled promise rejections, the first
+  words of every error or warning NexTerm itself writes to the console, the
+  fact that a library wrote one, every error toast, and an error that
+  stopped the window drawing, with its component stack. An error is kept by its name, its code and where it
+  happened, never by its message.
+
+**How a message is written.** A recorded message is cut down to what cannot
+carry your data, before it is masked:
+
+- an uncaught error, a rejected promise and the error that stopped the
+  window drawing keep the error's name, its code when it looks like one,
+  and where it happened, never its message: `Uncaught TypeError at
+  index-abc.js:12:34`, `Unhandled rejection: Error ENOENT at
+  index-abc.js:10:5`. A promise rejected with text keeps only its length,
+  `Unhandled rejection (text, 24 chars)`. The stack keeps its frames, each
+  script as its file name with line and column, never the first line, which
+  repeats the message;
+- a console line of NexTerm's own keeps only its first words. They start
+  with fixed words of NexTerm's (`[Terminal] `, `[EditorStore] `, …) and
+  hold nothing of yours. Values after them are dropped, except an error's
+  name and code (`[Error ENOENT]`), never its message;
+- a console line a library writes (the editor, React, …) is kept only as
+  `console warning from a library (text withheld)` or `console error from
+  a library (text withheld)`, with the name and code of an error logged
+  with it, whatever the line says. A library's words can name a folder or a
+  file in a way no rule can cut out. The one exception is xterm's parser
+  error, kept by its own fixed words `xterm.js: Parsing error:`;
+- an error toast is the fixed words `error toast`, never its text (a toast
+  can name a tab, a file or a folder);
+- as a second guard, in what is kept, a path (`/…`, `~/…`, `~name/…`,
+  `./…`, `../…`, `C:\…`, `C:/…`, `\\server\…`, `\\?\…`, also right after
+  `<`, `>` or `|`, and `user@host:path`) is written `<path>`, a link of any
+  kind (`https://…`, `file://…`) `<url>`, an e-mail address `<email>`, an
+  IP address `<ip>`,
+  and text in quotes (`'…'`, `"…"`, `` `…` ``, `“…”`, `‘…’`, `«…»`, `‹…›`,
+  `「…」`, `『…』`, `„…“`) `<text>`. A quote that opens at the start of a word
+  and never closes runs to the end; an apostrophe inside a word (`Bob's`)
+  is not a quote. The control API's address, a socket path or a
+  `\\.\pipe\…` name, is written `<path>` as well;
+- wherever a message is cut short, the word the cut lands in is left out,
+  so the start of a key or a name never stays behind.
+
+Each list keeps the last 200 problems and at most 64 KiB of text. A message
+is cut at 1 KiB and a page stack at 8 lines. The same problem twice in a row
+is one entry with a count, so a flood of one warning costs one entry. Older
+entries drop out, and the report says how many did.
+
+**What the report holds**, in this order:
+
+- four first lines saying what is masked, what each kind of problem keeps
+  (as above), and what is never included, then when the report was made;
+- *App*: the version, a release or debug build, how long the page has been
+  running, and whether the native side answered. If it does not answer
+  within 5 seconds, the report still comes, with the page's part alone and
+  "Backend facts: unavailable" saying why in fixed words ("the backend
+  refused the request", "the backend did not answer within 5 s");
+- *System*: the OS's name, version and build, the architecture, the kernel
+  release where there is one, the web view's engine as its user agent names
+  it (`Webview: WebKit 605.1.15`, `Webview: WebView2 (Edge 131.0.…)`) and,
+  after `, version`, the version the runtime itself reports, the page's
+  language and the display's pixel ratio. On macOS the user agent's WebKit
+  number never changes, so there the real version is the `, version …`
+  part;
+- *Terminals*: how many terminals and groups, then one line per terminal
+  (`T1`, `T2`, … up to 100) with its shell's kind and file name, how it is
+  drawn (WebGL or DOM, a lost WebGL context, released while hidden, on
+  screen, GPU failures) and its agent as the report prints it:
+  `agent claude`, `agent opencode` or `agent none`;
+- *Settings that differ from the defaults*: switches, numbers, choices, a
+  built-in theme and the font family (cut to 100 characters) are shown. The
+  others say only that they changed, or give a count: your own commands,
+  the default folder, the external editor command, an imported theme (its
+  name withheld), key bindings (how many, and for which commands, never the
+  keys) and the default shell (its kind and file name only). A setting added
+  in a later version is withheld until someone decides it may be shown;
+- *IME trace*: on or off, and how many entries. The trace itself is never
+  in it; that is *Copy IME Trace* ([Troubleshooting](#troubleshooting));
+- *Backend problems* and *Page problems*, oldest first: the time, level,
+  area, repeat count, message and stack.
+
+The report is at most 64 KiB. To fit, the oldest problems are left out, and
+the report says how many.
+
+**What is never in it:** what a terminal shows or has printed, what you
+typed, the clipboard, environment values, file contents, your folders (a
+terminal's working directory included), tab titles, session and tab ids,
+the command lines you set up (startup, template, project and agent
+commands), the message of any error, and the text of a line a library
+wrote to the console. These are kept out by how the report is built, not
+by masking. A terminal is `T1`, `T2`, …, and a warning that would carry one
+of your command lines, a folder or a tab title is recorded in fixed words
+(the developer console still shows it whole). NexTerm's own lines name no
+folder, and a library's line is kept only as the fixed words above.
+
+**What is masked**, everywhere in the report, in this order:
+
+1. text shaped like a credential (a token, a key, a password, a PEM block),
+   as in saved scrollback: `[hidden]`. The report adds rules of its own:
+   the value after a name with SECRET, TOKEN, PASSWORD, PASSWD, PASS,
+   API_KEY, AUTH, CREDENTIAL or PRIVATE in it (`NAME=value`,
+   `NAME: value`), however short; 32 or more hex digits; and 40 or more
+   base64 characters with capitals, small letters and digits in them. Words,
+   version numbers and short commit hashes stay;
+2. your home folder, in any case and in every spelling (`/Users/you`,
+   `C:\Users\you`, `C:/Users/you`, `\\?\C:\Users\you`, %-escaped, its 8.3
+   short name): `~`;
+3. any other user's home: `/home/<user>/…`, `C:\Users\<user>\…`. On
+   Windows the name runs to the next `\`, spaces included, so
+   `C:\Users\Bob Smith\x` is `C:\Users\<user>\x`;
+4. the computer's name, its `.local` form and its first part: `<host>`;
+5. your user name, as a whole word, when it has 3 characters or more, and
+   its 8.3 form: `<user>`. Masking ignores case, so it hides too much rather
+   than too little;
+6. control characters: `\u` escapes, so pasting the report into a terminal
+   cannot drive it.
+
+**Memory only.** Nothing is written to disk, and nothing is sent: the report
+goes to the clipboard, and only when you ask. Quitting NexTerm empties both
+lists, so copy the report before you quit or restart. A problem in the first
+moment of the page's start, before its recording begins, is not in it.
+
+**When the window stops drawing.** If an error stops NexTerm drawing its
+window, an error screen takes its place: "NexTerm stopped drawing this
+window after an error", the error's name and message (masked, on one line,
+no stack; on your screen only, since the report keeps the error's name and
+place, not its message), and a *Copy Diagnostics* button whose result is
+said beside it.
+There is no reload button, by design: a reload would empty the page's list
+before you copied it, and would end every running terminal (see the note on
+reloading under [Keyboard shortcuts](#keyboard-shortcuts)). Copy the report,
+then quit and reopen NexTerm.
+
+**On Linux, paste before you quit.** The clipboard there is served by the
+program that copied, so when NexTerm quits the report goes with it, unless a
+clipboard manager kept a copy. NexTerm writes it through X11, and under
+Wayland through XWayland.
+
+**A crash that ends NexTerm** takes both lists with it. The operating system
+keeps its own report of the crash; attach it next to NexTerm's, after
+reading it, since NexTerm does not mask it:
+
+- macOS: Console ▸ *Crash Reports*, or the files named after NexTerm in
+  `~/Library/Logs/DiagnosticReports/`;
+- Windows: Event Viewer ▸ Windows Logs ▸ *Application* (an *Application
+  Error* entry for `NexTerm.exe`), or Reliability Monitor (`perfmon /rel`);
+- Linux: `coredumpctl list` where systemd-coredump catches crashes, or
+  `/var/crash/` where apport does (Ubuntu).
+
+The suites check the two lists, the masking and the report (`cargo test`
+diagnostics, including a child process with the real panic hook and a
+folder with a space in its name that cannot be watched;
+`diagnostics_backend_sites`, which pins every native site's fixed sentence,
+`diagnostics_capture`, `diagnostics_masking`, `diagnostics_report`,
+`diagnostics_fail_closed`, with the quote, path, address and cut cases,
+an error rejected with a command line in its message, a library's console
+lines naming folders, and the backend's refusal, and
+`diagnostics_console_sites`, which lists every console warning and error
+of the page and fails on a new one nobody classified, on the console
+reached under another name, or on a head of NexTerm's own lines that is
+missing from the list the page keeps, or no longer used), the palette command
+on the mock bridge (`commandPalette` TC-PAL-10 to TC-PAL-12,
+`palette_mounted` PM-22) and the error screen mounted with real React
+(`diagnostics_error_boundary` EB-01 to EB-04). None runs the app, its web
+view or a real clipboard, so that needs a person, and none has checked it
+yet (Windows: [WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V85):
+
+- **H33** — in the app on macOS (WKWebView): open a folder under your home
+  with a name you will recognise, then another folder, rename the first in
+  Finder, and open it from *Open Recent* (`⌥⌘O`): it is refused, with no
+  toast, and leaves the list. Rename a terminal's tab to a word you will
+  recognise, make that terminal read-only (*Terminal: Toggle Read-Only* in
+  the command palette), click into it and type a letter: an error toast
+  says it was not typed, naming the tab. Run *Copy Diagnostics*: the toast
+  counts the problems. Paste the report into a text editor. It has the App,
+  System and Terminals sections, with macOS's version and build, a
+  `Webview:` line whose real version is its `, version …` part, and one
+  line per terminal naming its renderer (not "renderer unknown"). Under
+  Page problems the refusal is the entry
+  `[console] [EditorStore] Could not open a folder:`, with nothing of the
+  folder after it, and the read-only notice is the entry
+  `[toast] error toast`. Read the first lines: they say what each kind of
+  problem keeps. Every Backend problems entry is a whole sentence with no
+  path in it, and no Page problems entry quotes an error's message. Every
+  `[console]` entry starts with NexTerm's own fixed words (`[Terminal]`,
+  `[EditorStore]`, …, and the unbracketed `Error executing palette item:`),
+  with `xterm.js: Parsing error:`, or reads
+  `console warning from a library (text withheld)` (or `error`). Search
+  the text for the folder's old and new names, the tab's word, your user
+  name, your home folder and the Mac's name (System Settings ▸ General ▸
+  Sharing): none is found. **Not performed yet.**
+- **H34** — the Linux app, once in an X11 session and once under Wayland:
+  H33's steps, with the folder renamed in the file manager. Paste the report
+  before quitting: it is there, and masked. Copy it again, quit NexTerm, and
+  paste: write down whether it is still there, and whether a clipboard
+  manager was running. **Not performed yet.**
 
 ## Troubleshooting
+
+**Something went wrong and you want to report it.** Run *Copy Diagnostics*
+in the command palette and paste the report into your bug report — see
+[Reporting a problem](#reporting-a-problem-copy-diagnostics).
 
 **macOS will not open NexTerm.** The build is unsigned. Right-click the app →
 *Open* once, or run `xattr -dr com.apple.quarantine /Applications/NexTerm.app`.
@@ -3022,6 +3462,10 @@ npm run tauri dev        # native window, hot-reloaded frontend
 npm run dev              # frontend only, in a browser, on :1420
 ```
 
+Node is the version in `.nvmrc` (24): `nvm use` or `fnm use` picks it up,
+and CI's `actions/setup-node` reads the same file in every job, so the suites
+run on the same major version here and on all three CI platforms.
+
 Anything new in the UI follows [STYLEGUIDE.md](STYLEGUIDE.md): the palette
 and its tokens, the accent, focus, corners, elevation, motion and reduced
 motion, sizes, wording and in-flight feedback, plus the decisions that were
@@ -3040,9 +3484,42 @@ plain `npm run tauri build` makes installers without it. `cargo test` and
 `cargo check` of the app need neither.
 
 CI (`.github/workflows/build.yml`) runs the test suite on every push and builds
-macOS, Windows and Linux bundles. Publishing is a separate, tag-only job:
-pushing a `v*` tag creates the release as a **draft**, checks that all eight
-expected assets are present and non-empty, uploads them, reads them back from
+macOS, Windows and Linux bundles. Beside them, a `clippy` job lints the app
+and `nexterm-cli` on all three platforms with
+`cargo clippy --locked --all-targets -- -D warnings`, on Rust 1.99.1, the build
+job's pin, so the toolchain to match locally is that one (`cargo +1.99.1 clippy`,
+under *Test*). It is pinned because clippy's lints change with every Rust
+release, and an unpinned one would turn unrelated PRs red on the day a new
+toolchain ships. It blocks on all three platforms: it passed on macOS, Linux
+and Windows (the Windows-only code included) in PR run 48311324328, so
+Windows no longer only reports. To bump the pin, make `cargo +<new version> clippy` with
+those flags clean in `src-tauri` and in `src-tauri/cli`, then change the clippy
+job's and the build job's `toolchain:`, this file and TEST_INFRA.md together;
+`tests/adversarial/ci_workflow.test.js` holds them equal.
+
+The build job also starts the app it has just built, on all three platforms:
+the **smoke check**, `tests/smoke/smoke.js`. It uses the app's own
+performance mode with scenario S7 (TEST_INFRA.md, *Performance mode*), and
+the step fails unless all of this happens:
+- the page comes up;
+- a real shell in a terminal answers a typed `echo ready` on the terminal's
+  screen;
+- `nexterm-cli` makes 200 calls through the control API without a failure;
+- the app is still running when it is stopped.
+
+It blocks on all three platforms (Linux's runs under Xvfb), so a build whose
+app does not start never reaches a release: it passed on macOS, Linux and
+Windows in PR run 48311324328, and Linux and Windows no longer only report.
+Each platform keeps the app's log, the report and, when the check
+failed, a screenshot as the artifact `smoke-<platform>`. The release never
+publishes that artifact, because it only takes `nexterm-*`. The smoke check
+does not look at pixels and sends no real keyboard or mouse input.
+TEST_INFRA.md, *CI*, says what it proves and what it does not, and how to run
+it by hand with an identifier and a `HOME` of its own.
+
+Publishing is a separate, tag-only job that waits for the bundles and for
+clippy: pushing a `v*` tag creates the release as a **draft**, checks that all
+eight expected assets are present and non-empty, uploads them, reads them back from
 the API to confirm the sizes match, and only then makes the release visible.
 A build that loses a platform leaves a draft behind instead of a half-finished
 public release.
@@ -3053,6 +3530,16 @@ so it behaves differently on each: ConPTY is not a unix pty, and
 `C:\Users\me\project\src` is not a path that any `/`-shaped assumption
 survives. The Windows job also reads the PE header of the binary it just built
 and refuses anything that would open a console window beside the app.
+
+Vulnerable dependencies are reported by GitHub's **Dependabot alerts**, which
+are on for this repository. GitHub reads `package-lock.json`,
+`src-tauri/Cargo.lock` and `src-tauri/cli/Cargo.lock` and lists every advisory
+that affects a locked version under the repository's **Security** tab ▸
+**Dependabot** (visible to the owner and to anyone given access to security
+alerts). They are alerts only: Dependabot opens no pull requests, there is no
+audit workflow, and an alert is not a CI gate, so a newly published advisory
+never turns an unrelated PR or a release red. Look at the list before a
+release and update an affected dependency as an ordinary change.
 
 ## Test
 
@@ -3070,6 +3557,19 @@ path is checked against the explorer on Windows rather than against a
 hand-written string. Without the fixture those cases report as `SKIPPED`
 rather than passing, so a run that checked nothing cannot look like a run that
 checked everything.
+
+Lint the Rust code in `src-tauri` and in `src-tauri/cli` with
+`cargo +1.99.1 clippy --locked --all-targets -- -D warnings`; the default
+toolchain's `cargo clippy` with the same flags is clean too. CI runs the
+pinned one in its `clippy` job (see *Build*), blocking on macOS, Linux and
+Windows.
+[TEST_INFRA.md](TEST_INFRA.md), *Backend and test stability*, covers how the
+suites stay reliable on a loaded machine: `pty::locale` probes one at a time
+behind a lock, a targeted `CI=1` run needs the agent-history fixture that
+AH-00 checks (one `cargo test` writes it), BH-05 polls until the drawing
+settles, RV-01's headless browser start gets three attempts, each in a
+fresh session, and a Rust test's temp folder is a `Scratch` guard that
+removes it even when the test fails.
 
 ## Verify on Windows
 
@@ -3110,7 +3610,10 @@ src-tauri/src
   fs/             folder-confined file commands + watcher; project_commands.rs reads
                   .nexterm/commands.json without following links or leaving the machine
   menu.rs         native menu described as data, so it is testable off-thread
-  commands/       the #[tauri::command] surface
+  commands/       the #[tauri::command] surface; nothing that touches the disk runs on the
+                  event-loop thread, and folder reads and searches, whole-file reads and
+                  saves, deletes and git status run on the blocking pool, so a big folder or a
+                  slow drive never holds the threads every other command shares
 src
   stores/         zustand stores (terminal tree, editor, settings, system info)
   components/     layout, terminal, editor, explorer, command palette

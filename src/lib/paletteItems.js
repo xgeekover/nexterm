@@ -171,6 +171,18 @@ export function paletteCommands(bindings = DEFAULT_RESOLVED) {
       subtitle: 'Every terminal stops asking for attention; the bell keeps the list',
       hint: hint('mark-notifications-read'),
     },
+    // Every error toast down at once (toastStore.js `dismissAllErrors`): an
+    // error stays until dismissed, and Escape outside a terminal takes down
+    // only the newest. Listed only while an error toast is up
+    // (`buildPaletteGroups`' `errorToasts`). A palette command only, with no
+    // chord, like Save All; the keyboard goes back where it was.
+    {
+      type: 'command',
+      id: 'cmd-dismiss-error-toasts',
+      command: 'dismiss_error_toasts',
+      title: 'Dismiss Error Toasts',
+      subtitle: 'Take down every error message in the corner; confirmations go by themselves',
+    },
     // No hint: nothing is bound to Save All. It used to show Save's chord,
     // which writes the active tab and leaves every other one unsaved.
     // The editor counterpart of a terminal's Move to New Pane (FC11): the
@@ -263,6 +275,17 @@ export function paletteCommands(bindings = DEFAULT_RESOLVED) {
       command: 'copy_ime_trace',
       title: COPY_IME_TRACE_TITLE,
       subtitle: 'The IME trace on the clipboard as text, to attach to a bug report',
+    },
+    // Copy Diagnostics (T-20261207-212239-a374; src/lib/diagnosticsReport.js):
+    // the problems both rings kept and the app's facts, masked, for a bug
+    // report. Always listed; palette only, beside the IME trace, as the
+    // other hand-copied report is (the error boundary's fallback offers it too).
+    {
+      type: 'command',
+      id: 'cmd-copy-diagnostics',
+      command: 'copy_diagnostics',
+      title: 'Copy Diagnostics',
+      subtitle: 'Recent errors and app facts on the clipboard for a bug report; secrets and home paths masked, nothing sent',
     },
     // The agent session history (AGENT SESSIONS in the side bar): palette
     // commands only, like the project commands.
@@ -578,6 +601,9 @@ export function forkTargetOfTab(tab, os = null) {
  * (lastCommandOutput.js `lastOutputUnavailableOfTab` of the active
  * terminal), or null: with a reason it is greyed out with it, as Send to
  * Agent is by `sendToAgent`. Undefined lists it as it is.
+ *
+ * `errorToasts` is whether an error toast is up (toastStore.js): Dismiss
+ * Error Toasts is listed only then. Undefined lists it as it is.
  */
 export function buildPaletteGroups({
   fileTree = [],
@@ -599,6 +625,7 @@ export function buildPaletteGroups({
   sendToAgent = undefined,
   lastOutput = undefined,
   markdownPreview = undefined,
+  errorToasts = undefined,
   agentTargets = [],
   agentText = null,
   limit = FILE_RESULT_LIMIT,
@@ -751,7 +778,9 @@ export function buildPaletteGroups({
       // Copy Last Command Output too: no screen, no output to copy.
       (cmd.command !== 'copy_last_command_output' || copyContext === undefined || Boolean(copyContext)) &&
       // Open Markdown Preview only while the editor shows a Markdown file's text.
-      (cmd.command !== 'open_markdown_preview' || markdownPreview === undefined || Boolean(markdownPreview))
+      (cmd.command !== 'open_markdown_preview' || markdownPreview === undefined || Boolean(markdownPreview)) &&
+      // Dismiss Error Toasts only while an error toast is up.
+      (cmd.command !== 'dismiss_error_toasts' || errorToasts === undefined || Boolean(errorToasts))
   ).map((cmd) =>
     // Its title names the N it copies.
     cmd.command === 'copy_terminal_context' && copyContext ? { ...cmd, title: copyContextLabel(copyContext.lines) } : cmd

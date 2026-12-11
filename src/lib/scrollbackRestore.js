@@ -149,7 +149,7 @@ export async function restoreScrollback({
     );
     return { restored: true, lines: parsed.lines, reason: null };
   } catch (err) {
-    warn(`[scrollback] could not restore the scrollback of ${tabId}:`, err);
+    warn('[scrollback] could not restore the scrollback of a terminal:', tabId, err);
     return { restored: false, lines: 0, reason: 'failed' };
   } finally {
     if (quieted) {

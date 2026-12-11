@@ -58,7 +58,12 @@ pub fn install(app_local_data: &Path, real: &Path) -> CliPaths {
     match keep_in(&dir, real) {
         Ok(entry) => CliPaths { cli: entry, path_dir: Some(dir) },
         Err(why) => {
-            eprintln!("[NexTerm] The CLI is not put on the terminals' PATH ({why}); NEXTERM_CLI is {}", real.display());
+            crate::diagnostics::report(
+                crate::diagnostics::Level::Warn,
+                "control",
+                "The CLI could not be put on the PATH of the terminals",
+                format_args!("The CLI is not put on the terminals' PATH ({why}); NEXTERM_CLI is {}", real.display()),
+            );
             CliPaths::bare(real)
         }
     }

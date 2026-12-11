@@ -8,9 +8,12 @@
 //! async runtime's worker threads (`tokio::spawn`), not the blocking pool —
 //! and that is the difference between a folder open that is instant and one
 //! that looks like a crash. A body that can run for as long as a folder is
-//! big (`fs_copy_path`, `fs_list_files`) or a file is (`fs_read_file`,
-//! `fs_read_image`) hands its work to the blocking pool itself, so it does
-//! not hold a worker every other command shares.
+//! big (`fs_copy_path`, `fs_list_files`, `fs_read_dir`, `fs_search`,
+//! `fs_delete_path`, `git_status`) or a file is (`fs_read_file`,
+//! `fs_read_image`, `fs_write_file`) hands its work to the blocking pool
+//! itself, so it does not hold a worker every other command shares: tokio
+//! has only as many workers as the machine has cores, and once each of them
+//! is held by a slow read, no other async command runs until one finishes.
 //!
 //! The commands that only read a `Mutex` in memory (`fs_get_root`) stay
 //! blocking — dispatching those would be slower than doing them.
@@ -38,9 +41,18 @@ fn is_root_of(workspace: &fs::Workspace, path: &std::path::Path) -> bool {
 /// Null covers three cases that are all the same to the UI: no folder open,
 /// the folder is not a repository, and `git` is not installed. None of them is
 /// worth an error over a status bar decoration.
-#[tauri::command(async, rename_all = "snake_case")]
-pub fn git_status(state: State<AppState>) -> Result<Option<fs::git::GitStatus>, String> {
-    Ok(state.workspace.root().and_then(|root| fs::git::status_of(&root)))
+///
+/// On the blocking pool, like `git_branch`: it runs `git status` and waits for
+/// it, once when a folder opens and again after every burst of changes the
+/// watcher sees, and a big repository or a slow drive must not hold one of
+/// the async runtime's worker threads meanwhile. Only a panic of the lookup
+/// itself makes it an error, which src/stores/gitStore.js reads as no status.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn git_status(state: State<'_, AppState>) -> Result<Option<fs::git::GitStatus>, String> {
+    let root = state.workspace.root();
+    tauri::async_runtime::spawn_blocking(move || root.and_then(|root| fs::git::status_of(&root)))
+        .await
+        .map_err(|e| format!("Reading the folder's git status stopped unexpectedly: {e}"))
 }
 
 /// The branch the folder `dir` is on — a terminal's, for its row in the
@@ -95,24 +107,27 @@ pub async fn project_commands_read(state: State<'_, AppState>) -> Result<fs::pro
 /// is no webview-supplied path to confine in the first place. Every cap lives
 /// in `fs::search` and what was cut comes back in `truncated` rather than
 /// being dropped quietly.
-#[tauri::command(async, rename_all = "snake_case")]
-pub fn fs_search(
-    state: State<AppState>,
+///
+/// On the blocking pool, like `fs_list_files`: a search walks the folder and
+/// reads its files until it reaches a cap, which takes as long as the tree is
+/// big, and must not hold one of the async runtime's worker threads.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn fs_search(
+    state: State<'_, AppState>,
     query: String,
     case_sensitive: Option<bool>,
     whole_word: Option<bool>,
     regex: Option<bool>,
 ) -> Result<fs::search::SearchResults, String> {
     let root = fs::search::root_of(state.workspace.root())?;
-    fs::search::search(
-        &root,
-        &query,
-        fs::search::SearchOptions {
-            case_sensitive: case_sensitive.unwrap_or(false),
-            whole_word: whole_word.unwrap_or(false),
-            regex: regex.unwrap_or(false),
-        },
-    )
+    let options = fs::search::SearchOptions {
+        case_sensitive: case_sensitive.unwrap_or(false),
+        whole_word: whole_word.unwrap_or(false),
+        regex: regex.unwrap_or(false),
+    };
+    tauri::async_runtime::spawn_blocking(move || fs::search::search(&root, &query, options))
+        .await
+        .map_err(|e| format!("The search stopped unexpectedly: {e}"))?
 }
 
 /// Every file in the open folder, for Quick Open: at most `limit` of them
@@ -318,21 +333,50 @@ fn open_root(
 ) -> Result<String, String> {
     let root = workspace.set_root(path)?;
     if let Err(e) = watch(&root) {
-        eprintln!(
-            "[NexTerm] {} is open, but changes made outside the app will not show until it is refreshed: {e}",
-            root.display()
-        );
+        report_unwatched(&root, &e);
     }
     Ok(root.to_string_lossy().to_string())
 }
 
-#[tauri::command(async, rename_all = "snake_case")]
-pub fn fs_read_dir(
-    state: State<AppState>,
+/// Say that `root` opened but is not watched. stderr names the folder, as it
+/// always did; the diagnostics ring keeps the fixed summary alone, because a
+/// folder's name can hold spaces and no scrubber can tell where it ends
+/// (failure-2 R1, the reason the ring keeps no formatted text).
+fn report_unwatched(root: &std::path::Path, e: &str) {
+    crate::diagnostics::report(
+        crate::diagnostics::Level::Warn,
+        "folder",
+        "A folder watcher could not start, so changes made outside the app will not show until the folder is refreshed",
+        format_args!(
+            "{} is open, but changes made outside the app will not show until it is refreshed: {e}",
+            root.display()
+        ),
+    );
+}
+
+/// A folder's entries for the Explorer, nested `max_depth` levels deep.
+/// Confined like every other file command; `fs::read_dir_hierarchy` has the
+/// rest.
+///
+/// On the blocking pool, for the reason `fs_copy_path` gives: a folder of many
+/// entries, nested, or one on a slow drive, takes as long as it takes, and
+/// must not hold one of the async runtime's worker threads while it is read.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn fs_read_dir(
+    state: State<'_, AppState>,
     path: String,
     max_depth: Option<usize>,
 ) -> Result<Vec<FileNode>, String> {
-    fs::read_dir_hierarchy(&confined(&state, &path)?, max_depth)
+    let workspace = state.workspace.clone();
+    tauri::async_runtime::spawn_blocking(move || read_dir_in(&workspace, &path, max_depth))
+        .await
+        .map_err(|e| format!("Reading the folder stopped unexpectedly: {e}"))?
+}
+
+/// What `confined` and `fs::read_dir_hierarchy` do, on a workspace handed in
+/// rather than the app's state, so the read can move to the blocking pool.
+fn read_dir_in(workspace: &fs::Workspace, path: &str, max_depth: Option<usize>) -> Result<Vec<FileNode>, String> {
+    fs::read_dir_hierarchy(&workspace.confine(path)?.to_string_lossy(), max_depth)
 }
 
 /// A text file for a text tab. Confined like every other file command;
@@ -394,9 +438,21 @@ fn size_in(workspace: &fs::Workspace, path: &str) -> Result<u64, String> {
         .map_err(|e| format!("Failed to read the size of '{path}': {e}"))
 }
 
-#[tauri::command(async, rename_all = "snake_case")]
-pub fn fs_write_file(state: State<AppState>, path: String, content: String) -> Result<(), String> {
-    write_in(&state.workspace, &path, &content)
+/// Save `content` as the file at `path`. Confined like every other file
+/// command; `fs::write_file` has the rest.
+///
+/// On the blocking pool, like `fs_read_file`: a save writes as many bytes as
+/// the file has, to a drive that may be slow, and must not hold one of the
+/// async runtime's worker threads meanwhile. Two saves of one file were never
+/// ordered here (attribute `async` ran each on a worker of its own); the
+/// webview starts a tab's save only after its previous one has finished
+/// (`saveFile` in src/stores/editorStore.js).
+#[tauri::command(rename_all = "snake_case")]
+pub async fn fs_write_file(state: State<'_, AppState>, path: String, content: String) -> Result<(), String> {
+    let workspace = state.workspace.clone();
+    tauri::async_runtime::spawn_blocking(move || write_in(&workspace, &path, &content))
+        .await
+        .map_err(|e| format!("Saving the file stopped unexpectedly: {e}"))?
 }
 
 fn write_in(workspace: &fs::Workspace, path: &str, content: &str) -> Result<(), String> {
@@ -448,19 +504,28 @@ fn rename_in(workspace: &fs::Workspace, from: &str, to: &str) -> Result<(), Stri
 /// …" (`fs::trash`) and deletes nothing; whether to delete for good then is
 /// the user's to say, and the Explorer asks. Absent, as from callers before
 /// the setting existed, it is the permanent delete.
-#[tauri::command(async, rename_all = "snake_case")]
-pub fn fs_delete_path(
-    state: State<AppState>,
+///
+/// On the blocking pool, like `fs_copy_path`: a recursive delete takes as
+/// long as the folder is big, and a move to the bin waits for the system's
+/// own call, so neither may hold one of the async runtime's worker threads.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn fs_delete_path(
+    state: State<'_, AppState>,
     path: String,
     recursive: Option<bool>,
     trash: Option<bool>,
 ) -> Result<(), String> {
+    let workspace = state.workspace.clone();
     let recursive = recursive.unwrap_or(false);
-    if trash.unwrap_or(false) {
-        trash_in(&state.workspace, &path, recursive, fs::trash::move_to_bin)
-    } else {
-        delete_in(&state.workspace, &path, recursive)
-    }
+    tauri::async_runtime::spawn_blocking(move || {
+        if trash.unwrap_or(false) {
+            trash_in(&workspace, &path, recursive, fs::trash::move_to_bin)
+        } else {
+            delete_in(&workspace, &path, recursive)
+        }
+    })
+    .await
+    .map_err(|e| format!("The delete stopped unexpectedly: {e}"))?
 }
 
 /// The entry a delete acts on: confined as an entry, and never the open
@@ -500,8 +565,10 @@ fn trash_in(
 /// `tokio::spawn`), which every other async command shares. A stat is over
 /// before that matters; a copy takes as long as the folder is big, so it goes
 /// to the blocking pool, which grows for this — and so do the reads of a
-/// whole file (`fs_read_file`, `fs_read_image`), which take as long as the
-/// file is big.
+/// whole file (`fs_read_file`, `fs_read_image`) and its save
+/// (`fs_write_file`), which take as long as the file is big, and the walks of
+/// a folder (`fs_read_dir`, `fs_search`, a recursive `fs_delete_path`, and
+/// `git_status`, which waits for `git status`).
 #[tauri::command(rename_all = "snake_case")]
 pub async fn fs_copy_path(state: State<'_, AppState>, from: String, to: String) -> Result<(), String> {
     let workspace = state.workspace.clone();
@@ -639,7 +706,11 @@ mod dispatch_tests {
     /// `project_commands_read`, asked on every change under `.nexterm`. And
     /// for the reads of a whole file, `fs_read_file` (up to 50 MB) and
     /// `fs_read_image` (up to 20 MB, then encoded), which take as long as the
-    /// file is big.
+    /// file is big. And for the Explorer's folder read `fs_read_dir`, the
+    /// search over the folder `fs_search`, the save `fs_write_file`, the
+    /// delete `fs_delete_path` (a whole folder, or a wait on the system's
+    /// bin) and `git_status`, which waits for `git status` in a repository of
+    /// any size.
     #[test]
     fn the_copy_and_the_listing_run_on_the_blocking_pool() {
         let src = source();
@@ -652,6 +723,11 @@ mod dispatch_tests {
             "project_commands_read",
             "fs_read_file",
             "fs_read_image",
+            "fs_read_dir",
+            "fs_search",
+            "fs_write_file",
+            "fs_delete_path",
+            "git_status",
         ] {
             // By line, so a checkout with CRLF endings reads the same, and
             // from a line that starts with the signature, so this test's own
@@ -714,10 +790,11 @@ mod dispatch_tests {
 /// passed to `write_file` as a name still free.
 #[cfg(test)]
 mod entry_tests {
-    use super::{copy_in, create_in, delete_in, image_in, read_in, rename_in, size_in, write_in};
+    use super::{copy_in, create_in, delete_in, image_in, read_dir_in, read_in, rename_in, size_in, write_in};
     use crate::fs::Workspace;
     use std::fs;
     use std::path::{Path, PathBuf};
+    use crate::test_scratch::Scratch;
 
     /// Bytes that are not UTF-8. The paste `fs_copy_path` replaces decoded
     /// every file as text and stopped at the first of these.
@@ -726,24 +803,22 @@ mod entry_tests {
     /// A folder of its own, opened as the workspace. Sharing one fixed path
     /// between tests is what made the shell-integration suite flaky under
     /// cargo's parallel harness.
-    fn open_folder(tag: &str) -> (Workspace, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("nexterm-entry-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+    /// Removed when the test ends, a failing one too.
+    fn open_folder(tag: &str) -> (Workspace, Scratch) {
+        let dir = Scratch::new(format!("nexterm-entry-{tag}-{}", std::process::id()));
         let workspace = Workspace::new();
         let root = workspace.set_root(&dir).unwrap();
-        (workspace, root)
+        (workspace, dir.seen_as(root))
     }
 
     /// A folder beside the workspace, holding one file the tests must never
     /// be able to reach.
-    fn outside_folder(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("nexterm-entry-outside-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+    fn outside_folder(tag: &str) -> Scratch {
+        let dir = Scratch::new(format!("nexterm-entry-outside-{tag}-{}", std::process::id()));
         fs::write(dir.join("secret.txt"), "secret").unwrap();
         // The spelling `Workspace` uses: no `\\?\` on Windows.
-        dunce::canonicalize(&dir).unwrap()
+        let canonical = dunce::canonicalize(dir.path()).unwrap();
+        dir.seen_as(canonical)
     }
 
     fn s(path: &Path) -> String {
@@ -1221,6 +1296,40 @@ mod entry_tests {
         let _ = fs::remove_dir_all(&outside);
     }
 
+    /// `read_dir_in`, which `fs_read_dir` runs on the blocking pool, confines
+    /// as `confined` did before it moved there: a folder inside the open one,
+    /// by a relative or an absolute path, nested as deep as asked, and no
+    /// folder outside it, nor any with no folder open.
+    #[test]
+    fn a_folder_is_listed_inside_the_open_folder_and_nowhere_else() {
+        let (workspace, root) = open_folder("listing");
+        let outside = outside_folder("listing");
+        write_at(&root.join("docs").join("deep").join("notes.md"), b"# notes\n");
+        let outside_name = outside.file_name().unwrap().to_string_lossy().to_string();
+
+        for spelling in ["docs".to_string(), s(&root.join("docs")), "docs/../docs".to_string()] {
+            let nodes = read_dir_in(&workspace, &spelling, Some(3)).unwrap_or_else(|e| panic!("{spelling}: {e}"));
+            let names: Vec<&str> = nodes.iter().map(|node| node.name.as_str()).collect();
+            assert_eq!(names, ["deep"], "{spelling}");
+            let inner: Vec<&str> = nodes[0].children.as_deref().unwrap_or_default().iter().map(|node| node.name.as_str()).collect();
+            assert_eq!(inner, ["notes.md"], "{spelling}: nested as asked");
+        }
+
+        // The folder outside holds a file the Explorer would list.
+        for escape in [format!("../{outside_name}"), format!("docs/../../{outside_name}"), s(&outside)] {
+            let err = read_dir_in(&workspace, &escape, Some(1)).unwrap_err();
+            assert!(err.contains("outside the workspace root"), "{escape}: {err}");
+        }
+
+        // With no folder open there is nothing to confine to.
+        let none_open = crate::fs::Workspace::new();
+        for path in [s(&root.join("docs")), "docs".to_string()] {
+            assert_eq!(read_dir_in(&none_open, &path, Some(1)).unwrap_err(), "No folder is open", "{path}");
+        }
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
     /// A link is followed, as a text tab's is, and refused when it leads out:
     /// a link to a file, a folder link earlier in the path, and a link to
     /// nothing. A link to an image inside the folder is that image.
@@ -1494,15 +1603,14 @@ mod entry_tests {
 
     /// The stand-in bin: what it was handed, in order, each moved inside it.
     struct Bin {
-        dir: PathBuf,
+        /// Removed when the test ends, a failing one too.
+        dir: Scratch,
         took: std::cell::RefCell<Vec<PathBuf>>,
     }
 
     impl Bin {
         fn new(tag: &str) -> Bin {
-            let dir = std::env::temp_dir().join(format!("nexterm-bin-{tag}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&dir);
-            fs::create_dir_all(&dir).unwrap();
+            let dir = Scratch::new(format!("nexterm-bin-{tag}-{}", std::process::id()));
             Bin { dir, took: Default::default() }
         }
 
@@ -1636,6 +1744,8 @@ mod entry_tests {
     /// have meant, stays.
     #[cfg(unix)]
     #[test]
+    // On unix `\..` is one relative name, the point of this test; the lint takes `\` for a root everywhere.
+    #[allow(clippy::join_absolute_paths)]
     fn a_name_that_starts_with_a_backslash_is_trashed_as_itself() {
         let (workspace, root) = open_folder("trash-backslash");
         let bin = Bin::new("trash-backslash");
@@ -1744,15 +1854,14 @@ mod entry_tests {
 /// watcher stood in for: a real one only fails where the OS says no.
 #[cfg(test)]
 mod open_root_tests {
-    use super::open_root;
+    use super::{open_root, report_unwatched};
     use crate::fs::Workspace;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
+    use crate::test_scratch::Scratch;
 
-    fn folder(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("nexterm-open-root-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dunce::canonicalize(&dir).unwrap()
+    /// Removed when the test ends, a failing one too.
+    fn folder(tag: &str) -> Scratch {
+        Scratch::canonical(format!("nexterm-open-root-{tag}-{}", std::process::id()))
     }
 
     /// On Linux the watcher fails on a folder with an unreadable folder in
@@ -1775,6 +1884,35 @@ mod open_root_tests {
         assert_eq!(workspace.root(), Some(after.clone()), "backend and frontend agree on the folder");
         let _ = std::fs::remove_dir_all(&before);
         let _ = std::fs::remove_dir_all(&after);
+    }
+
+    /// failure-2 R1 (high): a folder whose last segment has a space reached
+    /// Copy Diagnostics through this site as `<path> FOLDERCANARY Plan is
+    /// open…`, the scrubber cutting the path at the first space. The ring now
+    /// keeps the site's fixed summary alone: no word of the folder, POSIX
+    /// (a real folder, through `open_root`) or Windows (drive and UNC forms,
+    /// through the site itself), and none of the watcher's error.
+    #[test]
+    fn a_folder_that_cannot_be_watched_leaves_no_folder_name_in_copy_diagnostics() {
+        let canary = "FOLDERCANARY";
+        let parent = folder("unwatched-canary");
+        let named = parent.join(format!("Acme {canary} Plan"));
+        std::fs::create_dir_all(&named).unwrap();
+        let workspace = Workspace::new();
+        open_root(&workspace, &named, |_| Err(format!("Failed to watch {canary} Two: no space left on device")))
+            .expect("the folder opens, unwatched");
+        report_unwatched(Path::new(&format!("D:\\Clients\\Acme {canary} Secret")), "Access is denied. (os error 5)");
+        report_unwatched(Path::new(&format!("\\\\server\\share\\Client {canary} X\\y z")), "Access is denied. (os error 5)");
+
+        let entries = crate::diagnostics::snapshot().entries;
+        let leaked: Vec<&str> = entries.iter().map(|e| e.message.as_str()).filter(|m| m.contains(canary)).collect();
+        assert!(leaked.is_empty(), "no folder name in the ring: {leaked:?}");
+        let summary = "A folder watcher could not start, so changes made outside the app will not show until the folder is refreshed";
+        assert!(
+            entries.iter().any(|e| (e.level, e.area, e.message.as_str()) == (crate::diagnostics::Level::Warn, "folder", summary)),
+            "the site's fixed summary is kept: {entries:?}"
+        );
+        let _ = std::fs::remove_dir_all(&parent);
     }
 
     #[test]

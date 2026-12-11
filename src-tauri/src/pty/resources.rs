@@ -582,12 +582,15 @@ mod tests {
         Process { pid, parent, seen: Seen::Read(Reading { start, cpu_ns, resident_bytes }) }
     }
 
+    /// The roots each call was asked for, in call order.
+    type Roots = Arc<Mutex<Vec<Vec<u32>>>>;
+
     /// Answers the listings it was given, one a call, and counts the calls
     /// and the roots each was asked for.
     struct Script {
         listings: VecDeque<Option<Vec<Process>>>,
         calls: Arc<AtomicUsize>,
-        roots: Arc<Mutex<Vec<Vec<u32>>>>,
+        roots: Roots,
     }
 
     impl Enumerate for Script {
@@ -598,7 +601,7 @@ mod tests {
         }
     }
 
-    fn sampler(listings: Vec<Option<Vec<Process>>>) -> (Sampler, Arc<AtomicUsize>, Arc<Mutex<Vec<Vec<u32>>>>) {
+    fn sampler(listings: Vec<Option<Vec<Process>>>) -> (Sampler, Arc<AtomicUsize>, Roots) {
         let calls = Arc::new(AtomicUsize::new(0));
         let roots = Arc::new(Mutex::new(Vec::new()));
         let script = Script { listings: listings.into(), calls: calls.clone(), roots: roots.clone() };
@@ -879,15 +882,19 @@ mod tests {
             let listing = system.processes(&[root]).expect("a listing");
             let table: Vec<(u32, u32)> = listing.iter().map(|p| (p.pid, p.parent)).collect();
             let tree = family(root, &table);
+            // Read, and with memory once it runs: just after its fork or its
+            // exec it can have no page yet (what macOS CI caught in the
+            // manager's like test, run 6), so it is read again until then.
+            let mut fresh = None;
             if let Some(&child) = tree.iter().find(|&&pid| pid != root) {
                 let seen = listing.iter().find(|p| p.pid == child).unwrap().seen;
                 match seen {
-                    Seen::Read(reading) => assert!(reading.resident_bytes > 0, "{seen:?}"),
+                    Seen::Read(reading) if reading.resident_bytes > 0 => break child,
+                    Seen::Read(_) => fresh = Some(seen),
                     other => panic!("the child could not be read: {other:?}"),
                 }
-                break child;
             }
-            assert!(Instant::now() < deadline, "no child under {root}: {tree:?}");
+            assert!(Instant::now() < deadline, "no child with memory under {root}: {tree:?}, {fresh:?}");
             std::thread::sleep(Duration::from_millis(20));
         };
         let mut sampler = Sampler::new(Box::new(System::new()));

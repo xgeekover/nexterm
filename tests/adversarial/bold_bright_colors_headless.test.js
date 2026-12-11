@@ -21,6 +21,10 @@
  * hid: turned off live, bold red was drawn as the raw palette red (204,0,0),
  * not the contrast-adjusted red of the plain `r` (219,70,70), from xterm's
  * stale minimum-contrast cache — which the registry now clears on a change.
+ * A redraw is waited for by polling, not for a fixed time: screenshots a
+ * frame apart until two give the same colours (`inkedRow`). The harness
+ * checks the renderer with no side effects: its WebGL2 probe lets its
+ * throwaway context go, and the WebGL canvas is the one the addon made.
  * Without WebGL2 in the browser it skips, saying so; README H28 keeps the
  * check by hand for WKWebView and WebView2, which no suite drives.
  *
@@ -78,19 +82,44 @@ function assertBrightRed(out, when) {
   assert.equal(out.B.color, out.b.color, `${when}: B is not drawn in the bright red`);
 }
 
+const LETTERS = ['B', 'r', 'b'];
+/** How long a redraw may take to settle before BH-05 fails, with the last two readings. */
+const SETTLE_DEADLINE_MS = 15000;
+
+/** A letter drawn: a colour most of its inked pixels have, on at least 20 of them. */
+const inkedLetter = (cell) => Boolean(cell?.rgb) && cell.n >= 20;
+
+/** Two readings of row 0 alike: every letter drawn in both, each in the same colour. */
+const sameInk = (a, b) => LETTERS.every((letter) => inkedLetter(a[letter]) && inkedLetter(b[letter]) && a[letter].rgb === b[letter].rgb);
+
 /**
- * Row 0 as the WebGL renderer drew it: once it has had time to draw, a CDP
- * screenshot of the page, decoded by the harness into each cell's most
- * common inked colour. Each letter must have been drawn.
+ * Row 0 as the WebGL renderer drew it, once the drawing has settled: CDP
+ * screenshots of the page, a frame apart, each decoded by the harness into
+ * each cell's most common inked colour, until two in a row agree — every
+ * letter drawn, in the same colour as the reading before. A fixed wait (two
+ * frames and 300 ms) could read a redraw half done on a loaded machine. Past
+ * SETTLE_DEADLINE_MS it fails, showing the last two readings: on a letter
+ * not drawn, as before, or on a drawing that never settled. What settles is
+ * then held to the colours, so a redraw that settles wrong still fails.
  */
 async function inkedRow() {
-  await call('settle');
-  const shot = await harness.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
-  const out = await call('inked', shot.data);
-  for (const letter of ['B', 'r', 'b']) {
-    assert.ok(out[letter].rgb && out[letter].n >= 20, `the WebGL renderer drew no ${letter}: ${JSON.stringify(out)}`);
+  const deadline = Date.now() + SETTLE_DEADLINE_MS;
+  let previous = null;
+  for (let shots = 1; ; shots += 1) {
+    await call('settle');
+    const shot = await harness.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+    const out = await call('inked', shot.data);
+    if (previous && sameInk(previous, out)) {
+      for (const letter of LETTERS) assert.ok(inkedLetter(out[letter]), `the WebGL renderer drew no ${letter}: ${JSON.stringify(out)}`);
+      return out;
+    }
+    if (Date.now() > deadline) {
+      const lastTwo = `the last two readings: ${JSON.stringify(previous)} then ${JSON.stringify(out)}`;
+      for (const letter of LETTERS) assert.ok(inkedLetter(out[letter]), `the WebGL renderer drew no ${letter} (${lastTwo})`);
+      assert.fail(`the WebGL drawing of row 0 did not settle within ${SETTLE_DEADLINE_MS} ms (${shots} screenshots); ${lastTwo}`);
+    }
+    previous = out;
   }
-  return out;
 }
 
 const colours = (out) => `B ${out.B.rgb}, r ${out.r.rgb}, b ${out.b.rgb}`;
@@ -171,7 +200,9 @@ describe('Draw Bold Text in Bright Colors: drawn by real xterm 6 under headless 
     assert.equal(await call('make', true, 40), true, 'made with drawBoldTextInBrightColors on');
     const shown = await call('gpu');
     if (!shown.webgl2Available) skip(NO_WEBGL);
+    assert.equal(shown.probeReleased, true, `the WebGL2 probe kept its throwaway context: ${JSON.stringify(shown)}`);
     assert.equal(shown.gpu, true, `ensureGpuRenderer gave the terminal no WebGL renderer: ${JSON.stringify(shown)}`);
+    // webgl2Canvas: the addon's own canvas (through webglInternals) is in .xterm-screen, its context WebGL2 and live.
     assert.ok(shown.screenCanvases > 0 && shown.webgl2Canvas, `no WebGL2 canvas in .xterm-screen: ${JSON.stringify(shown)}`);
     assert.ok(shown.cellWidth >= 15 && shown.cellHeight >= 30, `the cells are not drawn at the 40px font: ${JSON.stringify(shown)}`);
     await call('sameTerminal', true);

@@ -111,7 +111,9 @@ function report(what, err) {
   useAgentHistoryStore.setState({ error: message });
   if (said.has(message)) return;
   said.add(message);
-  console.warn(`[AgentHistory] ${what}: ${message}`);
+  // The backend's reason can quote a path: a further argument, which Copy
+  // Diagnostics' page ring never keeps (src/lib/diagnostics.js).
+  console.warn(`[AgentHistory] ${what}:`, message);
 }
 
 /** `fn` after every backend call this store made before it. */

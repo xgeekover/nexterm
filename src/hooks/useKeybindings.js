@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { hasMod, isWindows } from '../lib/platform.js';
-import { dispatchKeydown, dispatchKeydownCapture } from '../lib/keybindings.js';
+import { bellListOpen, dispatchKeydown, dispatchKeydownCapture } from '../lib/keybindings.js';
 import { useShortcuts } from './useShortcuts.js';
 import { windowControls } from '../lib/menuActions.js';
 import { dialogOnScreen, menuOnScreen } from '../lib/workspaceFocus.js';
@@ -8,6 +8,7 @@ import { useSettingsStore } from '../stores/settingsStore.js';
 import { useEditorStore } from '../stores/editorStore.js';
 import { useTerminalStore } from '../stores/terminalStore.js';
 import { useProjectCommandsStore } from '../stores/projectCommandsStore.js';
+import { useToastStore } from '../stores/toastStore.js';
 import { modalHeld } from '../lib/modalLock.js';
 import { jumpToPrompt, terminalClaimsMarkKeys } from '../components/terminal/terminalRegistry.js';
 import { editorPaneOfElement, workbenchContext } from '../lib/workbenchCommands.js';
@@ -76,6 +77,16 @@ export function useKeybindings() {
       // Asked only by a command whose chord was pressed (`enabled`).
       isDialogOpen: () => dialogOnScreen(),
       isMenuOpen: () => menuOnScreen(),
+      // Asked by Escape only: the bell's list closes on it, so it takes no
+      // error toast down while the list is open (keybindings.js, beside the
+      // 'escape' command).
+      isBellListOpen: () => bellListOpen(),
+      // Whether a handler before this one took the key — the palette's own
+      // field takes Escape — so Escape takes down an error toast only when
+      // nothing else had a use for it (the 'escape' command).
+      defaultPrevented: Boolean(e.defaultPrevented),
+      // Read when Escape is pressed, not subscribed to.
+      dismissNewestErrorToast: () => useToastStore.getState().dismissNewestError(),
       isCommandPaletteOpen,
       activeEditorTabId,
       setCommandPaletteOpen,

@@ -558,6 +558,47 @@ describe('Password lock: nothing is typed into a hidden prompt on the user\'s be
     assert.ok(branch.indexOf('typingHiddenNow') < branch.indexOf('writeRaw('), 'it asks before it types');
   });
 
+  test('SI-28: a password prompt that comes up while Claude Code is asked about the conversation — Resume checks again after the lookup: nothing typed, the offer back, the terminal says why (item 5a, as FK-09)', async () => {
+    await freshStart({ promptWaitMs: 300 });
+    const tab = (await S.getState().createTab()).id;
+    const { agent } = startCommand('claude');
+    S.setState((s) => ({ tabs: s.tabs.map((t) => (t.id === tab ? { ...t, agent, agentResumeOffered: true } : t)) }));
+    await prompt(tab);
+    const asked = [];
+    let hiddenNow = false;
+    let resumed;
+    const typed = await holdingWrites(tab, async () => {
+      const writing = mockBridge.invoke;
+      // The backend's answer only, no pty-echo: the prompt comes up during
+      // the lookup, too late for any event the watch would send in time.
+      mockBridge.invoke = async function (command, args, ...rest) {
+        asked.push(command);
+        if (command === 'pty_input_hidden') return hiddenNow;
+        const answer = await writing.call(this, command, args, ...rest);
+        if (command === 'claude_conversations') hiddenNow = true;
+        return answer;
+      };
+      try {
+        resumed = await S.getState().resumeAgent(tab);
+      } finally {
+        mockBridge.invoke = writing;
+      }
+    });
+    const lookedUp = asked.indexOf('claude_conversations');
+    assert.ok(lookedUp >= 0 && asked.lastIndexOf('claude_conversations') === lookedUp, `premise: asked about once: ${asked.join(', ')}`);
+    assert.ok(asked.slice(0, lookedUp).includes('pty_input_hidden'), 'premise: no prompt before the lookup');
+    assert.deepEqual(typed, [], 'not into the password prompt');
+    assert.equal(asked.includes('pty_write'), false, 'no pty_write at all');
+    assert.equal(resumed, false);
+    assert.equal(tabById(tab).agentResumeOffered, true, 'the offer is back');
+    assert.deepEqual(tabById(tab).agent, agent, 'with the record it was taken with');
+    assert.equal(tabById(tab).agentTyped ?? null, null, 'and no conversation typed');
+    assert.equal(notices.length, 1, JSON.stringify(notices));
+    assert.equal(notices[0].tabId, tab);
+    assert.equal(notices[0].message, 'Not resumed — this terminal is asking for a password, and typing is hidden. Answer it, then resume.');
+    assert.ok(asked.slice(lookedUp + 1).includes('pty_input_hidden'), 'the backend asked again after it');
+  });
+
   test('SI-99: teardown — nothing left locked or hooked', async () => {
     await freshStart();
     assert.deepEqual(S.getState().secretInput, {});

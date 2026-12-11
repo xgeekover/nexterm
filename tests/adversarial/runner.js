@@ -119,6 +119,8 @@ import './output_paths.test.js';
 import './output_context.test.js';
 import './reveal_links.test.js';
 import './reveal_links_headless.test.js';
+// The *_headless suites' browser start (headless_browser.js): bounded retries in fresh sessions, failed starts torn down; no browser needed (HBS-*).
+import './headless_browser_start.test.js';
 import './paste_warning.test.js';
 // Bundle 7, F7: files copied in Finder or Explorer paste as their paths (right-click, the browser's paste with 'Files', the setting, read-only); PF-99 tears down.
 // Here, not at the end: like paste_warning above, it imports @xterm/headless statically, before later files register the module hooks that turn `@xterm/*` into test doubles.
@@ -254,12 +256,34 @@ import './ime_composition_guard.test.js';
 import './ime_trace.test.js';
 // auto_typed on the shells NexTerm types into on its own, and only those (bundle 7, P1: Oh My Zsh's update question eats the first typed character); ATS-99 tears down.
 import './auto_typed_spawn.test.js';
+// Lines NexTerm types on its own held for a shell that reports its first prompt, with no time limit: Type Now, Cancel, close, exit, several waiters (task A, item 1; PH-*).
+import './prompt_hold.test.js';
+// The strip that shows that hold, mounted with real React: only during a hold, Type Now (disabled while typing is hidden) and Cancel, no focus taken, above the terminal (task A, item 1, AC8; PW-*).
+import './prompt_wait_strip_mounted.test.js';
 // Draw Bold Text in Bright Colors (bundle 7, F3): the setting on new and live terminals, SGR 1;31 in @xterm/headless (loaded long before, by agent_message_marks), the renderers' redraw hooks; BB-99 tears down.
 import './bold_bright_colors.test.js';
 // OSC 8 file: hyperlinks open in the editor (bundle 7, F2): the handler on what @xterm/headless stored (OX-*), then real xterm 6 clicked in headless Chromium (OL-*; OL-99 tears down).
 import './osc8_file_links_headless.test.js';
 // Draw Bold Text in Bright Colors as drawn (bundle 7, F3; AC-F3-3): SGR 1;31 in real xterm 6's DOM renderer under headless Chromium, per setting value and after a live toggle (BH-*; BH-99 tears down).
 import './bold_bright_colors_headless.test.js';
+// Copy Diagnostics (T-20261207-212239-a374, AC4): every problem the backend prints goes through diagnostics::report — a source scan of src-tauri/src, test-only code and program_status's opt-in trace aside (DBS-*).
+import './diagnostics_backend_sites.test.js';
+// Copy Diagnostics, the page ring (AC6): window errors, rejections, console.error/warn and error toasts recorded, bounded, collapsed, masked, never recursing; and (AC15) the terminal store's fallbacks keep the user's command line, folder and titles out of the ring and the full report (DC-*; DC-99 tears down).
+import './diagnostics_capture.test.js';
+// Copy Diagnostics, the masker (AC7): invented home, user, host and secret canaries in every spelling, none left, in the text and in the report; the report never holds terminal text, typed input, clipboard, env values, file contents, titles or folders (AC8) and stays within 64 KiB (AC10) (DM-*).
+import './diagnostics_masking.test.js';
+// Copy Diagnostics, the report (P4): rendererSummary on the real registry under the WebGL model (RS-*), the settings classification (AC9) and the builder's rules (DR-*).
+import './diagnostics_report.test.js';
+// Copy Diagnostics, the error boundary (F12, AC12; Q3 = a): a component that throws while drawing leaves the masked summary and a Copy Diagnostics button that copies through the mock, and the error in the page ring; main.jsx wraps App in it (EB-*).
+import './diagnostics_error_boundary.test.js';
+// Copy Diagnostics fails closed (failure-1 sections 1-3): the scrubber (paths, URLs, quoted text), the console capture's first-argument rule, error toasts as fixed words, the reviewers' title, link and path probes on the real modules, and the backend's entries scrubbed in the report (DF-*).
+import './diagnostics_fail_closed.test.js';
+// Copy Diagnostics fails closed: every console.warn / console.error of src/ listed with its class (fixed, scrubbed, withheld); a new or changed site fails until classified (DCS-*).
+import './diagnostics_console_sites.test.js';
+// The CI workflow's shape, read line by line (T-20261207-212239-e15b): Node from .nvmrc in every setup-node step, the pinned clippy job with -D warnings in both crates (blocking on all three platforms), the release job needing it, the smoke step on every build platform (blocking on all three, Linux under xvfb-run) and its smoke-<platform> artifact, never matching the release's nexterm-*; each check also run on the real file with one regression put in (CW-*).
+import './ci_workflow.test.js';
+// The smoke check (T-20261207-212239-e15b): checkReport.js's verdict on an S7 performance report, every failure kind by name; smoke.js with spawn, clock and signals injected — the timeout, the early exit, the stop of its own process (group) only, Windows' taskkill (SR-*).
+import './smoke_report.test.js';
 
 async function run() {
   console.log('====================================================');

@@ -199,6 +199,21 @@ mod tests {
     use std::sync::Arc;
     use std::thread;
 
+    /// Long enough that only a reader held for good reaches it, however
+    /// loaded the machine. It turns a hang into a failure; it is not what
+    /// a test checks (task D, T-20261207-212239-9704: an upper bound that
+    /// only meant "let go at all" became an event check under this guard).
+    const HANG_GUARD: Duration = Duration::from_secs(30);
+
+    /// Whether `reader` ended by itself within the hang guard.
+    fn ends_by_itself<T>(reader: &thread::JoinHandle<T>) -> bool {
+        let started = Instant::now();
+        while !reader.is_finished() && started.elapsed() < HANG_GUARD {
+            thread::sleep(Duration::from_millis(5));
+        }
+        reader.is_finished()
+    }
+
     #[test]
     fn under_the_high_water_nothing_waits() {
         let gate = FlowGate::new(100, 50, STALL);
@@ -237,16 +252,20 @@ mod tests {
             let gate = gate.clone();
             thread::spawn(move || gate.wait_for_room())
         };
-        // Bounded: a reader the stall never lets go must fail here, not hang.
-        while !reader.is_finished() && started.elapsed() < Duration::from_secs(3) {
-            thread::sleep(Duration::from_millis(20));
-        }
+        // What is checked is that the stall alone lets the reader go: nothing
+        // acknowledged, the gate never closed. It was `< 3 s`, which only
+        // stood for "not forever" and a loaded machine could cross; now the
+        // event, under the hang guard. Closed only when it was not let go,
+        // so that the failure is reported, not hung on.
+        let let_go = ends_by_itself(&reader);
         let waited = started.elapsed();
-        if !reader.is_finished() {
+        if !let_go {
             gate.close();
         }
         assert!(reader.join().unwrap());
-        assert!(waited >= Duration::from_millis(300) && waited < Duration::from_secs(3), "let go after {waited:?}");
+        assert!(let_go, "the stall let go of a silent page's reader by itself (none after {waited:?})");
+        // The lower bound is the stall itself: never let go before it.
+        assert!(waited >= Duration::from_millis(300), "let go after {waited:?}");
         assert_eq!(gate.unread(), 1000, "what it was sent is still owed");
         // Silent still: reads on to the far mark, then is held there for good.
         gate.sent(3000);
@@ -293,8 +312,9 @@ mod tests {
             let gate = gate.clone();
             thread::spawn(move || gate.wait_for_room())
         };
-        thread::sleep(Duration::from_millis(1500));
-        let let_go = stalled.is_finished();
+        // Was a 1.5 s sleep and then a look: the same "let go at all" as
+        // above, so the same event check under the hang guard.
+        let let_go = ends_by_itself(&stalled);
         gate.close();
         assert!(stalled.join().unwrap());
         assert!(let_go, "stalled: the far mark lets it go");
@@ -316,7 +336,10 @@ mod tests {
     #[test]
     fn while_every_window_is_minimised_the_page_may_fall_far_further_behind() {
         let away = Arc::new(AtomicBool::new(true));
-        let gate = Arc::new(FlowGate::new(100, 50, Duration::from_secs(30)).with_away(away.clone(), 10_000));
+        // A stall past the hang guard: no reader here is let go by the stall,
+        // so one let go at all was let go by the away mark (see the end).
+        let never_within_the_test = HANG_GUARD * 60;
+        let gate = Arc::new(FlowGate::new(100, 50, never_within_the_test).with_away(away.clone(), 10_000));
         gate.sent(5_000);
         assert!(!gate.wait_for_room(), "minimised: 5000 behind is not too far");
         gate.sent(6_000);
@@ -337,11 +360,18 @@ mod tests {
         };
         thread::sleep(Duration::from_millis(100));
         assert!(!reader.is_finished(), "in front, 5000 behind is too far");
-        // Minimised while held: noticed within a poll, and let go.
+        // Minimised while held: noticed by the poll, with nothing acknowledged,
+        // and let go. It was `< 1 s` against a 30 s stall: the bound only
+        // told the poll from the stall, and a loaded machine could cross it.
+        // With the stall out of reach, being let go at all is the poll's doing.
         away.store(true, Ordering::Relaxed);
         let started = Instant::now();
+        let let_go = ends_by_itself(&reader);
+        if !let_go {
+            gate.close();
+        }
         assert!(reader.join().unwrap());
-        assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+        assert!(let_go, "a window minimised while the reader was held was never noticed ({:?})", started.elapsed());
     }
 
     #[test]

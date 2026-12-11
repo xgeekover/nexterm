@@ -314,6 +314,13 @@ impl Gate {
     }
 }
 
+/// The same gate as `new`, which stays a `const fn` for the `static` below.
+impl Default for Gate {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// The app's gate. One webview, one answer to "is anything unsaved".
 static GATE: Mutex<Gate> = Mutex::new(Gate::new());
 
@@ -374,14 +381,29 @@ pub fn hold_close(window: &Window) -> bool {
         let window = window.clone();
         ask_webview(app, CLOSE_REQUESTED, question, move || {
             if question.prompt {
-                eprintln!(
-                    "[NexTerm] The page did not answer about unsaved changes within {ACK_TIMEOUT:?}; closing the window anyway"
+                crate::diagnostics::report(
+                    crate::diagnostics::Level::Warn,
+                    "window",
+                    "The page did not answer about unsaved changes in time, so the window was closed anyway",
+                    format_args!(
+                        "The page did not answer about unsaved changes within {ACK_TIMEOUT:?}; closing the window anyway"
+                    ),
                 );
             } else {
-                eprintln!("[NexTerm] The page did not save the scrollback and close the window in time; closing it anyway");
+                crate::diagnostics::report(
+                    crate::diagnostics::Level::Warn,
+                    "window",
+                    "The page did not save the scrollback and close the window in time, so it was closed anyway",
+                    "The page did not save the scrollback and close the window in time; closing it anyway",
+                );
             }
             if let Err(e) = window.destroy() {
-                eprintln!("[NexTerm] Could not close the window: {e}");
+                crate::diagnostics::report(
+                    crate::diagnostics::Level::Error,
+                    "window",
+                    "The window could not be closed",
+                    format_args!("Could not close the window: {e}"),
+                );
             }
         });
     }
@@ -416,7 +438,12 @@ fn ask_webview(
             }
         }
         if let Err(e) = app.emit(event, question.id) {
-            eprintln!("[NexTerm] Could not ask about unsaved changes: {e}");
+            crate::diagnostics::report(
+                crate::diagnostics::Level::Error,
+                "window",
+                "The page could not be asked about unsaved changes",
+                format_args!("Could not ask about unsaved changes: {e}"),
+            );
         }
         tokio::time::sleep(ACK_TIMEOUT).await;
         if gate().overdue(question.id, Instant::now()) {
@@ -474,8 +501,11 @@ mod macos {
         let asker: Box<dyn Fn(Question) + Send + Sync> = Box::new(move |question| {
             let quitter = app.clone();
             ask_webview(app.clone(), QUIT_REQUESTED, question, move || {
-                eprintln!(
-                    "[NexTerm] The page did not answer about unsaved changes within {ACK_TIMEOUT:?}; quitting anyway"
+                crate::diagnostics::report(
+                    crate::diagnostics::Level::Warn,
+                    "window",
+                    "The page did not answer about unsaved changes in time, so the app quit anyway",
+                    format_args!("The page did not answer about unsaved changes within {ACK_TIMEOUT:?}; quitting anyway"),
                 );
                 quit(&quitter);
             });
@@ -502,7 +532,12 @@ mod macos {
         if !installed {
             // tao answering this itself one day is the likely reason. Quitting
             // then works as it did before this existed.
-            eprintln!("[NexTerm] Could not ask about unsaved changes on quit: the app delegate already answers applicationShouldTerminate:, or there is none");
+            crate::diagnostics::report(
+                crate::diagnostics::Level::Error,
+                "window",
+                "Unsaved changes cannot be checked on quit, because another app delegate answers or there is none",
+                "Could not ask about unsaved changes on quit: the app delegate already answers applicationShouldTerminate:, or there is none",
+            );
         }
     }
 

@@ -754,7 +754,7 @@ fn merge(incoming: Entry, others: Vec<Entry>, unarchive: bool) -> Entry {
     let started_at = all.iter().map(|e| e.started_at).fold(all[0].started_at, u64::min);
     let mut newest_first: Vec<&Entry> = all.iter().collect();
     // Stable: of two used at the same time, the incoming one comes first.
-    newest_first.sort_by(|a, b| b.last_used_at.cmp(&a.last_used_at));
+    newest_first.sort_by_key(|e| std::cmp::Reverse(e.last_used_at));
     let newest = newest_first[0];
     let title = if all[0].session_id.is_some() {
         newest_first.iter().find_map(|e| e.title.clone())
@@ -779,7 +779,7 @@ fn merge(incoming: Entry, others: Vec<Entry>, unarchive: bool) -> Entry {
 /// Most recently used first; of two used at the same time, the one that was
 /// first stays first.
 fn sort_newest_first(entries: &mut [Entry]) {
-    entries.sort_by(|a, b| b.last_used_at.cmp(&a.last_used_at));
+    entries.sort_by_key(|e| std::cmp::Reverse(e.last_used_at));
 }
 
 /// Drop the least recently used unprotected entries until CAP are left —
@@ -911,8 +911,13 @@ fn link_refusal(path: &Path) -> String {
     format!("{} is a link \u{2014} NexTerm keeps no agent session history through it", path.display())
 }
 
-fn log(line: &str) {
-    eprintln!("[NexTerm] {line}");
+/// Log `line` about the agent session history, through the diagnostics ring
+/// so that Copy Diagnostics has it too: the ring keeps `summary` alone, fixed
+/// words each caller writes as a string literal, because `line` holds paths
+/// under the user's home and the OS's error (failure-2 §1; DBS-05 checks the
+/// callers).
+fn log(summary: &'static str, line: &str) {
+    crate::diagnostics::report(crate::diagnostics::Level::Warn, "agent-history", summary, line);
 }
 
 fn now_ms() -> u64 {
@@ -1023,7 +1028,10 @@ fn remove_ours(path: &Path, what: &str) {
     match fs::remove_file(path) {
         Ok(()) => {}
         Err(e) if e.kind() == ErrorKind::NotFound => {}
-        Err(e) => log(&format!("Could not delete {what} {}: {e}", path.display())),
+        Err(e) => log(
+            "A file of the agent session history could not be deleted",
+            &format!("Could not delete {what} {}: {e}", path.display()),
+        ),
     }
 }
 
@@ -1188,10 +1196,13 @@ fn fitted_text(entries: &mut Vec<Entry>, groups: &[Group], written: Option<&str>
         }
     }
     if low > unprotected {
-        log(&format!(
-            "The agent session history would not fit in {MAX_READ_BYTES} bytes: {} pinned, renamed or grouped entries, the least recently used, were dropped from it",
-            low - unprotected
-        ));
+        log(
+            "The agent session history was too large, so some pinned, renamed or grouped entries were dropped from it",
+            &format!(
+                "The agent session history would not fit in {MAX_READ_BYTES} bytes: {} pinned, renamed or grouped entries, the least recently used, were dropped from it",
+                low - unprotected
+            ),
+        );
     }
     *entries = without(low);
     document_text(entries, groups)
@@ -1261,7 +1272,10 @@ fn set_aside(base: &Path, why: &str) -> Result<Stored, String> {
     };
     rename_retrying(&base.join(FILE), &base.join(&aside))
         .map_err(|e| format!("{unreadable}, and could not be moved aside: {e}"))?;
-    log(&format!("{unreadable}; it was moved aside to {aside}, and a new one was started"));
+    log(
+        "The agent session history could not be read, so it was moved aside and a new one was started",
+        &format!("{unreadable}; it was moved aside to {aside}, and a new one was started"),
+    );
     keep_newest_bad(base);
     start_empty(base)
 }
@@ -1308,7 +1322,7 @@ fn writable(base: &Path, stored: Stored) -> Result<History, String> {
             let mut said = NEWER_SAID.lock();
             if !said.iter().any(|folder| folder == base) {
                 said.push(base.to_path_buf());
-                log(&why);
+                log("The agent session history was written by a newer NexTerm, so this one reads it and changes nothing in it", &why);
             }
             Err(why)
         }
@@ -1561,7 +1575,10 @@ pub fn clear(base: &Path) -> Result<u32, String> {
         let mut left = 0;
         for (_, path) in names_in(base, |name| bad_ms(name).is_some()) {
             if let Err(e) = delete_copy(&path) {
-                log(&format!("Could not delete an unreadable agent session history {}: {e}", path.display()));
+                log(
+                    "An unreadable copy of the agent session history could not be deleted",
+                    &format!("Could not delete an unreadable agent session history {}: {e}", path.display()),
+                );
                 left += 1;
             }
         }
@@ -1591,6 +1608,25 @@ fn remove_file(path: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A line logged about the agent session history is kept for Copy
+    /// Diagnostics, as a warning about the history.
+    ///
+    /// Retargeted in run 9 (failure-2 §1): the ring keeps the caller's fixed
+    /// summary and never the line, which holds paths under the user's home.
+    /// Still exact: the summary entry is there, and the canary that is only
+    /// in the line is in no entry.
+    #[test]
+    fn a_logged_line_is_kept_for_copy_diagnostics() {
+        let canary = format!("agent-history-log-canary-{}", std::process::id());
+        let line = format!("/Users/example/Acme {canary} Plan/agent-history.json \u{2014} moved aside");
+        let summary = "A fixed summary for the agent history log test";
+        log(summary, &line);
+        let entries = crate::diagnostics::snapshot().entries;
+        assert!(!entries.iter().any(|e| e.message.contains(&canary)), "the line is not kept: {entries:?}");
+        let entry = entries.into_iter().find(|e| e.message == summary).expect("the summary is in the diagnostics ring");
+        assert_eq!((entry.level, entry.area), (crate::diagnostics::Level::Warn, "agent-history"));
+    }
 
     /// Files the tests say another program holds open: deleting one fails,
     /// as it does on Windows while a scanner has it (`delete_copy`).
@@ -2841,7 +2877,7 @@ mod tests {
         put(&scratch, &json!({"version": 2, "entries": [nulls, longest], "groups": [{"id": format!("{}{}", "Az09_-".repeat(10), "abcd"), "name": "n".repeat(MAX_GROUP_NAME_CHARS)}]}));
         let kept = list(&base).unwrap();
         assert_eq!(kept.len(), 2);
-        assert_eq!(curation(&kept[0]).1, false);
+        assert!(!curation(&kept[0]).1);
         assert_eq!(kept[0].name.as_ref().map(|n| n.chars().count()), Some(MAX_NAME_CHARS));
         assert_eq!(kept[0].group_id.as_ref().map(String::len), Some(MAX_GROUP_ID_CHARS));
         assert_eq!(curation(&kept[1]), (None, false, false, None), "all null: nothing curated");
@@ -3814,7 +3850,7 @@ mod contract_tests {
         let claude = |started: u64, used: u64| entry("claude", Some(CLAUDE_A), "/w", None, started, used);
         // `tests::write_two`: an OpenCode conversation that ended, then a
         // Claude Code one still running.
-        let write_two = vec![
+        let write_two = [
             upsert_op(ended(entry("opencode", Some(OPENCODE_A), "/w", Some("Title"), 1, 2), 2, "closed"), None),
             upsert_op(claude(3, 4), None),
         ];

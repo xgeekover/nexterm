@@ -3,6 +3,7 @@ pub mod agent_history;
 pub mod app;
 pub mod clipboard;
 pub mod control;
+pub mod diagnostics;
 pub mod fs;
 pub mod notification;
 pub mod perf;

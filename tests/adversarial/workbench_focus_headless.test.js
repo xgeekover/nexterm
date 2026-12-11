@@ -38,6 +38,12 @@
  *     focused file pane, onto the terminal pane: the files take the
  *     terminal pane's place as THE active pane, and the keyboard and what is
  *     typed follow them. At cycle 2 the keyboard ended on the page body.
+ *   - WF-13 (follow-up item 5): a terminal focused by a click, the split
+ *     divider between it and the file pane dragged with the mouse and let
+ *     go, then typing: the keyboard is back in that terminal's xterm
+ *     textarea and what is typed reaches the PTY. At v0.40.0 the release
+ *     blurred the divider and left the keyboard on the page body, so the
+ *     keys went nowhere until a click.
  *   - WF-10 (C2 review N-02): the EditorPanel chunk held back (CDP `Fetch`)
  *     on a fresh page, Focus Next onto the file pane and back to the
  *     terminal, then the chunk let through: the keyboard stays in the xterm
@@ -401,6 +407,32 @@ describe('The keyboard follows the active pane, under headless Chromium (CDP)', 
     await typeKeys('sa');
     assert.ok((await call('text', A)).includes('sa'), 'WF-12: "sa" is not in a.js, the file the moved pane shows');
     assert.equal((await call('written', ids.t2)).includes('sa'), false, 'WF-12: "sa" reached the shell');
+    assert.deepEqual(harness.pageErrors(), [], 'no exception thrown in the page');
+  });
+
+  test('WF-13: a split divider dragged with the mouse while typing in a terminal — the keyboard is back in that terminal after the release', async () => {
+    needHarness();
+    await terminalFocused('WF-13');
+    assert.equal(await harness.evalJs("document.querySelectorAll('[data-separator]').length"), 1, 'WF-13: setup: one divider, between the file pane and the terminal pane');
+    const sizeOf = async () => (await call('splits'))[0].children[0].size;
+    const before = await sizeOf();
+    const at = mid(await call('rect', '[data-separator]'));
+    await mouse('mouseMoved', at.x, at.y);
+    await mouse('mousePressed', at.x, at.y, { button: 'left', buttons: 1, clickCount: 1 });
+    for (const dy of [8, 16, 24, 32, 40]) await mouse('mouseMoved', at.x, at.y + dy, { button: 'left', buttons: 1 });
+    await sleep(60);
+    assert.equal(await harness.evalJs("document.activeElement?.hasAttribute('data-separator') === true"), true, 'WF-13: setup: the library focused the divider on the press');
+    await mouse('mouseReleased', at.x, at.y + 40, { button: 'left', buttons: 0, clickCount: 1 });
+    await sleep(60);
+    const after = await sizeOf();
+    assert.ok(Math.abs(after - before) >= 20, `WF-13: setup: the drag did not move the divider (${before} -> ${after})`);
+    await until(async () => {
+      const f = await call('focused');
+      return f.inXterm && f.paneId === ids.terminalPane;
+    }, 'WF-13: the keyboard did not go back to the terminal after the divider was let go');
+    assert.equal(await call('xtermHasKeyboard', ids.t2), true, 'WF-13: document.activeElement is not t2\u{2019}s own xterm textarea');
+    assert.equal(await harness.evalJs("document.activeElement?.hasAttribute('data-separator') === true"), false, 'WF-13: the divider kept the focus');
+    await typesIntoShell('WF-13 after the divider drag', 'uo');
     assert.deepEqual(harness.pageErrors(), [], 'no exception thrown in the page');
   });
 

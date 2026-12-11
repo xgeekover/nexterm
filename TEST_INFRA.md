@@ -128,6 +128,17 @@ JS suites without them and those cases report `SKIPPED`, never `passed`. In CI
 they fail outright, because there `cargo test` always runs first and a missing
 fixture means the contract went unchecked.
 
+A targeted adversarial run with `CI=1` (`run-one.mjs`, or a runner that did
+not start with `cargo test`) therefore fails AH-00 when
+`tests/fixtures/agent-history.json` is missing. One cargo test writes it, so
+run that first instead of the whole `cargo test`:
+
+```
+cd src-tauri && cargo test --locked agent_history::contract_tests::dump_the_backends_answers_for_the_mock_contract_test
+```
+
+AH-00's failure message and the AH-01/AH-02 skip messages name this command.
+
 ## Skipped is not passed
 
 The harness (`tests/e2e/harness/testFramework.js`) has `skip(reason)`. A case
@@ -543,9 +554,11 @@ end, each with its teardown case.
   to a 40px terminal by the registry's `ensureGpuRenderer` (harness
   `gpu()`): the pixels come from a CDP `Page.captureScreenshot` decoded in
   the page (harness `inked()`), each cell's most common inked colour. On,
-  live off and on again, with the write count unchanged. Without the theme
-  re-assign and `clearTextureAtlas()` in the registry it fails, with bold
-  red drawn 204,0,0 against the plain red's 219,70,70; it skips, saying
+  live off and on again, with the write count unchanged, each read once
+  two screenshots agree. Without the theme re-assign in the registry it
+  fails, with bold red drawn 204,0,0 against the plain red's 219,70,70
+  (without only `clearTextureAtlas()` it passes in headless Chromium); it
+  skips, saying
   so, in a browser without WebGL2. Its own agent-browser session, without
   the variables that attach one to another browser; skips without
   agent-browser. README H28 is left for WKWebView and WebView2.
@@ -554,10 +567,1306 @@ The settings have SET-38 and SET-39 (`settings`) and SW-B7-01 and SW-B7-02
 (`settings_window`). What needs a person is README H25 to H28 and
 [WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V79 and V80.
 
+### Follow-up fixes after v0.40.0 (T-20261207-212239-fac5)
+
+- **`separator_focus.test.js` (DV-1 to DV-18, DV-99)** — the divider focus
+  release on a fake window and document (README *Split*). DV-15 to DV-18
+  are follow-up item 5: the keyboard goes back to the element focused
+  before a press on a divider, with `preventScroll` (DV-15); only to one
+  still in the document that is not the body, a separator or a BUTTON, and
+  never over what a blur handler focused (DV-16); a right or middle press
+  that the engine focuses natively is released like a main one (DV-17,
+  review-c3 R1); presses are counted per pointerId, the release waits for
+  the last pointer, and a lost end cannot hold it off (DV-18, R2). DV-1 and
+  DV-10 were retargeted from the body to the textarea and DV-5's title from
+  "arms nothing", each with the reason in the test. DV-15, DV-17 and DV-18
+  fail with v0.40.0's `separatorFocus.js`.
+- **`workbench_focus_headless.test.js` WF-13** — a real CDP mouse drag of
+  the split divider in headless Chromium after a click into the terminal:
+  the divider moved, the keyboard is back in that terminal's own xterm
+  textarea, and what is typed reaches the PTY. The harness
+  (`fixtures/workbench_harness.html`) installs the release on its document
+  as PanelLayout does, and has `xtermHasKeyboard(tabId)`. It fails at
+  v0.40.0 (the keyboard on the page body) and skips without agent-browser,
+  like WF-01.
+- **`markdown_preview.test.js` MP-16** — follow-up item 3, the pure walk
+  `imagePathsToSize` (markdownPreview.js) that picks the image paths whose
+  size the preview asks. Unknown and shown images count per occurrence. A
+  refused size (none, negative, not an integer, past IMAGE_MAX_BYTES or past
+  the bytes left) counts nothing and makes room for the next path. It stops
+  at 50 counted or `MARKDOWN_MAX_SIZE_ASKS` (200) paths. Settled round by
+  round as the preview settles it, the paths only grow in each of its five
+  documents (one of them near the 50 MB cap). Asked again, with
+  only their own sizes kept or with every size known, they are the same,
+  and planned from their sizes alone they read what a plan with every size
+  known reads.
+- **`markdown_preview_live.test.js` ML-23 to ML-26** — the preview mounted
+  with many images. ML-23 (the 10th image's size rejected) and ML-24 (the
+  10th past IMAGE_MAX_BYTES): the 51st image is sized in the same round,
+  read and drawn from its data: URI. ML-25 (120 images, every size fine):
+  only the first 50 are sized, and 51 to 120 are 'count' boxes from the
+  first frame, never 'loading'. ML-26 (300 images, every size rejected):
+  exactly the first 200 paths are sized, each once, and the rest are 'count'
+  boxes, never 'loading'. With v0.40.0's MarkdownPreview.jsx all four fail,
+  ML-23 and ML-24 with "the 51st image: loading". ML-22 still pins the
+  full-plan guard, which is now inside the size loop.
+- **`toast_store.test.js` TO-13 and TO-14** — follow-up item 2. TO-13: the
+  store's `dismissNewestError` takes down the newest error only, says
+  whether it did, and leaves a confirmation and its timer alone;
+  `dismissAllErrors` takes down every error and keeps the confirmations.
+  TO-14: Escape through `dispatchKeydownCapture` and `dispatchKeydown` with
+  the context useKeybindings builds (its lines for `isInTerminal`,
+  `defaultPrevented`, `dismissNewestErrorToast`, the dialog and menu checks
+  are pinned): the newest error goes outside a terminal and in the editor,
+  never from a terminal, nor over the palette (which closes instead, whether
+  its own Escape, played first, already closed it or not; CommandPalette's
+  `preventDefault` on Escape is pinned), a dialog or a menu, nor once
+  another handler took the key; the command never calls `preventDefault`.
+  TO-14 fails with v0.40.0's 'escape' command, and with each of its checks
+  taken out.
+- **`toast_store.test.js` TO-15** — follow-up item 2, the bell's list. With
+  the list open, Escape closes it and takes no error down, with the list's
+  own window listener (NotificationCenter `onKey`, played by `bellListener`)
+  and the hook's in both orders, and the list either still in the page or
+  already gone when the second one runs (React 18 commits `setOpen(false)`
+  in a microtask, which a real keypress runs between listeners). The list
+  closed, the next Escape takes the newest error. `bellListOpen` (in
+  `src/lib/keybindings.js`, beside the 'escape' command; workspaceFocus.js is
+  as v0.40.0 had it) is asked directly: the list in the page, not, `null`,
+  no document. Pinned: the hook's `isBellListOpen` line and its import from
+  keybindings.js, NotificationCenter's `preventDefault` before it closes, its
+  bubble-phase listener and `data-bell-list`. Fails with the 'escape'
+  command's bell-list check taken out, with the `preventDefault` taken out,
+  with the hook's line taken out, and with `bellListOpen` always false or
+  asking the wrong selector.
+- **`palette_mounted.test.js` PM-21** — the palette mounted with the real
+  toast store: *Dismiss Error Toasts* is not listed with only a
+  confirmation up, is listed with errors up, and Enter on it takes down
+  every error, keeps the confirmation and its timer, closes the palette and
+  gives the keyboard back to the terminal it was opened from. The row goes
+  from the open list when the last error goes.
+- **`elapsed_time.test.js` MIN-14 to MIN-16** — follow-up item 4, the minute
+  clock after a sleep. The fake clock gained `sleep(ms)` (the wall clock
+  and every pending timer moved on together, nothing fired) and
+  `fakeTargets` (a document and window to listen on). MIN-14: after a
+  5-minute sleep, `visibilitychange` (to visible), `focus` or `pageshow`,
+  alone or all three, tells the subscriber once of the new minute at once
+  and leaves one timer set afresh; to hidden tells nobody. MIN-15: the
+  three listeners (none in capture) come with the first subscriber and go
+  with the last, none when the clock is made, and a wake in the same minute
+  tells nobody. MIN-16: with no event, the sleep is noticed by the next
+  look, within `MINUTE_CHECK_MS` (10 s), and a normal minute with a look
+  every 10 s is told exactly once at its boundary. MIN-8 is retargeted from
+  the boundary-only delays to the exact delays with the 10 s look (reason in
+  the test), and MIN-11 also checks that the global document and window are
+  looked up at the first subscribe, never when the clock is made. MIN-8,
+  MIN-11, MIN-14, MIN-15 and MIN-16 fail with v0.40.0's `minuteClock.js`.
+- **`tests/e2e/tier1-features/commandPalette.test.js` TC-PAL-03** — the
+  palette's exact list is now pinned in both states, since *Dismiss Error
+  Toasts* is listed only while an error toast is up: the twenty-nine
+  built-ins with no toast or a confirmation alone, the same thirty with an
+  error up (the new entry right after Mark All Notifications Read), and the
+  twenty-nine again once the errors are dismissed. The harness's
+  `searchPalette` reads `errorToasts` off the toast store, as
+  CommandPalette does.
+
+What needs a person is README H29 and
+[WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V81.
+
+### Lines held for the first prompt (T-20261207-212239-c898, items 1 and 5a)
+
+Both new files are registered in `runner.js` right after
+`auto_typed_spawn`, `prompt_hold` first.
+
+- **`prompt_hold.test.js` (PH-00 to PH-09)** — item 1, the store's hold
+  (README *Held for the first prompt*). The browser mock reports the first
+  prompt only when a case sets `mockBridge.reportsPrompt` (PH-00 checks
+  that it is off by default, since its `/bin/zsh` would otherwise hold in
+  every suite that types). The prompt wait is shortened to 80 ms, every
+  `pty_write` is caught, and each case ends with no wait still subscribed
+  (`__typingWaitCount()`). PH-01: past the wait with no D, none of the five
+  callers (startAgent, resumeAgent, typeStartupCommand, typeProjectCommand,
+  forkConversation) types, `tab.promptHold` names each, and a later D types
+  each once, the agent watched. PH-02 and PH-03: Type Now types unwatched,
+  and never into a password prompt. PH-04: Cancel on all five (nothing
+  typed, no agent recorded, the resume offered again, the fork untyped, the
+  'cancelled' notices with the line). PH-05: close, shell exit with two
+  waiters, and restartShell. PH-06: `typeForProgram` never holds. PH-07:
+  two lines on one tab released by one Type Now. PH-08: after Type Now,
+  Resume's second look does not hold again. PH-09: a shell that does not
+  report is typed at the wait. Each of nine mutations of the store and the
+  mock turns at least one case red.
+- **`prompt_wait_strip_mounted.test.js` (PW-01 to PW-06)** — item 1, the
+  strip (`PromptWaitStrip.jsx`), rendered with real React on react_page.js
+  and bundled with esbuild with its own store and mock, as
+  `agent_sessions_rename_mounted` is. PW-01: no strip without a hold; during
+  one, only the holding terminal's strip, a thin row in the flow (not
+  `absolute`), with the words and every label as one cleaned line, gone
+  with the hold. PW-02: Type Now and Cancel call
+  `typeHeldNow` and `cancelHeldTyping` (stood in for) with their own tab id,
+  and the keyboard goes back to that pane's terminal. PW-03: Type Now is
+  disabled while that terminal's typing is hidden, with
+  `TYPING_HIDDEN_LABEL` as its tooltip, and enabled again after; Cancel
+  stays. PW-04: the strip coming, changing and going leaves focus in the
+  terminal. PW-05: on the real store, a held startup command is named,
+  Cancel drops it with its notice, and Type Now types the next. PW-06: the
+  source order in TerminalSplitContainer.jsx, as `read_only` RO-18 reads
+  it: mounted once, after the read-only strip, above the terminal's box.
+  Each fails with its part of the strip broken: the mount removed or moved
+  below the terminal (PW-06), the strip never shown or showing another
+  tab's hold, the strip laid over the terminal, Type Now never disabled,
+  the buttons swapped, Type Now with `autoFocus` (PW-04), the labels
+  dropped.
+- **`secret_input.test.js` SI-28** — item 5a: a password prompt that comes
+  up during Resume's Claude transcripts check is looked for again before
+  the line is typed, as the fork does (FK-09). The mock says
+  `pty_input_hidden` only after `claude_conversations`: nothing is typed,
+  the offer is back, and the terminal says why. SI-25 still counts five
+  store writers.
+- **`cargo test`** — pty::shell_integration
+  `exactly_the_shells_whose_hooks_print_a_d_report_their_first_prompt` and
+  `on_windows_only_a_bash_outside_the_windows_directory_reports` (System32,
+  `\Microsoft\WindowsApps\` and a plain `bash` do not report), run on every
+  platform; `on_windows_the_wsl_launcher_never_reports_and_git_bash_does` is
+  `cfg(windows)`, first run by the Windows CI job; models
+  `a_session_says_whether_its_shell_reports_its_first_prompt`.
+
+What needs a person is README H32 and
+[WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V84.
+
+### OSC 52 write rate limit (T-20261207-212239-c898, item 5b)
+
+- **`osc52.test.js` O52-11 to O52-17** — the limit in `Osc52Addon`
+  (README *Programs setting the clipboard*): 4 writes per terminal in any
+  2 s, extra writes merged into one pending write that the latest replaces,
+  and more than 50 requests in 10 s stopping writes until 10 s of quiet,
+  with one `OSC52_RATE_NOTICE`. A `manualClock` in the file passes `now`,
+  `setTimeout` and `clearTimeout` to `installOsc52`, and its `advance(ms)`
+  runs each due timer at its own time. O52-11: a burst of 4 is written at
+  once; writes 5 to 10 within 2 s give one more write, the last text, at
+  exactly the moment the window has room; the window slides; refusals take
+  no room; another terminal has its own window. O52-12: 50 requests in 10 s
+  do not flood, the 51st does (the pending write and its timer dropped, one
+  notice); every request while stopped starts the 10 s over (9999 ms is too
+  short, 10000 ms resumes); a second flood stops writes without a second
+  notice; refusals never count. O52-13: the notice waits for the normal
+  screen, once per tab id for the session, as a kind of its own next to the
+  'disabled' notice; neither notices nor the console carry the text.
+  O52-14: dispose drops the pending write and clears its timer, and a timer
+  that fires anyway writes nothing. O52-15: a pending write is dropped,
+  silently, when writes were turned off, the output became kept history, or
+  the setting throws before it is due; left alone it lands. O52-16: a copy
+  that comes once the window has room goes at once and the older pending one
+  is never written after it; a timer that fires early waits again. O52-17:
+  without a clock passed in (as terminalRegistry.js installs it, which
+  O52-10 pins) the real clock and timers hold the 5th write and land it
+  about 2 s later, and dispose cancels the real timer.
+- **The retarget of O52-01 to O52-10 (AC11).** Their `terminal()` helper
+  now passes a clock that steps past the 2 s window at every read, with a
+  timer that never fires, so none of their writes is held, and one that
+  were would never land and fail the test. Their test bodies are
+  byte-identical to before; without the retarget O52-01 (11 writes in a
+  row) fails on the limit.
+- Each of twelve mutations of `osc52.js` turns at least one of O52-11 to
+  O52-17 red: the limiter removed (O52-11 to O52-17 all fail), the first
+  held copy kept instead of the latest, no second look before the late
+  write, dispose keeping the pending write, flooding at 50, the quiet not
+  restarted by requests, the flood keeping the pending write, the notice
+  said directly instead of through `_tell`, a 1 s window, an immediate
+  write leaving the older pending one, an early timer writing anyway, and
+  refusals counted.
+
+### Copy Diagnostics (T-20261207-212239-a374)
+
+The backend half: the in-memory ring of problems, the panic hook and
+`diagnostics_snapshot` (src-tauri/src/diagnostics.rs,
+src-tauri/src/commands/diagnostics.rs), and the backend's problem and
+lifecycle lines, which now go through `diagnostics::report`.
+
+- **`cargo test diagnostics`** in `src-tauri` — `diagnostics::tests`. The
+  ring: at most 200 entries, oldest first, numbered from 1, with the 50
+  oldest of 250 counted as dropped; at most 64 KiB of message text (64 of
+  100 one-KiB messages kept, and never over the cap after any of 400 pushes
+  of mixed sizes, the newest always kept); a 2 KiB message of three-byte
+  characters (and one of four-byte characters) cut to 1020 bytes plus `…`
+  on a char boundary, a message of exactly 1 KiB kept whole; consecutive
+  identical messages (same level, area and text) one entry with a count and
+  the last time, while a different level, area or text, or the same text
+  later, makes a new entry, and a flood of 10 000 repeats pushes nothing out.
+  `stderr_line` is byte for byte the `[NexTerm] <message>` line the sites
+  printed before. Retry 2, run 9 (failure-2 sections 1 and 2): `report()`
+  takes a `&'static str` summary and the line; the ring keeps the summary
+  only (a canary in the line is in no entry) and stderr gets the line. The
+  panic hook's body `on_panic` records `panicked at <file>:<line>:<column>`
+  and, only for a `&'static str` payload (`panic!("literal")`), that text
+  through `panic_summary` (first line, quoted spans `<text>`, 200
+  characters); a `String` payload — `panic!` with an argument, `assert_eq!`,
+  a char-boundary slice, `unwrap` on an `Err`, `expect` on `None`, a serde
+  error, each checked first to carry its canary — is recorded as
+  `(formatted message withheld)`, with no canary and no thread name, before
+  the previous hook runs once with the same panic; a ring held by someone
+  else makes it give up recording rather than hang. A source scan proves
+  `set_hook(` appears once (diagnostics.rs) and `install_panic_hook();` is
+  called as main's first statement and, besides, only once in the tests,
+  right after the child-process gate below.
+  `diagnostics_real_panic_hook_records_a_spawned_thread_panic_in_a_child_process`
+  re-runs the test binary (`--exact`, this one test) with
+  NEXTERM_DIAGNOSTICS_HOOK_CHILD set: only that child installs the real
+  hook, panics in a spawned thread three times (a slice, a formatted panic,
+  a literal) and prints its ring; the parent checks the entries exactly
+  (withheld, withheld, `: a static hook refusal`), each at the line of its
+  own panic site, which `line!()` takes on that line before the gate (run
+  12, failure-4 C3: the hook is in diagnostics.rs too, so only the line
+  tells the panic's place from the hook's), no canary, `é` or thread
+  name in them, and that the child's stderr (the previous hook) still shows
+  the whole panic. `commands::fs::open_root_tests::a_folder_that_cannot_be_watched_leaves_no_folder_name_in_copy_diagnostics`
+  drives the folder-watch site with a real folder `Acme FOLDERCANARY Plan`
+  and with `D:\Clients\Acme FOLDERCANARY Secret` and
+  `\\server\share\Client FOLDERCANARY X\y z`: no entry has the canary, the
+  site's fixed summary is there. Mutations: evidence-run8/mutations-rust.txt
+  and evidence-run9/mutations-rust.txt (the ring keeping the line, a
+  `String` payload kept, a static one withheld, no column), and
+  evidence-run12/mutations-rust.txt (the hook's own line recorded instead
+  of the panic's). The OS facts: SystemVersion.plist, os-release(5)
+  (quotes, escapes, comments, a key that is a suffix of another) and the
+  Windows 11 name from build 22000 are read from invented fixtures, and
+  `os_facts()` and `uname`'s release are checked on the machine the suite
+  runs on. The mask material dedupes the user names from USER, USERNAME,
+  LOGNAME and each home folder's last segment (invented canary values).
+  The JSON field names of the snapshot, an entry, the OS facts and the mask
+  material are pinned, with `None` sent as null and levels in lower case.
+- **`ipc_contract.test.js`, IPC: diagnostics_snapshot** — registered in
+  `generate_handler!`, `async` and snake_case, taking nothing from the
+  webview, and wrapped by `diagnosticsSnapshot()` with nothing but the
+  command name; inside Tauri the call rejects instead of answering with the
+  mock's invented facts; the Rust structs' fields are read from the source
+  and pinned, and the browser mock answers, for macOS, Windows and Linux,
+  with exactly those field names in the kinds serde writes (a kernel on
+  Linux alone, a build number off Linux), its ring copied field by field.
+- Each of six mutations of diagnostics.rs turns a named cargo test red
+  (repeat-collapse removed, the previous hook not called, the stderr format
+  changed, the dropped count not counted, the cut not on a char boundary, an
+  entry cap of 201), and each of two of the JS side turns an ipc_contract
+  case red (the mock renaming `time_ms`, the command left out of
+  `generate_handler!`).
+- **`diagnostics_backend_sites.test.js`** (DBS-*) — every problem the
+  backend prints goes through `diagnostics::report`. A source scan of
+  src-tauri/src with comments and string and char literals blanked, test-only
+  items found by their braces (any cfg that is false without `test`, and
+  `#[test]` functions, an in-function `#[cfg(test)]` block included). DBS-01
+  runs the scanner on an invented file first (strings and raw strings with
+  braces and the macro's name in them, `'{'`, `'\''`, lifetimes, nested
+  block comments, a cfg that is true on Linux without `test`), so a broken
+  scanner fails by name. DBS-02: no `eprint!`/`eprintln!` in product code
+  except the one in `report()` and program_status's opt-in `debug()` trace;
+  DBS-03 pins those two as they are. DBS-04: the 24 sites of F2 each report
+  at their level and area with their exact fixed summary and their stderr
+  line (the two control lifecycle lines are info; the line is the old one
+  minus `[NexTerm] `, which `stderr_line()` adds back), and there are
+  exactly 24. DBS-05: the scrollback and agent history log helpers forward
+  a `&'static str` summary and their `line`, the scrollback one still
+  counts `LOGGED`, and each of their 7 callers passes a literal summary,
+  pinned. Run 9: DBS-07, every product `report()` passes a string literal
+  summary (a const, `&format!`, `concat!` or a renamed import fails);
+  DBS-08, every pinned summary goes through the report word for word and no
+  wording of the stderr lines does. DBS-06: the 33 test-only `eprintln!` skip notes are seen and
+  left alone (none calls `report()`).
+- **`cargo test a_logged_line`** — `scrollback::tests` and
+  `agent_history::tests`: a line through either log helper leaves
+  its caller's fixed summary in the diagnostics ring as a warning of its
+  area, never the line (a canary in it is absent; run 9), and the
+  scrollback one is still counted for its folder.
+- `diagnostics_report_records_into_the_app_ring` was retargeted when the
+  sites were routed: tests running in parallel now report into the same app
+  ring, so the two back-to-back calls are one entry with a repeat of 2
+  unless a `seq` between them shows that something else came in between.
+- Each of nine mutations turns its case red (run 2): the control "listening
+  at" line or the Windows "another user" line put back as a bare
+  `eprintln!` (DBS-02, DBS-04); a bare `eprintln!` after the in-function
+  `#[cfg(test)]` in agent_history.rs (DBS-02); a test skip note sent through
+  `report()` (DBS-06); the scanner no longer blanking strings (all six DBS
+  cases); either log helper put back as a bare `eprintln!` (its
+  `a_logged_line` test); the scrollback helper not counting (the new test
+  and three existing refusal tests); repeat-collapse removed (the
+  retargeted report test, on its `seq` check).
+- Not reached by a test: the two lines that adapt `PanicHookInfo` to
+  `PanicFacts` and the closure `install_panic_hook` installs, because only a
+  process-wide hook is handed a `PanicHookInfo`. The Windows registry read
+  (`DisplayVersion`) and the Linux branch of `os_facts` run only on those
+  platforms, in the CI job of each. So do the two Windows-only routed sites
+  (the keep-awake thread in power.rs, the "another user" line in
+  control/windows.rs): DBS-02 and DBS-04 read them, but they compile only in
+  the Windows CI job.
+
+The page half (run 3): the page ring, its capture and the masker
+(src/lib/diagnostics.js), installed once from src/main.jsx before the first
+render.
+
+- **`diagnostics_capture.test.js`** (DC-*), AC6, on a fake window, console,
+  toast store and system store of its own. DC-01: nothing is recorded before
+  `installDiagnosticsCapture()` runs, each source is after it, nothing once
+  it is removed, and every original (console methods, listeners, the toast
+  subscription) is put back. DC-02: window 'error' keeps
+  `Uncaught <name> at <script>:line:col` (no query, no path), never the
+  message, and 8 frames of stack; an event that says nothing is
+  `Uncaught Error`. DC-03: unhandledrejection keeps an error's name and its
+  first frame's place, a text reason as `(text, N chars)`, any other value
+  as its kind (run 10, failure-2 section 3). DC-04: the original console
+  method runs first (the ring is still empty while it runs) with the very
+  arguments and its return value handed back; the entry keeps the first
+  argument and the errors' names and codes after it, nothing else. DC-05: an error toast is kept
+  once when it comes up, a confirmation never, on a store of the suite's own
+  and on the app's toast store (shown twice: one entry, repeat 2). DC-06: the
+  bounds AC6 names as numbers (200 entries, 65536 bytes, 1024 bytes a
+  message, 8 stack lines, 80 characters a toast diagnostic), 250 warnings
+  leaving the newest 200 with 50 dropped, words of three-byte characters cut
+  on a character boundary with `…`, whole words only. DC-07: repeat-collapse, and a different level between
+  starts a new entry. DC-08: a value whose toJSON logs and throws, a Proxy
+  that throws on every read, and an original that throws: the console sees
+  every call, only the outer one is recorded, the caller sees what it saw
+  before. DC-09: a second install wraps nothing twice and hands back the
+  same removal. DC-10: an entry is masked as it is kept (any home, a token)
+  and with the home, user and host the system store gives once it gives
+  them. DC-11: main.jsx imports and calls it once, before `createRoot(`, and
+  no other file of src/ calls it. DC-99 tears down.
+- **AC15 in the same file** (DC-15a to DC-15c): the terminal store's own
+  fallbacks, driven with a notice sink that shows nothing and the capture on
+  the global console (its warn and error stubbed silent for the case): a
+  project command refused in a terminal that is gone ('this' and 'split'),
+  two opencode resumes that continue the folder's most recent conversation
+  (nothing listed for its folder; no conversation of its title), and a saved
+  terminal whose shell fails both tries. Each has a canary in the user's own
+  text (the line, the folder, the conversation title, the terminal title):
+  the console still shows it, the ring holds none of it, and holds one
+  command-free entry for the event (its fixed message, repeat 2 where the
+  event came twice). The report's half (run 4, DC-15d to DC-15f): the same
+  three fallbacks, then the full report built as Copy Diagnostics builds it
+  (`collectDiagnosticFacts` with the mock backend's snapshot, then
+  `buildDiagnosticsReport`) from the real ring and the real stores, with the
+  terminals that hold the canary folder and titles still open: no canary in
+  the report, and the command-free entry listed under the page's problems
+  (repeat 2 where the event came twice). These three read only the report.
+- **`diagnostics_masking.test.js`** (DM-*), AC7, the masking half: invented
+  canaries only. DM-00 runs the leak check on the identity function first,
+  so each case fails if the masker were the identity. DM-01: the home as
+  `/Users/…` and `C:\Users\…` in both slash directions, lower case, doubled
+  backslashes, the `\\?\` and `//?/` prefixes, file:// URLs, an 8.3 short
+  name, and other users' homes under /Users, /home, /var/home and
+  C:\Users. DM-02: a home with a space as a file:// URL with %20. DM-03: the
+  user name as a whole word in any case, the host and its .local form, the
+  name's 8.3 form outside a home. DM-04: ghp_, github_pat_, sk-ant-,
+  sk-proj-, AKIA, AIza, xoxb-, npm_, a JWT, `password=`, a Bearer header, a
+  URL credential and a PEM block (line by line, the lines around it
+  intact), through scrollbackSnapshot.js's masker. DM-05: the backend lines
+  run 2 found carrying a path (the opened folder, the agent history file,
+  NEXTERM_CLI, the control socket) on macOS, Windows and Linux, with and
+  without the home known. DM-06: ESC, C1, NUL, tab and DEL written as `\u`
+  escapes, the newline kept. DM-07: a two-letter user name not masked in
+  words, its home still masked. DM-08: masking twice gives what once gave,
+  for a user called "user" on a host called "host" too. DM-09: the material
+  the page notes is the default, a home's last segment counting as a user
+  name.
+- **The report in the same file** (run 4, src/lib/diagnosticsReport.js).
+  DM-10 (AC8): canaries in a terminal's buffer (fields of the tab and of its
+  renderer summary), the typed-command history (`recordCommand`), the mock
+  clipboard and a navigator clipboard that counts reads, an environment
+  variable (in `process.env` and as a stray snapshot field), a file in the
+  mock's file system (and as a stray snapshot field), three tabs' titles,
+  folders, session ids and agent titles: none reaches the report, no tab or
+  session id either, the clipboard is never read, the mask material is not
+  printed, and the terminals are exactly `T1:` to `T3:` with shell kind and
+  file name, renderer and agent kind. DM-11 (AC7, the report's half): the
+  backend ring holding every fixture line raw plus the PEM block, the page
+  ring the same lines recorded before the page knew the home: the report
+  keeps no canary, masked and not dropped, also when only the snapshot
+  carries the mask material. DM-12 (AC10): app version and build, OS name,
+  version and build, arch, webview, page language and pixel ratio, terminal
+  and group counts, each terminal's line, the changed settings, and both
+  rings with their dropped counts; with the page ring filled through
+  `recordPageProblem` (300 one-KiB messages of 8-letter words, since run 10)
+  and the backend ring at 200 one-KiB messages, the report is at most 65536 bytes yet over 60000, each
+  ring lists some and leaves out its oldest, the counts add up, the newest
+  of each is kept; a page ring handed in with 200 one-KiB messages and full
+  stacks stays within the bound too.
+- **`diagnostics_report.test.js`** (RS-*, DR-*), run 4. RS-01 drives the real
+  terminalRegistry.js under the WebGL model (webgl/harness.js, xterm's
+  double): `rendererSummary()` is a Map by tab id of exactly `renderer`
+  (webgl or dom), `lost`, `released`, `attached` and `failures` — a terminal
+  shown, one hidden keeping its renderer, one never shown (not "released"),
+  a lost context seen at once, then let go on screen with one failure and a
+  new renderer after the backoff, a terminal hidden five minutes released and
+  given one again when shown, a disposed one gone; booleans and numbers
+  only. AC9: DR-01, every key of SETTINGS_DEFAULTS in exactly one of
+  `DIAG_SETTINGS_LISTED` and `DIAG_SETTINGS_WITHHELD`, no stale key in
+  either, F8's six withheld keys withheld, both lists frozen (a setting added
+  with no decision fails here); DR-02, the user commands, the custom start
+  folder, the editor command, an imported theme (and its id as the current
+  theme), key bindings (an id that is no command counted, never named, no
+  chord) and the default shell's path, each with a canary, shown only as
+  changed, a count, or the shell's kind and file name; DR-03, a key in
+  neither list withheld as a string, a list and a map, a strange key name
+  not printed, a key added to the defaults with no decision withheld; DR-04,
+  listed values shown, a listed value not of its kind (enum, number, boolean,
+  theme id) withheld, the font family cut to 100 characters and masked. The
+  builder: DR-05 only changed settings (`{}` and `[]` equal by content, an
+  absent key at its default, functions skipped); DR-06 pure (same text twice,
+  facts unchanged, the header first); DR-07 T1..Tn from the named fields
+  only, a stray title, folder, id or buffer in a fact ignored, past 100
+  terminals the rest counted; DR-08 no backend facts said as such (run 11:
+  with one of the copy's fixed reasons), the page ring still in; DR-09 the webview engine from the user agent (WebView2,
+  WebKit) with the backend's version, the kernel on Linux; DR-10 a backend
+  message the ring cut inside a token: the token left out whole (run 10),
+  the cut still shown; DR-11 the collector: no
+  tab id, title, folder or session in its facts, the system shell for a tab
+  naming none, only SETTINGS_DEFAULTS's keys, the IME trace as on/off and a
+  count (its Hangul never in the report), the snapshot's mask material noted
+  for the page ring, and no renderer read without a page.
+- Each of 20 mutations turns its case red (run 4,
+  runtime/reports/T-20261207-212239-a374/evidence-run4/mutations.log):
+  `released` not asking whether there ever was a renderer, a lost context
+  not reported, a text field in the summary (RS-01); externalEditorCommand
+  out of the withheld list, a new key added to SETTINGS_DEFAULTS (DR-01); a
+  key in neither list shown (DR-03); the user commands shown, key binding ids
+  not filtered (DR-02); a listed enum not checked (DR-04); an imported theme
+  id shown (DR-02, DR-04); the raw value printed (DR-02 to DR-04); the report
+  not masked, the builder ignoring the snapshot's mask material (DM-11); the
+  bound removed, the newest left out instead of the oldest (DM-12); a cut
+  message masked without its cut end (DR-10); terminals named by tab id
+  (DM-10, DM-12, DC-15e); the collector not noting the mask material, the
+  IME trace's entries handed in (DR-11); the AC15 filter removed (DC-15a to
+  DC-15f — the report's half red on its own).
+- Each of 30 mutations turns its case red (run 3,
+  runtime/reports/T-20261207-212239-a374/evidence-run3/mutations-*.log): the
+  AC15 filter removed (DC-15a, b and c), each of the three terminal store
+  lines put back with the user's text in the message (its DC-15 case), the
+  entry recorded before the original runs (DC-04), the re-entrancy guard
+  removed (DC-08), an entry cap of 201, a value cut at 301, 9 stack lines,
+  the byte cap doubled, the cut not on a character boundary (DC-06, and
+  DC-02 or DC-04), repeat-collapse removed, the toast subscription removed,
+  install not idempotent, no masking when kept, main.jsx not installing, the
+  full script URL kept (each its case); the identity masker (every DM case
+  but DM-00), and each masking step removed or weakened: the `\\?\` prefix,
+  the secret masker, %-escapes, 8.3 names, the three-letter minimum, the
+  placeholder guard, control escapes, the any-user home rule,
+  case-insensitive homes, the host's .local form, line-by-line secrets.
+
+The copy and the error boundary (run 5): `copyDiagnosticsAndConfirm` in
+src/lib/diagnosticsReport.js, the palette's Copy Diagnostics
+(`cmd-copy-diagnostics`, src/lib/paletteItems.js, dispatched in
+CommandPalette.jsx) and the top-level boundary
+(src/components/common/ErrorBoundary.jsx, wrapped round `<App />` in
+src/main.jsx).
+
+- **`tests/e2e/tier1-features/commandPalette.test.js`**, AC11. TC-PAL-03's
+  exact lists were retargeted from 29 and 30 to 30 and 31 (Copy Diagnostics
+  is always listed, right after Copy IME Trace; both states still exact).
+  TC-PAL-10: with canaries in a terminal's title and folder, the saved
+  commands, another user's home in both rings, a token and a password, the
+  palette's Copy Diagnostics (run through the harness's mirror of the
+  palette's dispatch) asks the backend for its snapshot and makes exactly one
+  `clipboard_write_text` call through the mock, whose text starts with the
+  report header and has every section (App, System, Terminals, Settings, IME
+  trace, both rings with their counts), both problems masked and no canary;
+  the toast is the one confirmation 'Diagnostics copied (2 problems, masked)
+  — paste it into your report'. TC-PAL-11: the mock refusing the write, once
+  in clipboard.rs's words followed by the whole report and once with the
+  report as the whole reason: one error toast, 'Not copied: could not write
+  the clipboard' and 'Not copied: the clipboard refused it', quoting no line
+  of the report; nothing reached the clipboard. TC-PAL-12 (F10): a refused
+  snapshot copies the page part alone, saying 'Backend facts: unavailable
+  (the backend refused the request)' — never the refusal's own words, 'the
+  backend is busy' (run 11, failure-3 N3) — and listing no backend
+  problem, confirmed with '1 problem'; a snapshot that never answers is
+  given up after the wait (30 ms in the case) and said as 'the backend did
+  not answer within 30 ms'.
+- **`palette_mounted.test.js`** PM-22: the mounted palette runs
+  `copyDiagnosticsAndConfirm` once, with no argument, for Enter on its row
+  (right after Copy IME Trace), closes, and gives the keyboard back. The
+  report module is stood in for there (counted), as the command index is.
+- **`diagnostics_error_boundary.test.js`** (EB-*), AC12, on react_page.js
+  with the boundary bundled (the page ring, report, stores and mock are the
+  bundle's own, exported for the cases). EB-01: a component that throws
+  while drawing (a home path and a token in its message) leaves the fallback
+  in place of the tree: the title, the summary 'Error: could not draw
+  /Users/<user>/notes.md with ghp_[hidden]', no stack and no canary on the
+  page, a Copy Diagnostics button; the page ring holds one entry, error,
+  area 'react', the error's name and where it was thrown (never its
+  message, since run 10) and the component stack (Thrower first, as
+  `diagnostics_error_boundary.test.js:L:C`, then div and ErrorBoundary; no
+  script path or URL). React's own "The above error occurred" note
+  is the only console output allowed. Since run 8 (failure-1 B3) EB-01 and
+  EB-04 install the page ring's capture on the console React writes to and
+  on the page's window, so the one entry is the real set: React's console
+  line for the error the boundary takes is not recorded
+  (`noteBoundaryCatching`, set in getDerivedStateFromError, cleared after
+  componentDidCatch records). React's development build can also replay
+  the error as a window 'error' event in a real browser; this page has no
+  `document.createEvent`, so that replay is not exercised, and a release
+  build has none. EB-04 (run 10, failure-2 section 3): a TypeError with
+  code ERR_SPAWN whose message starts `pty_spawn failed: psql -h prod-db`
+  with an unquoted canary, a quoted one and one after 200 characters is
+  kept as `TypeError ERR_SPAWN at <file>:L:C`; the screen still shows the
+  masked message, and no word of it is in the ring or the copied report. EB-02: the button copies the report
+  through the mock (the error and its component in it, no canary) and says
+  'Diagnostics copied (1 problem, masked) …' in the polite status line
+  beside it (the toast host is inside the App the boundary replaced); a
+  refusal quoting the report is said as an alert, 'Not copied: could not
+  write the clipboard'. EB-03: with nothing thrown the children draw as they
+  are and nothing is recorded; main.jsx imports it and wraps `<App />` in it
+  inside StrictMode, after `installDiagnosticsCapture()`.
+- Each of 13 mutations turns its case red (run 5,
+  runtime/reports/T-20261207-212239-a374/evidence-run5/mutations.log): the
+  palette entry removed (TC-PAL-03, TC-PAL-10 to 12, PM-22); the palette's
+  case doing nothing (PM-22); the report written through
+  navigator.clipboard (TC-PAL-10 to 12, EB-02); the refusal quoted in the
+  toast (TC-PAL-11, EB-02); a failed snapshot ending the copy (TC-PAL-12);
+  no wait limit (TC-PAL-12 never ends); the count not counted (TC-PAL-10,
+  TC-PAL-12, EB-02); the boundary without getDerivedStateFromError, not
+  recording, not masking the summary, its button not wired, the component
+  stack not kept (EB-01 or EB-02); main.jsx without the boundary (EB-03).
+
+- **`diagnostics_fail_closed.test.js`** (DF-*), failure-1 sections 1–6
+  (runs 7 and 8), the page ring and the report failing closed, with
+  invented canaries. DF-01..03: `scrubDiagnosticText` writes absolute paths
+  in every spelling `<path>`, URLs of any scheme `<url>` and quoted spans in
+  four quote styles `<text>` (an unclosed quote to the end), and leaves
+  apostrophes, `1 / 2`, the AC15 fixed messages and its own placeholders;
+  twice is once. DF-04..08: a console call keeps its first argument when it
+  is text that starts with one of NexTerm's heads (scrubbed; run 11), an
+  error's name and code only, a value's kind; a withheld message alone;
+  xterm's exact 'Parsing error: ' with terminal bytes after it, while any
+  other xterm line is a library's; two warnings differing in a path
+  collapse. DF-09..11: an error
+  toast is the fixed words 'error toast' (driven through the terminal
+  store's read-only refusal with a title canary). DF-12/13: openExternal's
+  refused file:// link and editorStore's unopened file. DF-14/15: backend
+  entries scrubbed at report time; the report's own words unchanged.
+  DF-16: window errors and rejections keep the name and the place, never
+  the message, and frames only. DF-17: strictCwd's refused spawn. DF-18
+  (run 10; in run 8 it kept 160 characters): a window error, a rejected
+  error and a text reason keep no word of the message — canaries in the
+  first words, in quotes and after 160 characters absent from ring and
+  report; DF-19, a Windows home under `Users\` with
+  a space in the name is one `<path>` to the scrubber and one `<user>` to
+  the masker, up to the next separator; DF-20, a secret name's value
+  however short, 32+ hex digits (with a digit and a letter) and 40+ base64
+  characters (with a capital, a small letter and a digit) are `[hidden]`,
+  directly, through `maskDiagnosticText` and through the ring — and words,
+  versions, short git hashes, a UUID, relative paths, file:line, a slash
+  run, one-letter and all-digit runs and the report's own field lines are
+  not; DF-21, a text cut inside a user's name has that start masked; DF-22,
+  a report from both rings full of 1 KiB slash runs builds in under 200 ms
+  (about 1.3 s before the lookbehind); DF-23, React's console line for the
+  error the boundary is taking is not recorded, other lines are, and after
+  it the same line is again. Run 10 (failure-2 sections 3, 4 and 6):
+  DF-24, quotes — `'Bob's Secret Plan'`, ‘…’, «…», ‹…›, 「…」, 『…』, „…“,
+  a quote opened at a word's edge and never closed — through the scrubber,
+  the ring and the report; DF-25, `./`, `../`, `~name/`, paths after `<`,
+  `>` and `|`, `git@host:repo`, e-mail, IPv4 and IPv6 addresses written
+  `<path>`, `<email>` and `<ip>`, while placeholders, versions, times, Rust
+  paths, `@types/node` and the report's fields stay and twice is once;
+  DF-26, `dropCutWord`, and a 64-hex and a 44-character base64 key across
+  the old 160-character cut, the page ring's 4 KiB read and the backend
+  ring's 1 KiB cut: no 8 characters of either key left; DF-27, reviewer
+  A's `pty_spawn failed: psql -h prod-db -U admin CMDCANARY exited 1` as an
+  error rejection, a text rejection and two window errors: exact entries,
+  no word of the command in ring or report; DF-28, a thrown string as its
+  length, a symbol and a number as their kind, a code or a name that is no
+  identifier left out, a stack with no frame kept as none, a
+  JavaScriptCore frame's place; DF-29, every stack the ring keeps is
+  frames (a script's URL or path as its basename:line:col, the rest
+  scrubbed) and the report scrubs each stack line again. Run 11
+  (failure-3 N1, N3): the cases that drove the console with a made-up head
+  (`[x] `) use a real one (`[Terminal] `, `[EditorStore] `), and DF-24/25
+  now also check the ring's lines exactly; DF-30, reviewer A's three
+  canaries (`/Users/bob/Clients/Acme CWDCANARY Plan`, `D:\Work\Client
+  WINCWDCANARY Folder`, `src/RELCANARY/secret.txt`), a made-up head and a
+  line that only mentions a real head, written by a library on the global
+  console as warnings and errors: in neither ring nor report, which list
+  exactly `console warning from a library (text withheld)` and `console
+  error from a library (text withheld) [Error ENOENT]` with their repeats,
+  while NexTerm's own line is kept; DF-31, a snapshot refusal quoting a
+  folder (as text, as an Error, thrown) is 'the backend refused the
+  request', a timeout 'the backend did not answer within 30 ms', and the
+  builder prints any other reason as 'reason withheld'. Mutations:
+  evidence-run7/mutations*.txt, evidence-run8/mutations-js.txt,
+  evidence-run10/mutations-js.txt (each of 20 run-10 mutations turns a
+  named case red; the timing case is the R6 one) and
+  evidence-run11/mutations-js.txt.
+- **`diagnostics_console_sites.test.js`** (DCS-*), run 7: a source scan of
+  every `console.warn` / `console.error` call in `src/` (and the scrollback
+  modules' forwarded `warn()`), keyed by file, method, the first argument's
+  source and a count, each classified `fixed` (a plain literal), `scrubbed`
+  (with a reason) or `withheld` (a const built with
+  `withholdConsoleDetails`); it fails on an unknown or changed site, a
+  wrong count, a stale entry, `console[...]`, a console method passed
+  around uncalled, or (run 10, R6) the console reached under another name —
+  `console?.warn(…)`, `const c = console`, `const { warn } = console`,
+  `(console).warn(…)` — unless that site is classified; DCS-04 runs the
+  scan on each of these forms. Run 11 (failure-3 N1): DCS-05 pins
+  `CONSOLE_HEADS` (src/lib/diagnostics.js) both ways — every site's head
+  (its `[Tag] `, else its whole literal; a withheld site's from its
+  constant; a template's fixed words before the first `${`) is listed, and
+  every listed head is some site's head — and checks the scan's helpers;
+  DCS-06 pins `CONSOLE_LIBRARY_LINES` (xterm's `xterm.js: Parsing error: `)
+  against node_modules/@xterm/xterm/lib/xterm.mjs (its `"xterm.js: "`
+  prefix and `_logService.error("Parsing error: ",` call), so a changed
+  xterm fails the scan.
+
+The new test files of this task, all registered in
+`tests/adversarial/runner.js`: `diagnostics_backend_sites.test.js` (DBS-*),
+`diagnostics_capture.test.js` (DC-*), `diagnostics_masking.test.js` (DM-*),
+`diagnostics_report.test.js` (RS-01, DR-*),
+`diagnostics_error_boundary.test.js` (EB-*),
+`diagnostics_fail_closed.test.js` (DF-*) and
+`diagnostics_console_sites.test.js` (DCS-*). Changed suites: `ipc_contract`
+(diagnostics_snapshot), `palette_mounted` (PM-22),
+`agent_history_palette` (the report module stood in for, no assertion
+changed) and `tests/e2e/tier1-features/commandPalette.test.js` (TC-PAL-03
+retargeted, TC-PAL-10 to TC-PAL-12; in retry 1 TC-PAL-10 and TC-PAL-12
+expect the canary paths as `<path>`, since every message is scrubbed before
+it is masked, still exact). The README's section
+*Reporting a problem: Copy Diagnostics* says what the report holds and what
+is masked; `copy_feedback` CF-10 still finds its words in the README's
+Toasts paragraph, to which a sentence on Copy Diagnostics was added after
+the ones it reads.
+
+No suite runs the app, a real webview (WKWebView, WebView2, WebKitGTK), a
+production React build or the native clipboard write. What needs a person is
+README H33 (macOS) and H34 (Linux, X11 and Wayland, paste before and after
+quitting) and [WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V85 (a
+release build with no console, `C:\Users\<name>` masked in both slash forms,
+the WebView2 version shown).
+
+### Backend and test stability (T-20261207-212239-9704)
+
+**Commands on the blocking pool.** `fs_read_dir`, `fs_search`,
+`fs_write_file`, `fs_delete_path` and `git_status` (src-tauri/src/commands/
+fs.rs) are `async fn` commands that run their body through
+`tauri::async_runtime::spawn_blocking`, as `fs_read_file` and
+`fs_read_image` already did. Before, `#[tauri::command(async)]` ran them on
+one of the async runtime's worker threads, which every other async command
+shares. Their IPC names, argument names, return types and refusals did not
+change. Only a panic inside the body (a `JoinError`) gives a new answer, the
+command's own error string: "Reading the folder stopped unexpectedly: …",
+"The search stopped unexpectedly: …", "Saving the file stopped
+unexpectedly: …", "The delete stopped unexpectedly: …" and "Reading the
+folder's git status stopped unexpectedly: …". None of them goes to stderr
+or the diagnostics ring, so `diagnostics_backend_sites` (DBS) pins no new
+site.
+
+- **`cargo test dispatch_tests`** in `src-tauri`.
+  `the_copy_and_the_listing_run_on_the_blocking_pool` lists the five names
+  beside the eight it had. Each name was turned back into
+  `#[tauri::command(async, …)] pub fn` with its old body, one at a time, and
+  each time the test failed with "<name> is gone, or no longer an async fn".
+- **`cargo test commands::fs`**.
+  `entry_tests::a_folder_is_listed_inside_the_open_folder_and_nowhere_else`
+  checks that `read_dir_in`, the helper `fs_read_dir` hands to the blocking
+  pool, confines paths exactly as `confined` did: a folder inside the open
+  folder is listed by a relative path, an absolute path or one through
+  `..`, and nested as deep as asked. A folder outside is refused, and so
+  is every path while no folder is open.
+- **ET-10** (`explorer_trash.test.js`) is retargeted. The reason is written
+  next to it: the signature is now `pub async fn fs_delete_path(state:
+  State<'_, AppState>, …)` and the body works on a clone of the workspace.
+  It still pins the same four parameters and the same flag that chooses
+  between the bin and the permanent delete with the same mover. It now
+  also pins the snake_case attribute and the `spawn_blocking` that holds
+  the branch. Two mutations were each shown to fail it: the old sync form,
+  and the bin branch calling `delete_in`.
+  - **CRLF (review RB1, run 9).** The first retarget put a literal `\n`
+    between the attribute and the signature, and this file's `read()`
+    does not normalise line endings. Windows checks the repo out with CRLF
+    (there is no `.gitattributes`, and the adversarial runner runs on
+    `windows-latest`), where that pin fails; the base pin used only `\s*`.
+    The line break is now `\r?\n`, and ET-10 holds both pins against an LF
+    and a CRLF copy of fs.rs made in memory, so the check does not depend
+    on how this checkout ended its lines. An in-memory check
+    (evidence-run9/et10-crlf-check.txt): the run-1 regex matches the LF copy
+    and not the CRLF copy; the new one matches both, and still rejects a
+    sync `fn` and a blank line between the attribute and the `fn`. With the
+    `\n` put back, ET-10 fails on "fs_delete_path pin, CRLF copy" in this
+    LF checkout. The other pins this task added or changed were checked for
+    the same mistake: none has a literal `\n` against unnormalised source
+    (main.rs's exit-arm test reads lines and trims them; the `fs.rs`
+    dispatch test reads line by line; DBS normalises CRLF before it scans,
+    and DCS is unchanged).
+
+**A known flake: SIGTRAP in `pty::locale`.** A `cargo test` run on macOS
+died once (2026-11-22) with `signal: 5, SIGTRAP`. The crash report showed
+the faulting thread in `locale_exists` → `newlocale` →
+`__time_load_locale`, where the allocator trapped. The next 17 runs
+passed. The likely cause is parallel test threads calling
+`newlocale`/`freelocale` at the same time, but that is not proven.
+`locale_exists` now holds a process-wide `Mutex` (`LOCALE_PROBE`) around
+those two calls, in product code. The app probes only during `lang_for`'s
+one-time setup, so the lock costs it nothing.
+
+- **`cargo test pty::locale`** in `src-tauri` ran 10 times in a row with
+  18/18 passing each time.
+  `a_probe_waits_while_another_one_holds_the_c_library` holds the lock
+  and starts `locale_exists("C")` on another thread, which reports when it
+  has started. The probe has not answered 300 ms later. After the lock is
+  released it answers `true`. With the lock taken out of `locale_exists`
+  the test fails (`left: Ok(true)`, `right: Err(Timeout)`). The 300 ms is
+  only how long the test watches. A held lock can never let the probe
+  answer, so a loaded machine cannot make the test fail.
+- What this cannot show: the SIGTRAP was seen once in 18 runs, so no number
+  of green runs proves it gone. The test shows only that two probes no
+  longer overlap. Code elsewhere in the process that calls `newlocale` on
+  its own thread (WebKit, say) does not take this lock.
+
+**Races and clocks in the Rust tests.** A test may wait for an event, but
+it may not bet on how fast the machine is. The rule used here: an upper
+time bound that only stands for "before the end" or "not forever" becomes
+an order or event check. A wait that is still needed becomes a hang guard
+(30 s, or the child's own end), which only turns a hang into a failure.
+Lower bounds stay, and so does a bound that is itself the property.
+
+- **`scrollback::tests::a_sweep_never_lands_in_the_middle_of_a_write`.**
+  The 40 writes could end before the sweeper thread first ran, and then
+  the test checked nothing. Now the sweeper signals its first finished
+  sweep on a channel and counts sweeps in an `AtomicU32`. The writes start
+  only after that signal and go on past the 40 until a whole sweep has
+  begun and ended among them. The writer also stops if the sweeper thread
+  has ended, so a failed sweeper is reported by the join instead of hanging
+  the test. A new premise checks that at least 2 sweeps ended during the
+  writes. Every old assertion stays. Ran 10 times in a row. With the lock
+  taken out of `retain_only`, the write fails and the test fails.
+- **`pty::flow_gate`**:
+  - `a_silent_page_is_given_the_far_mark_after_the_stall_…` had
+    `waited < 3 s`, and `a_word_from_the_page_ends_the_stall` slept 1.5 s
+    and then looked. Both only meant "the stall let go of the reader by
+    itself". That is now checked as an event under the hang guard, with
+    nothing acknowledged and the gate never closed. `waited >= 300 ms` (the
+    stall) stays.
+  - `while_every_window_is_minimised_…` had `< 1 s`, which only told the
+    250 ms poll apart from the 30 s stall. The stall is now beyond the hang
+    guard, so being let go at all is the poll's doing.
+  - Ran 10 times in a row. With the stall made 1000 times longer, the first
+    two tests fail at the guard. With the poll removed, the third does.
+  - Left as they are: the "still held" checks (`!is_finished()` after a
+    sleep). They are lower bounds. Load can only make them pass where they
+    should not; a loaded machine cannot turn them red.
+- **`pty::output_batch::tests::held_output_goes_by_its_deadline_…`** had
+  `< 1000 ms`, worded "sent by its deadline, not at the end". The end of the
+  stream is `drop(tx)`, after the receive, so output kept for the end can
+  never arrive there. The receive (under the hang guard) is the order
+  check. `>= 15 ms` stays. The deadline's value is pinned without a clock
+  by the `Batcher` tests. A sender made to wait an hour past the deadline
+  fails the test.
+- **`pty::manager::output_path_tests::a_sender_gone_never_holds_the_reader_again`**
+  had `< 2 s`, which stood for "not held for good". The only wait in that
+  pump is a hold, and `held <= 1` counts every hold. The pump now runs on
+  its own thread. The test checks that it drains to the end by itself;
+  under the hang guard, the gate is closed so the failure is reported.
+  With the stall disabled, the test fails.
+- **`commands::agent::tests::a_failing_cli_says_why_and_a_hanging_one_is_given_up_on`**
+  had `sleep 5` against `< 3 s`. "The deadline held" is an order: the call
+  gave up (the child was still running at the deadline) and returned
+  before the child would have ended by itself. The child is now `sleep 60`,
+  and its own end is the bound. With `kill_tree` waiting instead of
+  killing, the test fails at 60 s.
+
+**What the replaced upper bounds no longer catch (review RB3).** F5 asked
+for these replacements, and AC5 records each one, so they stay. The cost:
+the old bounds also caught a moderate slowdown, and the new checks do not.
+
+- `pty::flow_gate`: a stall that lets go of the reader at 10 times its
+  configured 300 ms (3 s) passes; the old `< 3 s` caught it. Only a stall
+  past the 30 s hang guard fails now.
+- `pty::output_batch`: an emitter that sends held output 2 s after its
+  16 ms-scale deadline passes; the old `< 1000 ms` caught it. The
+  `Batcher` unit tests pin the deadline's value, but not that
+  `run_emitter`'s `recv_timeout` uses it.
+- `commands::agent`: a `run_with_deadline` that gives up at 10 s instead
+  of 200 ms passes; the old `< 3 s` caught it, the child's 60 s does not.
+- The proofs recorded above are extreme mutations (a stall 1000 times
+  longer, an hour late, never killed). No moderate-scale mutation is
+  recorded, because these tests no longer claim to catch one.
+- `pty::manager`'s `held <= 1` still catches a reader held once per stall,
+  so that test lost nothing.
+
+A slowdown of this size is left to the performance runs and to review.
+Each test still proves that its event happens and keeps its lower bound.
+
+**Timing cases in the adversarial suites.** OP-25, MP-26 and MW-20 failed
+once in task C's run 8 at a load of about 25, then passed alone and in a
+second full run.
+
+- **MW-20.** The bound that failed was not the property. The warm-up
+  render ('# warm') was `too-complex` because the cold worker's start took
+  longer than the 1 s limit. The test assumed that a cold worker answers in
+  about 0.1 s. Now `nodeMarkdownWorker()` has a `ready` promise: the thread
+  posts `WORKER_READY` once its module has loaded, and the client's
+  listener never sees that message. MW-20 gives '# warm' and '# again' a
+  worker that has loaded, so the 1 s limit covers a parse only. The
+  `took >= 950 && took < 4000` bounds are the limit itself and stay, with
+  a comment. With a worker module that takes 1.5 s to load, the base test
+  fails with "the worker answers", as in run 8, and the new one passes.
+- **OP-25 and MP-26.** Here the budget is the property, so it stays.
+  OP-25: a hover runs on the window's thread at every mouse move, and
+  10 ms is its budget. MP-26: its name says "in under 2 s", and the worker
+  gives up at 5 s. What both measure is the code's own cost, the fastest
+  try. OP-25 already took the fastest of 3. It still takes at least 3 and
+  goes on, up to 20, while every try so far is over budget. MP-26 times
+  one try, as before, and only a try over 2 s is made again, up to 3 in
+  all. Every try is in the message. Another process taking the CPU only
+  adds to a try. Code whose own cost is over the budget is over it every
+  time: with a 12 ms hover OP-25 fails ("12.1 ms"), and with a 2.1 s bound
+  MP-26 fails ("2121 ms, 2118 ms, 2118 ms").
+
+**State one suite leaves for the next.** Every adversarial file runs in one
+process, so the stores are shared. ASM-22 (agent_sessions_menus) and AT-25
+(attention) passed in the full runner but failed when certain files ran
+shortly before them, as targeted runs do. Both causes were state a test file
+left behind, not product code:
+
+- **ASM-22: an editor leaf.** A case that places files leaves an editor leaf
+  above the terminals. When the terminal store is still initialised, the next
+  suite keeps that layout. ASM-22 takes the first leaf of the group on
+  screen as a terminal pane, splits it and makes it active, so its setup check
+  "the other pane is the active one" failed. Run one at a time before
+  agent_sessions_menus, seven files made ASM-22 fail: control_dispatcher,
+  editor_preview_tabs, workbench_editors, workbench_drag,
+  workbench_prompts_mounted, workbench_active and workbench_layout. Each now
+  calls `clearEditorLeaves()` (the store's own action, which
+  workbench_restore's teardown already used) in its teardown, and then
+  asserts that no editor leaf is left. control_dispatcher does it in
+  `withEditors` and checks in CD-99, because its `teardown()` runs in a
+  `finally`, where an assertion could hide the case's own error.
+  In the six teardowns the leaves are read right after
+  `clearEditorLeaves()` and asserted at the very end, after `dispose()`,
+  `resetSettings()` and the `localStorage` restore (review RB4, run 9):
+  asserted where they were read, a failure skipped those restores and
+  spread into later suites. workbench_editors' view check is read after its
+  restore and asserted last in the same way. With `clearEditorLeaves()`
+  taken out again, editor_preview_tabs fails 34 cases and workbench_editors
+  9, each on "teardown: no editor leaf is left for the next suite"; with
+  the view restore taken out, WE-11 fails on "the views are where the case
+  found them" (evidence-run9, M12 to M14).
+- **AT-25: the Terminal view moved.** WE-11 (workbench_editors) moves Search
+  to the bottom panel and the Terminal view to the right side bar.
+  `viewLocations`, `chosenViews` and the region flags are not settings, so
+  `resetSettings()` left them as they were. AT-25 then showed the Terminal
+  view on the right, and the bottom panel it checks stayed hidden.
+  workbench_editors now takes the view layout in `setUp`, puts it back in
+  `teardown` and asserts it.
+- **Still left behind, harmless today.** Eight more files leave an editor
+  leaf: editor_tab_reorder, editor_models, editor_read_failures,
+  editor_unsaved, editor_session_restore, editor_windows_paths,
+  project_commands_store and unsaved_guard. Each leaves the store
+  uninitialised, so the next `init()` builds a fresh layout, and ASM-22
+  passed after each of them. activity_bar leaves a moved view, but never
+  the Terminal view.
+- **How to find such a leak.** Run the suspect file and then the failing
+  file alone with `run-one.mjs`. Add a probe file, outside the repo, between
+  them that prints the store. Every file that leaves a store as it should
+  not is a candidate. The fix goes in that file's teardown, never in the
+  order of the runner.
+
+**BH-05 waits for a settled drawing, and its checks change nothing.**
+`bold_bright_colors_headless.test.js` reads the WebGL renderer's colours from
+screenshots. It used to take one after a fixed wait (the harness's `settle`:
+two frames and 300 ms), which could catch a redraw half done on a loaded
+machine.
+
+- **Polling.** `inkedRow` takes screenshots a frame apart (`settle` is now
+  that one frame wait) and decodes each one until two in a row agree: every
+  letter (B, r, b) drawn on at least 20 pixels, each in the same colour as
+  the reading before. After 15 s (`SETTLE_DEADLINE_MS`) it fails and shows
+  the last two readings. A letter that was never drawn fails with the old
+  message, "the WebGL renderer drew no B". A drawing that never settles fails
+  with "did not settle". On this machine the row settles after two or three
+  screenshots. What settles is then checked against the colours, as before,
+  so a redraw that settles on the wrong colour still fails.
+- **The probe has no side effects.** `gpu()` in the harness used to call
+  `getContext('webgl2')` on every canvas in `.xterm-screen`. There are two
+  such canvases, and on one without a context that call creates one. Now
+  the WebGL canvas is the one the addon made. It is found through
+  `webglInternals` (src/lib/webglLifecycle.js), the app's one reader of
+  addon-webgl's private fields. That reader takes `WebglAddon._renderer._gl`
+  (addon-webgl 0.19), and the context's own `canvas` is the canvas. It must
+  be one of the screen's canvases, and its context must be a live WebGL2
+  one. If an addon upgrade renames those fields, `webgl2Canvas` comes back
+  false and BH-05 fails; it does not pass unchecked. The availability probe's
+  throwaway context is lost on purpose (`WEBGL_lose_context`), and BH-05
+  checks that (`probeReleased`).
+- **Mutation runs** (evidence-run4). Each mutation was undone afterwards
+  and the md5 checked.
+  - The registry without its theme re-assign: BH-05 fails, "turned off
+    live: B is not drawn in the palette red the plain r gets (B 204,0,0,
+    r 219,70,70, b 239,41,41)".
+  - The option not set on live terminals: BH-04 and BH-05 fail.
+  - The decoder made never to settle: "did not settle within 15000 ms (231
+    screenshots)", with the two readings.
+  - B drawn on 3 pixels: "drew no B".
+  - The addon canvas not found: "no WebGL2 canvas in .xterm-screen".
+  - The probe's context kept: "the WebGL2 probe kept its throwaway context".
+  - Without only `clearTextureAtlas()` in the registry, BH-05 passes in
+    headless Chromium. It passed that way before this change as well (two
+    control runs with the base test and harness), so this rewrite did not
+    lose that check. The theme re-assign alone already redraws there.
+- BH-01 to BH-05 passed 6 times in a row alone.
+
+**The headless browser start holds up under load (RV-01).** RV-01 failed
+once in task C's test run at a load of about 25, with "agent-browser could
+not start: spawnSync agent-browser ETIMEDOUT" after 40 s. The `open` and then
+teardown's `close` each spent their 20 s. That session's daemon (pid 55318,
+session `reveal-links-headless-53390`, started 18:06:03, two minutes into
+that run) was still running the next morning. Its Chrome was stuck at launch,
+with two processes and 0.08 s of CPU. A longer wait would not have saved
+that start. A new session, with a new daemon and a new Chrome, does.
+`openHarness` (tests/adversarial/headless_browser.js) now starts the browser
+through `startWithRetries` with `START_LIMITS`:
+
+- **At most 3 attempts, each in a fresh session.** The first attempt uses the
+  caller's session, or `<prefix>-<pid>` when it gave none. Later ones use
+  `<session>-retry<k>`, or `<prefix>-<pid>-retry<k>` when the caller gave
+  none. (Until run 9 the first attempt without a caller's session took the
+  name agent-browser gives the worktree, which two runs in one worktree
+  share, so one run's daemon stop could reach the other's daemon: review
+  R2. Every caller that passes a session builds it from `process.pid`.) A start that works the first time is exactly what it was. A
+  retry prints one line to stderr ("the browser started on attempt 2, …,
+  after: …"). `openHarness` returns `session`, the name the page is in;
+  `tests/perf/hidden-memory.js` now uses it instead of the name it asked
+  for.
+- **One budget.** The whole start, retries and teardowns included, has
+  60 s. A new attempt begins only if at least 15 s of it are left. Every
+  agent-browser and CDP call is cut to what is left: `open` gets at most
+  25 s (it launches the daemon and Chrome, 0.8 s on an idle machine), the
+  other calls 20 s as before, and `close` 10 s. Once the budget is spent a
+  call still gets 1 s (`MIN_CALL_MS`), and only the last attempt can run
+  past the deadline: a new attempt needs 15 s left. HBS-10 adds up the
+  worst case from the values headless_browser.js exports (`VITE_MS`,
+  `READY_MS`, `PS_MS`, `MIN_CALL_MS`, `START_LIMITS`; review RB5, run 9):
+  the vite server's 20 s, the 60 s budget, 1 s for each of the 6 calls an
+  attempt makes past the deadline (counted by running the attempt itself),
+  a close and `ps` (15 s) and the page's 15 s to get ready, 116 s, inside
+  the runner's 120 s per case. Not counted, so not covered: the vite poll's
+  last request (up to 2 s past its budget), a CDP call that hangs to its own
+  15 s at the end of the readiness wait, the `platform` reload, and the
+  case body, which shares the runner's 120 s.
+- **A failed attempt is torn down.** First its session is closed. If
+  `close` does not answer, the session's daemon is sent SIGTERM directly
+  (`stopSessionDaemon`), and on SIGTERM it closes its Chrome. This uses an
+  agent-browser 0.34 internal: the daemon keeps its pid in
+  `~/.agent-browser/<session>.pid`. The signal is sent only when all of
+  these hold: the session is one this process named (`namedByThisProcess`:
+  this process's pid is one of the name's dash-separated parts; checked
+  before any file is read, run 9, R2); the file was written
+  no earlier than that attempt (1 s allowed); the pid is alive; and `ps`
+  shows it is agent-browser. The final teardown does the same.
+- **A real failure still fails.** When no attempt starts, the error is
+  `BrowserUnavailable` "agent-browser could not start: attempt 1 of 3
+  (session …): … [closed]; attempt 2 of 3 …", on one line. RV-01 does not
+  catch it, so RV-01 fails, with or without CI. Suites that skip on
+  `BrowserUnavailable` skip, as before.
+- **The `--version` probe.** `HEADLESS_AVAILABLE` now gives it 20 s (was
+  10 s). A probe that runs out of time found the program, so it counts as
+  installed (`installedFrom`). Before, a slow probe made every headless
+  case skip as "agent-browser is not installed", even under CI.
+- **`headless_browser_start.test.js` (HBS-01 to HBS-13)** checks this logic
+  with stand-ins for agent-browser, the clock and `ps`, so CI runs it
+  without a browser: the retry, the fresh names, what is released and
+  when, the budget, the error that names every attempt, the guards before a
+  daemon is signalled, the probe, and that the limits fit the runner.
+  - **HBS-11 to HBS-13 run `openHarness` itself** (review RB2, run 9). Its
+    start is `startBrowser`: `browserAttempt` (one attempt, every call cut
+    by `left()`) under `startWithRetries`. `openHarness` takes a `driver`
+    option, used only by these cases, that puts stand-ins in place of
+    agent-browser, the CDP socket, the sender and the start's clock; the
+    page is served on a real local port through `serve`. HBS-11: a first
+    start whose `wait` hangs is released and the page opens in
+    `<prefix>-<pid>-retry2`; each call of the second attempt gets exactly
+    what was left of the budget (`open`, `wait` and `get cdp-url` are cut);
+    teardown closes the page's session and socket once. HBS-12: an attempt
+    that fails after its socket opened (no page of the harness's url)
+    closes that socket. HBS-13: a browser that never starts makes
+    `openHarness` reject with `BrowserUnavailable`; each session is closed
+    once, and teardown closes none again.
+  - Mutations (run 9, in place, md5 restored; evidence-run9,
+    `mutate_run9.py`):
+
+    | mutation | fails |
+    | --- | --- |
+    | `openHarness` back to a single try (the driver kept) | HBS-11, 12, 13 |
+    | `startBrowser` given `attempts: 1` | HBS-11, 12, 13 |
+    | `left()` no longer cuts calls to the budget | HBS-10, 11 |
+    | a failed attempt keeps its socket | HBS-12 |
+    | teardown closes a session after a failed start | HBS-13 |
+    | attempt 1 unnamed again (the worktree name) | HBS-03, 05, 11, 12, 13 |
+    | no ownership check before the signal | HBS-07 |
+    | ownership by substring (`19` taken for pid 9) | HBS-05, 07 |
+    | `READY_MS` 20 s | HBS-10 |
+    | `MIN_CALL_MS` 2 s | HBS-10 |
+- **Shown with a stand-in agent-browser** first on PATH (evidence-run4,
+  `fake-ab/` and `rv_proof.sh`). For each "old" run, the base bytes of
+  headless_browser.js were put back for that run, and afterwards the new
+  bytes were written back and the md5 checked.
+
+  | stand-in | old code | new code |
+  | --- | --- | --- |
+  | first `open` fails | RV-01 fails at once | 13/13; started on attempt 2 |
+  | first `open` hangs (its daemon starting), and its `close` hangs too | RV-01 fails after 40 s with `spawnSync agent-browser ETIMEDOUT`, the flake's own message; the session's daemon and Chrome are left running | 13/13; attempt 1's daemon got SIGTERM; no session or browser left |
+  | every `open` fails | — | RV-01 fails, naming all 3 attempts |
+  | `--version` hangs | all 13 skipped as "not installed", exit 0 under CI=1 | 13/13 |
+
+  Every suite that uses the starter passed once with the new code against
+  the real browser, with no retry needed: reveal_links, ime_composition,
+  split_lock, editor_models, prompt_marks, webgl_hidden_release,
+  terminal_right_click, preview, workbench_drag, workbench_focus,
+  claude_startup, output_path, wheel, osc8_file_links and
+  bold_bright_colors (all `*_headless`).
+- **Not changed:** `mouse_reporting_headless.test.js` has its own copy of
+  the plumbing (20 s per call, no retry).
+
+**The shell-integration folder is removed, and stale ones are swept.**
+Every NexTerm process, and every `cargo test` run, made a
+`nexterm-<uid>-<pid>-<random>` folder in the temp directory
+(`%TEMP%\nexterm-<pid>` on Windows) for the shells' rc files, and nothing
+removed it. A Mac that runs these suites had more than 400. Now
+`shell_integration::remove_process_dir()` removes the process's own folder
+from main.rs's `RunEvent::Exit`, and empties the cache, so a shell started
+later gets a new folder. On macOS and Linux, the first time a process asks
+for its folder, `ProcessDir::get` starts a sweep of the folders of dead
+processes (`sweep_stale`) on a thread of its own, before it takes its lock
+(run 8, R3: it used to run inside `make_process_dir`, under the lock, on
+`pty_spawn`'s tokio worker; the sweep never takes a folder named for its
+own pid, so it can run beside the mkdir). A folder goes only if all of these hold: its name is
+exactly `nexterm-<own uid>-<pid>-<12 lowercase hex>`; the pid is not the
+process's own; `kill(pid, 0)` says ESRCH (EPERM counts as alive); and
+`symlink_metadata` shows a real directory owned by the uid, with mode 0700
+exactly. Windows keeps exit-only removal. Nothing goes to stderr, so
+diagnostics_backend_sites pins no new site. All tests are in
+`cargo test pty::shell_integration`:
+
+- **`cargo test` never sweeps the real temp directory.** The process-wide
+  cache is `ProcessDir::new(!cfg!(test))`. Each test that sweeps makes its
+  own `ProcessDir`, or calls `sweep_stale` directly, on a private folder it
+  makes under a `Scratch` guard. A `cargo test` run still leaves its own one
+  folder, as before; the next NexTerm start sweeps it (AC12 allows one per
+  run). Ten runs of `cargo test shell_integration` raised the count of
+  `nexterm-*` in $TMPDIR by exactly ten.
+- **AC10:** `the_process_folder_is_removed_with_everything_in_it` removes a
+  `make_process_dir` folder with an rc file in it, and then does the same
+  through the cache: the folder is removed, forgotten, and made anew.
+  `only_a_real_private_folder_is_removed` checks the refusals: a symlink
+  (the link and its target stay) and a folder others can enter.
+  `the_exit_event_removes_the_process_folder` reads main.rs's Exit arm, as
+  power.rs's `the_quit_path_calls_release` does. The Windows variant,
+  `on_windows_the_process_folder_is_removed_with_everything_in_it`, runs
+  only on Windows.
+- **AC11:** `the_sweep_removes_only_folders_of_dead_processes_of_this_user`
+  takes the dead pid from a child it reaped, and checks with `kill` that no
+  process has it. These are removed: two folders named for that pid. These
+  stay: folders for the test's own pid, its parent's, and pid 1 (EPERM); a
+  symlink with a matching name, and its target outside the swept folder; a
+  file with a matching name; 16 names that are not exactly the pattern
+  (no random part, 11 or 13 digits, capitals, a non-hex digit, a suffix, a
+  leading zero, a sign, pid 0, pids beyond `pid_t` and `u32`, another uid,
+  other prefixes); modes 0750, 0711, 01700 and 0500; and a matching folder
+  outside the swept one. The sweep runs twice.
+  `the_sweep_keeps_another_users_folder_and_its_own` sweeps as if it were
+  another uid, to check the owner rule: no test can make a folder that
+  another user owns without root. It also sweeps as if the dead pid were
+  its own. `only_the_first_folder_a_process_makes_sweeps` checks that
+  only the first folder asked for starts a sweep, on a thread that is not
+  the caller's (the test joins it through `ProcessDir::wait_for_sweep`, a
+  test-only method, so it waits for no clock), that later folders and a
+  cache made not to sweep start none, and that the next sweeping cache
+  sweeps a stale folder and keeps a live one. Until run 8 it checked that
+  `make_process_dir` swept before its mkdir; that function no longer
+  sweeps (R3).
+- **The pid-namespace caveat (R4) has no test.** `kill(pid, 0)` only sees
+  the processes of its own pid namespace on its own machine, so a live
+  NexTerm in another namespace that shares `/tmp`, or on another machine
+  sharing a network `$TMPDIR`, looks dead. No test here can make a second
+  pid namespace; the comment on `sweep_stale` and the README paragraph
+  say what happens (that NexTerm makes a new folder at its next shell).
+- **Mutations** (evidence-run5, `mutate_p6.py`, md5 restored after each).
+  Each one fails the test named:
+  a random part of 11 to 13 digits, a leading zero, or the uid in the name
+  ignored (AC11 test); liveness never alive; EPERM counted as dead;
+  `metadata` in place of `symlink_metadata`; the owner check gone (sweep-as
+  test); owner-only in place of exactly 0700, or special bits ignored; the
+  own-pid skip gone (sweep-as test); a sweep on every folder made, or
+  `make_process_dir` not sweeping (sweep-once test); `remove` keeping the
+  cache, or `remove_dir_of` without its check (AC10 tests); the Exit
+  arm's call moved to start-up or commented out (source test); `Scratch`
+  keeping its folder on a panic (`a_scratch_folder_goes_when_its_test_fails`).
+- **The real-zsh tests start zsh with `-d`** (NO_GLOBAL_RCS), as d660710 did
+  for manager.rs's quiet-start test: Ubuntu's /etc/zsh/zshrc runs
+  compinit, which can stop to ask about insecure directories.
+  `real_zsh_emits_markers_around_a_command` and
+  `real_zsh_reads_each_user_file_once_in_order` pass it. Only
+  `real_zsh_on_macos_gets_the_login_path` reads the system files (macOS
+  only), because it checks that /etc/zprofile's path_helper runs: with
+  `-d` it failed, "/etc/zprofile never ran" (evidence-run5,
+  `zsh-d-unconditional.log`).
+- **zsh gives ZDOTDIR back at the end of start-up (run 8, R1, the human's
+  decision).** Removing the folder broke every zsh started later by a
+  process that outlived NexTerm (a tmux server, an editor, a daemon): the
+  generated files left `ZDOTDIR` pointing into the folder, and such a zsh
+  read none of the user's files once the folder was gone. Now the last
+  generated file zsh reads (.zlogin for a login shell, .zshrc otherwise,
+  .zshenv for `-c` without `-l` or when the user's .zshenv unsets RCS)
+  gives `ZDOTDIR` back and unsets `NEXTERM_ZDOTDIR`,
+  `NEXTERM_USER_ZDOTDIR` and `NEXTERM_ORIGINAL_ZDOTDIR`. What it gives
+  back is `NEXTERM_ORIGINAL_ZDOTDIR`, the ZDOTDIR NexTerm was started with
+  (Rust's `zsh_env`), or, when the user's own .zshenv points ZDOTDIR
+  elsewhere, that value, as in any other terminal; with neither, ZDOTDIR is
+  unset. A nested `zsh` therefore gets no hooks (README). Tests, all with
+  `zsh -d`, a fake HOME and user ZDOTDIRs under a `Scratch` folder (never
+  the user's files), and the generated files written by `write_zsh_files`
+  into that folder:
+  - `after_start_up_zsh_gives_zdotdir_back_and_names_nexterms_folder_nowhere`
+    runs nine ways of starting zsh (login or not, ZDOTDIR received or not,
+    ~/.zshenv pointing ZDOTDIR elsewhere, `-c` with and without `-l`,
+    ~/.zshenv unsetting RCS). In each, `env` started by the shell after
+    start-up writes its environment to a file. `ZDOTDIR` is the expected
+    folder or absent, no value names the generated folder, and none of the
+    three NEXTERM_ variables is there. Where the hooks are in, the C, D and
+    A markers come out and `HISTFILE` is `<user folder>/.zsh_history`. A
+    login shell reads the user's own `.zlogout` as it exits.
+  - `a_zsh_started_after_nexterms_folder_is_gone_reads_the_users_files`
+    takes that environment, removes the test's generated folder, and starts
+    `zsh -d -i -c` with exactly that environment: it reads the user's
+    `.zshenv` and `.zshrc` from the expected folder (the RCS case is left
+    out: there the user's own .zshenv stops every zsh).
+  - `zsh_is_given_the_zdotdir_nexterm_was_started_with_to_give_back`
+    checks `zsh_env`: a received ZDOTDIR is given back; none, or an empty
+    one, gives back nothing, and the user's files are in HOME.
+  - `a_child_of_bash_inherits_nothing_that_names_nexterms_folder`: bash
+    gets the rcfile as an argument, so `env` started by a login and a
+    non-login bash shows nothing inside the process folder. pwsh gets its
+    script as an argument too; cmd's `PROMPT` names no file. Nothing else
+    needed changing.
+  - `run_real_zsh` passes an empty `NEXTERM_ORIGINAL_ZDOTDIR`, so the
+    existing real-zsh tests do not depend on a ZDOTDIR in the developer's
+    own environment.
+- **Run 8 mutations** (evidence-run8, `mutate_run8.py`, md5 restored after
+  each). Each fails the tests named: the restore made a no-op (both R1
+  real-zsh tests); HOME given back in place of an unset ZDOTDIR (nine-ways
+  test); the ZDOTDIR the user's .zshenv set not kept (both); no restore at
+  the end of .zshrc, of .zlogin, or in .zshenv (both, each); the three
+  variables kept (nine-ways test); Rust giving HOME to give back (nine-ways
+  test and `zsh_is_given_…`); the HISTFILE fix gone (nine-ways test); the
+  first sweep run inline on the caller, a sweep on every `get`, or a sweep
+  thread that sweeps nothing (sweep-once test).
+- **This file's scratch folders** (`nexterm-si-home`, `-zsh-home`,
+  `-bash-home`, `-gitbash`, `-private`, `-names`, `-zdotdir`,
+  `-zdotdir-gone` and the new ones) are removed by a `Scratch` Drop guard,
+  so a failing assertion no longer leaves them behind.
+
+**A failing Rust test leaves no scratch folder behind.** Each Rust test
+that needs files makes a folder of its own in the temp directory, named for
+the test and the process (`nexterm-<tag>-<pid>`), because cargo runs the
+tests in parallel. The helpers returned a bare `PathBuf` and each test
+removed its folder as its last step, so a failing assertion skipped that
+step and every failed run left folders behind. Now one shared guard,
+`Scratch` in src-tauri/src/test_scratch.rs (a test-only module: the file
+carries `#![cfg(test)]`, and main.rs declares it without a cfg, so the
+source scans in fs/git.rs and diagnostics_backend_sites need no exception),
+removes the folder in `Drop`, which also runs while a panic unwinds:
+
+- **What it removes.** Exactly the one path it made, `<temp>/<name>`, with
+  `remove_dir_all`, which removes a link as a link. The name must be one
+  plain path component (no `..`, no separator, not absolute, not empty, not
+  `.`), checked before anything is removed. Never a pattern and never a
+  parent.
+- **Path, spelling and freshness are kept.** `Scratch::new(name)` clears
+  what a killed run left and makes the folder, as the helpers did.
+  `Scratch::canonical(name)` is seen through `dunce::canonicalize`, as the
+  helpers that returned an open folder's spelling were.
+  `Scratch::at(name)` clears but does not make, for the tests that make the
+  folder themselves. `seen_as(path)` keeps the guard and hands the test a
+  path inside the folder, or the spelling a helper made of it (`set_root`'s
+  answer, fs/mod.rs's `canonical()`). The guard dereferences to that path
+  (`&PathBuf`) and compares and prints as it, so the tests' `dir.join(..)`,
+  `&dir` and `assert_eq!(.., dir)` did not change.
+- **Where.** fs/project_commands.rs (`nexterm-projcmd`),
+  fs/external_editor.rs (`-xe`), fs/preview.rs (`-preview`), fs/mod.rs
+  (`-smallfile`, `-confine`, `-open-folder`, `-outside`, `-read`,
+  `-rename`, `-copy`, `-off-machine`, `-off-chain`, `-rooted`, and the
+  `nexterm_test_crud_`, `nexterm_test_tree_` and `nexterm_contract_`
+  folders), fs/git.rs (`-branch`, `-git`), commands/fs.rs (`-entry`,
+  `-entry-outside`, `-bin`, `-open-root`), claude_conversations.rs
+  (`-claude-conversations`), power.rs, fs/reveal.rs, fs/watcher.rs,
+  fs/search.rs, fs/trash.rs (`-bin-size`, `-trash-entry`), the ten
+  inline folders of commands/agent.rs, pty/manager.rs (`-output-path`,
+  `-quiet-start`), commands/clipboard.rs, and control/mod.rs's two inline
+  `nxc-cli` and `nxc-inst-cli` folders. shell_integration.rs's own guard
+  (run 5) is now this one. Already guarded, and left as they were:
+  scrollback.rs and agent_history.rs (their guards also release the
+  module's claims), control's socket folders (`nxc-<tag>`, `nxc-cli-<tag>`),
+  the cli crate's `TempDir`, and manager.rs's `Probe` file.
+- **Tests,** in `cargo test test_scratch`:
+  `a_scratch_folder_goes_when_its_test_fails` panics inside each kind of
+  guard (`at`, `new`, `canonical`, `seen_as`) under `catch_unwind` and
+  checks that the folder is gone. `a_scratch_folder_is_fresh_and_spelled_as_asked`
+  covers freshness and spelling. `a_scratch_folder_takes_nothing_but_itself`
+  keeps a folder whose name only starts the same, the target of a link
+  inside, and the target of a link at the path. `a_scratch_name_is_one_plain_component`
+  checks the names that would reach the temp directory or its parent on
+  the rule alone, so a broken rule cannot make the test remove either.
+- **Mutations** (evidence-run6, `mutate_p7.py`, run with TMPDIR set to a
+  private folder reached through the `/tmp` link, md5 restored after each).
+  Each fails the test named: `Drop` removing nothing (the panic tests here
+  and in shell_integration, and two more); `Drop` removing the path seen
+  instead of the folder made (panic test, `seen_as`); `at` without its name
+  check, or the rule accepting `..` and a separator (name test); `at` not
+  clearing a killed run's leftovers, or `canonical` not canonical
+  (freshness test).
+- **AC12.** Two full `cargo test --locked` runs in src-tauri raised the
+  count of `nexterm-*` in $TMPDIR by one each: the run's own
+  shell-integration process folder, which the next NexTerm start sweeps.
+  No `nexterm-projcmd`, `-xe`, `-preview`, `-smallfile`, `-branch`,
+  `-entry`, `-claude-conversations` or `-si` folder was left. The cli
+  crate's tests left nothing.
+
+**Clippy is clean, warnings denied.** main.rs carries `#![deny(warnings)]`,
+so under clippy every lint is an error. These four exit 0, in `src-tauri`
+and in `src-tauri/cli`:
+
+```
+cargo +1.99.1 clippy --locked --all-targets -- -D warnings   # the toolchain CI's clippy and build jobs pin
+cargo clippy --locked --all-targets -- -D warnings           # the default toolchain (1.97.1 here)
+```
+
+CI runs the first of these in its `clippy` job (see *CI*); run both before
+a change lands. The cli crate
+was already clean. The app had 24 findings (9 in product code, 15 in tests),
+all older than this task; each was fixed without a change in behaviour:
+`sort_by_key` with `Reverse` for a descending `sort_by` (both sorts are
+stable, so ties keep their order), `is_none_or` for `map_or(true, …)`,
+`is_multiple_of`, `Default` for the app's close gate, `assert!` for
+`assert_eq!(…, true/false)`, a `const` block for an assertion on a constant,
+`\u{0}1` for the octal-looking `\01` (the same two characters), a string for
+a `format!` with no arguments, an array for a `vec!`, `slice::from_ref`, a
+slice for an index loop, and a type alias in a test. `PtyManager::spawn`
+now takes a `SpawnRequest` instead of seven arguments; `pty_spawn` is its
+only caller, and every value goes through unchanged. Two `#[allow]`s remain,
+each with its reason on the line above:
+
+- `too_many_arguments` on `pty_spawn` (commands/pty.rs). Tauri takes each
+  argument from the IPC call by name, so one struct would change what the
+  page sends.
+- `join_absolute_paths` on `a_name_that_starts_with_a_backslash_is_trashed_as_itself`
+  (commands/fs.rs, unix only). On unix `\..` is one relative name, which is
+  what that test is about; the lint reads `\` as a root on every platform.
+
+A new lint from a newer toolchain is fixed in the code the same way. An
+`#[allow]` is only for a line the lint misreads, with its reason next to it.
+
 ## Adding a test
 
 Write the test first and **watch it fail**. A test added after the fix, that
 has never been red, has not been shown to test anything.
+
+A Rust test that needs a folder in the temp directory takes a
+`crate::test_scratch::Scratch`, so a failing run leaves nothing behind.
 
 Then mutate: undo the fix, or break one rule of the thing under test, and
 check that the covering case turns red. Every case in the adversarial suite
@@ -683,6 +1992,77 @@ the main table are those of the same run — a status set 16 times a second
 must redraw one side-bar line, not the panel. To time a CLI by hand, outside
 the app: `node tests/perf/control.js --count 50 --cli path/to/nexterm-cli`
 from a NexTerm terminal.
+
+S7 is also **CI's smoke check** (*CI* below). `tests/smoke/smoke.js` starts a
+built app with `NEXTERM_PERF_SCENARIOS=S7` and `NEXTERM_PERF_REPEAT=1`. Then
+`tests/smoke/checkReport.js` reads the report and passes it only when:
+- the report has no `error` (for example, the tools were not found);
+- it has an S7 run with no `error` (for example, "the terminal never showed
+  its prompt": the typed `echo ready` never appeared);
+- that run did not time out;
+- 200 calls were made and none failed.
+
+Timings and `cpuError` do not count. `node tests/smoke/checkReport.js
+<report.json>` checks one report by hand. The script's other branches (no
+report within the time limit, the app exiting first, a report still being
+written, the stop, the screenshot default, the off-CI refusals and their
+opt-in) are covered by `tests/adversarial/smoke_report.test.js` (SR-*) with
+an injected spawn, clock and file system.
+
+**The smoke check by hand.** Use a build with an identifier of its own, as for any measuring run, so the
+app's settings, WebView storage and session files are not a real install's.
+Off CI (`CI` unset, empty, `0` or `false`) the script refuses to start an
+app whose data could be a real install's. It exits 1 with a one-line reason
+in `smoke-result.json`, and nothing is started:
+- **the real identifier**, `com.nexterm.ide` in any letter case, which it
+  reads on macOS from the bundle's `Contents/Info.plist`;
+- **on macOS, an executable outside a .app bundle**, such as the bare
+  `src-tauri/target/release/nexterm`: nothing beside it names its
+  identifier, so pass the `.app`;
+- **any app whose identifier cannot be read**: a bundle whose Info.plist has
+  no `CFBundleIdentifier`, and every Linux and Windows executable. Tauri
+  compiles the identifier into the executable there, and no file beside it
+  (as Info.plist is on macOS) names it.
+
+`--allow-unknown-identifier` lets the last two through and never the first.
+Give it only for a build you made with an identifier of its own (as below),
+which the script cannot see. **Never give it for a build of
+`com.nexterm.ide`**, and a plain `tauri build` or `cargo build` is one: that
+run would use the real install's settings, WebView storage and sessions. On
+Linux and Windows a run by hand therefore always needs the flag, and keeping
+it off real data rests on the `--config` identifier of the build.
+
+Also give the app a throwaway `HOME`, so that:
+- the shell it starts reads none of your dotfiles;
+- the typed `echo ready` lines do not land in your shell history.
+
+```sh
+npx tauri build --bundles app --config src-tauri/tauri.sidecar.conf.json \
+  --config '{"identifier":"com.nexterm.ide.smoke"}'
+home=$(mktemp -d /tmp/nxs.XXXXXX)      # short on purpose, see below
+env -u ZDOTDIR HOME="$home" node tests/smoke/smoke.js \
+  --app src-tauri/target/release/bundle/macos/NexTerm.app \
+  --out /tmp/nexterm-smoke
+```
+
+- **The sidecar overlay** puts `nexterm-cli` beside the app, and S7 needs it
+  there.
+- **No screenshot off CI.** A failure captures your desktop only when you
+  pass `--screenshot`. On CI a failure takes one unless `--no-screenshot` is
+  given.
+- **No `defaults write`** for App Nap is needed: the smoke check ignores
+  timings.
+- **Keep that `HOME` short.** On macOS the control socket is
+  `$HOME/Library/Application Support/<identifier>/control/<16 hex
+  digits>.sock`, and a socket path may have at most 103 bytes
+  (src-tauri/src/control/unix.rs refuses a longer one). With
+  `com.nexterm.ide.smoke` that leaves 23 bytes for `HOME`. A longer one
+  leaves the app without a control socket, and every S7 call fails. On
+  Linux the socket goes to `$XDG_RUNTIME_DIR/nexterm` when that is set.
+- **What stays behind.** Whatever the app writes under its own identifier
+  stays after the run (the throwaway `HOME`, and anything WebKit puts in the
+  real `~/Library` for `com.nexterm.ide.smoke`). Delete it yourself. It is
+  never `com.nexterm.ide`'s.
 
 Rules that keep the numbers honest:
 
@@ -877,3 +2257,145 @@ Windows build job also reads the PE header of the binary it just produced and
 refuses anything but `Subsystem=2` — a release once shipped as a console
 application and users got an empty black terminal window beside the app, which
 no source-level test can catch.
+
+**Node** is the version in `.nvmrc` (24) in both the test and the build job:
+`actions/setup-node` with `node-version-file: .nvmrc`, the file nvm and fnm
+read locally too. Node 24 has a global `navigator` (since Node 21) and a
+global `WebSocket` (since Node 22). So the platform helpers
+(src/lib/platform.js) read each runner's real platform, and the Windows test
+job runs the suites' Windows branches (the right-click default, the palette's
+chord labels, the Settings note); the *_headless suites still skip on CI, but
+only because agent-browser is not installed there.
+
+**Clippy** has a job of its own, `clippy`, on Ubuntu, macOS and Windows:
+`cargo clippy --locked --all-targets -- -D warnings` in `src-tauri` and in
+`src-tauri/cli`, on Rust 1.99.1 with the clippy component. `-D warnings`
+matters most for the CLI, which has no `#![deny(warnings)]` of its own. The pin
+is the build job's, so locally `cargo +1.99.1 clippy` with those flags, in both
+folders, is exactly CI's check; the default toolchain's clippy is not. It is
+pinned because clippy's lints change with every Rust release, and it is a
+separate job because the test job uses unpinned stable, where a lint failure
+would also stop the suites after it.
+
+- All three platforms block: no `continue-on-error` on the job or its
+  steps, and no `report_only` switch in the matrix. Clippy passed on macOS,
+  Linux and Windows, the cfg(windows) code included, in PR run 48311324328.
+  Windows had only reported until then.
+- The tag-only release job needs `[build, clippy]`, so a tag cannot publish
+  while clippy is red on any platform.
+- To bump the pin: `rustup toolchain install <version> --component clippy`,
+  make the command above exit 0 in both folders with `cargo +<version>`, then
+  change the clippy job's and the build job's `toolchain:`, README.md and this
+  file in the same change.
+
+**The smoke check** starts the app the build job has just built, on all three
+platforms, after the bundle checks and before the installers are collected:
+`node tests/smoke/smoke.js --app <app> --out "$RUNNER_TEMP/smoke" --tools
+"$GITHUB_WORKSPACE/tests/perf"`. The script starts the executable itself (on
+macOS the .app's `Contents/MacOS` program, never `open`, so the environment
+reaches it) in the app's performance mode with scenario S7 (`NEXTERM_PERF=1`,
+`NEXTERM_PERF_SCENARIOS=S7`, `NEXTERM_PERF_REPEAT=1`, `NEXTERM_PERF_TOOLS`,
+`NEXTERM_PERF_OUT`; see *Performance mode* below). It waits up to 240 s for
+the page's `report-*.json` and checks it with `tests/smoke/checkReport.js`.
+Then it stops the process it started, and nothing else.
+
+- **What a green smoke step proves:**
+  - the release binary starts and its page mounts (performance mode is
+    started from the page, so a page that never mounts writes no report);
+  - the restored terminals come up;
+  - a real shell, started through the PTY layer, answers a typed
+    `echo ready`, and `ready` appears in xterm's buffer;
+  - `nexterm-cli` sits beside the app and makes 200 `set-status` calls
+    through the socket or pipe, the token, the backend, the page and the
+    store, none failing;
+  - the app is still running when it is stopped.
+- **What it does not prove:**
+  - **Pixels.** The screen is read from xterm's buffer, not from what was
+    drawn. Nothing compares or reads a screenshot (one is only kept when the
+    check fails). On Linux the WebKitGTK DMA-BUF renderer is off (see below).
+  - **Real user input.** The page's runner writes the keys into the terminal
+    itself. Nothing goes through the OS keyboard, an IME or the mouse, and no
+    menu, dialog or Settings page is opened.
+  - **The installed app.** It starts the binary in `target/release` (on macOS
+    the .app in the bundle folder, unsigned), not an installer's copy.
+  - **A normal start.** Performance mode loads its probe and opens groups of
+    its own.
+  - **Speed.** Timings and `cpuError` are ignored; a CI machine is not held
+    to a number.
+- **Per platform:** the step blocks on all three, so a build whose app does
+  not start fails and never reaches the release. No smoke step, and not the
+  build job, has `continue-on-error`. The check passed on macOS, Linux and
+  Windows in PR run 48311324328; Linux and Windows had only reported until
+  then.
+  - **macOS** starts the .app's `Contents/MacOS` program.
+  - **Linux** runs under `xvfb-run -a` (`xvfb` comes with the build job's apt
+    packages) with `WEBKIT_DISABLE_DMABUF_RENDERER=1`. The runner has no GPU
+    and no DRM device, and WebKitGTK's DMA-BUF renderer is reported to leave
+    the page blank without one. With the variable set, the check is known to
+    work on ubuntu-22.04 (it passed there in that run); a run without it was
+    not tried.
+  - **Windows** starts NexTerm.exe from `target/release`. S7 types into
+    the default shell and quotes for it (perfRunner's `shellKindFor`).
+- **What `CI` changes.** GitHub sets `CI=true` on every runner, and the
+  smoke steps pass no switch of their own. With `CI` set:
+  - the script makes no identifier check. A runner is fresh and has no
+    one's data, so CI starts the build of `com.nexterm.ide` on macOS and
+    the bare executables on Linux and Windows;
+  - a failure takes a screenshot (`--no-screenshot` would turn that off).
+  
+  Off CI the same command refuses all three builds: the real identifier,
+  and executables whose identifier cannot be read, unless
+  `--allow-unknown-identifier` is given. It also takes no screenshot unless
+  `--screenshot` is given (*Performance mode*, "The smoke check by hand").
+- **What is kept:** each platform uploads `$RUNNER_TEMP/smoke` as the
+  artifact `smoke-<platform>`, with `if: always()` and kept 7 days:
+  - `app.log`, the app's stdout and stderr;
+  - the report, when one was written;
+  - `smoke-result.json`, with the verdict, the reason, the problems, how the
+    app was stopped and the `NEXTERM_PERF*` values;
+  - `screenshot.png` (Linux: `.png` or `.xwd`) when the check failed and a
+    screenshot tool was there. On Windows, PowerShell gets the file's path
+    through the `NEXTERM_SMOKE_PNG` variable, not inside its command.
+  
+  The name is never `nexterm-*`. The release job downloads every artifact
+  that matches `nexterm-*` and publishes what it finds, so a smoke artifact
+  under that name would become a release asset.
+- **Where the tools come from.** `NEXTERM_PERF_TOOLS` is the checkout's own
+  `tests/perf`, which holds `flood.js`, `control.js`, `cpu.js` and
+  `summarize.js`. These are plain Node scripts with nothing to build. They
+  run with the Node from setup-node, which the app's shells inherit.
+  `control.js` imports `../../src/lib/perf`, so the folder cannot be copied
+  out of the repository.
+
+To run the smoke check by hand, see *Performance mode*, "The smoke check by
+hand".
+
+`tests/adversarial/ci_workflow.test.js` (CW-*) reads build.yml line by line
+(no YAML package) and fails when a setup-node step names its own version or
+.nvmrc is not one major version of 22 or later; when the clippy job loses its
+pin, the clippy component, `-D warnings`, `--all-targets`, a crate or a
+platform; when any clippy platform stops blocking (`continue-on-error` on the
+job or a step, or a `report_only` matrix key); when the clippy
+pin, the build job's pin and the version README.md and this file name differ;
+when an action is not pinned to a commit SHA; or when the release stops
+needing clippy or running on tags only. For the smoke check (CW-20 to CW-24)
+it fails when a build platform has no smoke step or one outside *Build
+bundles* … *Collect installers*; when the step of any platform, or the build
+job, gets `continue-on-error`; when Linux's runs without
+`xvfb-run -a` or without xvfb installed; when the output is not uploaded as
+`smoke-<platform>` with `if: always()`; or when any artifact but the build's
+bundles matches the release's `nexterm-*`, or the release downloads without a
+pattern. CW-90 to CW-97 run each check on the real file with one such
+regression put in, in memory, so a reader that finds nothing cannot pass
+everything. One of them is AC3's rename of the smoke artifact to
+`nexterm-smoke-…`; CW-94 and CW-97 put `continue-on-error` back on each
+clippy step, the clippy job (also through the old Windows `report_only`
+switch), each platform's smoke step and the build job.
+
+**Vulnerable dependencies** are reported by GitHub's Dependabot alerts, which
+are on for the repository. They cover `package-lock.json`,
+`src-tauri/Cargo.lock` and `src-tauri/cli/Cargo.lock` and appear under the
+repository's **Security** tab ▸ **Dependabot**. Alerts only: Dependabot opens
+no pull requests, there is no audit workflow, and an alert is not a CI gate, so
+a newly published advisory never turns an unrelated PR or a release red.
+Look at the list before a release.

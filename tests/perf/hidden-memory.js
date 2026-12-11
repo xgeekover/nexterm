@@ -1552,19 +1552,20 @@ async function measureInBrowser(options, unsetVariables) {
       readyExpression: 'window.__nexterm?.useTerminalStore?.getState().isInitialized === true && Boolean(window.__nexterm.lab)',
       serve: serveDist(children),
     });
-    session = { name, harness, identities, track: null };
-    const cdpUrl = execFileSync('agent-browser', ['--session', name, 'get', 'cdp-url'], { encoding: 'utf8', timeout: 20000 }).trim();
+    // The session the page is in: `name`, or a fresh one when its start needed a retry.
+    session = { name: harness.session, harness, identities, track: null };
+    const cdpUrl = execFileSync('agent-browser', ['--session', session.name, 'get', 'cdp-url'], { encoding: 'utf8', timeout: 20000 }).trim();
     session.browser = await connectBrowser(cdpUrl);
     // Whose browser is it? Asked before anything of it is recorded, so a
     // refused one leaves the sweep nothing of its own to signal.
     const owner = sessionOwnership((await session.browser.send('SystemInfo.getProcessInfo')).processInfo, openedAt);
     if (!owner.ok) {
       throw new Error(
-        `refusing agent-browser session ${name}: ${owner.why}. It may be a browser this tool did not start ` +
+        `refusing agent-browser session ${session.name}: ${owner.why}. It may be a browser this tool did not start ` +
           '(agent-browser auto-connect or a cdp setting in an agent-browser.json), so none of its processes was recorded and none will be signalled'
       );
     }
-    report.sessions.push({ name, openedAt: new Date(openedAt).toISOString(), browserPid: owner.pid, browserStarted: owner.lstart });
+    report.sessions.push({ name: session.name, openedAt: new Date(openedAt).toISOString(), browserPid: owner.pid, browserStarted: owner.lstart });
     session.track = trackerFor(openedAt);
     await browserProcesses(session.browser, session.track);
     await harness.send('Performance.enable');

@@ -22,7 +22,12 @@
  *            one image leaves every other drawn, never a box for a frame
  *            (ML-12); a change of a folder above images asks their sizes
  *            again and reads none whose size is the same (ML-13), only the
- *            one whose size changed (ML-14) (reviewer B R3).
+ *            one whose size changed (ML-14) (reviewer B R3). An image whose
+ *            size refuses it makes room for the next one, which is sized,
+ *            read and drawn, never left a loading box (ML-23 no size, ML-24
+ *            too large); past the 50 shown, or past 200 paths sized, an
+ *            image is a 'count' box from its first frame and its size is
+ *            never asked (ML-25, ML-26) (follow-up item 3 after v0.40.0).
  *   AC-B3-10 Open Markdown Preview is listed only while the editor shows a
  *            Markdown file's text tab — not its preview, an image, another
  *            file or nothing — and has no default chord (ML-08, ML-09,
@@ -59,6 +64,8 @@ import {
 import { useTerminalStore } from '../../src/stores/terminalStore.js';
 import { invoke, mockBridge } from '../../src/lib/ipc.js';
 import { answerMarkdownRequest } from '../../src/lib/markdownWorker.js';
+import { IMAGE_MAX_BYTES } from '../../src/lib/imagePreview.js';
+import { MARKDOWN_MAX_IMAGES, MARKDOWN_MAX_SIZE_ASKS } from '../../src/lib/markdownPreview.js';
 import { COMMANDS, DEFAULT_RESOLVED, configurableCommands, keysFor, menuIdOf, resolveKeybindings, shortcutLabel } from '../../src/lib/keybindings.js';
 import { buildPaletteGroups, paletteCommands } from '../../src/lib/paletteItems.js';
 import { markdownPreviewTarget, openMarkdownPreviewActive, workbenchContext } from '../../src/lib/workbenchCommands.js';
@@ -805,10 +812,20 @@ describe('Markdown preview: an image changed on disk, or a folder above it (revi
     const ui = await loadPreview();
     await onPage(async (p) => {
       await threeImages(ui, p, new Map([[A, 80], [B, 80], [C, 80]]));
+      // a.png's size is held until its own box is on the page, then answered. Answered at once, as it was, the size
+      // and the read come in the same task as the round: where React's scheduler yields first (a slow runner, run 6
+      // on Linux) it draws only the end, and a.png's wait was never written. Now it always is, before anything is read.
+      const answer = ui.bridge.answer;
+      const held = [];
+      ui.bridge.answer = (command, args) =>
+        command === 'fs_file_size' && args.path === A ? new Promise((resolve) => held.push(() => resolve(answer(command, args)))) : answer(command, args);
+      const alphaWaits = () => [...p.document.querySelectorAll('[data-image-placeholder="loading"]')].some((box) => /alpha/.test(box.getAttribute('aria-label') ?? ''));
       const recorder = recordBoxes(p);
       let boxes;
       try {
         ui.emit({ path: A, kind: 'modify' });
+        await until(() => held.length === 1 && alphaWaits(), 'a.png a loading box while its size is out');
+        held[0]();
         await until(() => asked(ui, 'fs_read_image').length === 1 && pictures(p).length === 3, 'a.png read again');
         await letItRun(20);
       } finally {
@@ -1185,6 +1202,162 @@ describe('Markdown preview: what is read and kept stays within 50 MB (reviewer A
       assert.deepEqual(readsSince(), [A, B], 'only a.png and b.png read: d.png was read from a plan short of a.png\u{2019}s size');
       assert.deepEqual(pictures(p), ['alpha', 'beta', 'gamma'], 'drawn: 20 + 2 + 20 MB');
       assert.deepEqual(boxStates(p), ['Image not shown: delta, img/d.png: bytes'], 'delta would take the document past 50 MB');
+      p.unmount();
+    });
+  });
+});
+
+// ---- Follow-up item 3 after v0.40.0: an image past the first 50 paths never waits for a size nobody asked ----
+
+/** A document of `n` distinct local images, `![iK](img/iK.png)` for K = 1..n: its text, the names and the paths. */
+function manyImages(n) {
+  const names = Array.from({ length: n }, (_, k) => `i${k + 1}`);
+  const text = `# Many\n\n${names.map((name) => `![${name}](img/${name}.png)`).join(' ')}`;
+  return { text, names, paths: names.map((name) => `/w/img/${name}.png`) };
+}
+
+/** Waits until the preview asks the backend nothing more: the count of its calls the same over three turns. */
+async function quiet(ui, tries = 300) {
+  let last = -1;
+  let same = 0;
+  for (let i = 0; i < tries && same < 3; i += 1) {
+    await letItRun(2);
+    if (ui.calls.length === last) same += 1;
+    else {
+      same = 0;
+      last = ui.calls.length;
+    }
+  }
+  assert.ok(same >= 3, `the preview never stopped asking the backend (${ui.calls.length} calls)`);
+  await letItRun(20);
+}
+
+/**
+ * What each image of `names` shows on page `p`, in document order: 'picture' for one drawn from PNG's data: URI,
+ * otherwise its box's state ('loading', 'count', 'unknown-size', …), or 'missing'.
+ */
+function imageStates(p, names) {
+  const states = new Map();
+  for (const img of p.document.querySelectorAll('img[data-image="load"]')) {
+    states.set(img.getAttribute('alt'), img.getAttribute('src') === `data:image/png;base64,${PNG}` ? 'picture' : `src ${img.getAttribute('src')}`);
+  }
+  for (const box of p.document.querySelectorAll('[data-image-placeholder]')) {
+    states.set(/^Image not shown: ([^,]+)/.exec(box.getAttribute('aria-label') ?? '')?.[1] ?? '?', box.getAttribute('data-image-placeholder'));
+  }
+  return names.map((name) => states.get(name) ?? 'missing');
+}
+
+/**
+ * The preview of `manyImages(n)` on page `p`, mounted and left until it asks nothing more. `size(path)` is what
+ * fs_file_size answers; null makes it reject, as for a file that is gone. Every read brings PNG.
+ */
+async function manyImagesShown(ui, p, n, size) {
+  ui.calls.length = 0;
+  ui.bridge.listeners.clear();
+  ui.host.answer = (worker, data) => worker.reply(answerMarkdownRequest(data));
+  const doc = manyImages(n);
+  ui.bridge.answer = async (command, args) => {
+    if (command === 'fs_file_size') {
+      const answer = size(args.path);
+      if (answer === null) throw new Error(`File not found: ${args.path}`);
+      return answer;
+    }
+    if (command === 'fs_read_image') return { mime: 'image/png', data: PNG, bytes: 80, width: 4, height: 3 };
+    throw new Error(`unexpected ${command}`);
+  };
+  const tab = { id: `md-many-${n}`, kind: 'markdown', filePath: '/w/README.md', fileName: 'README.md', isDirty: false, deleted: false, text: doc.text, bytes: doc.text.length, tooLarge: false };
+  p.render(h(ui.MarkdownPreview, { tab, text: doc.text }));
+  await until(() => p.document.querySelector('h1')?.textContent === 'Many', 'the document drawn');
+  await quiet(ui);
+  return { ...doc, tab };
+}
+
+describe('Markdown preview: an image past the first 50 paths is never left waiting for a size (follow-up item 3 after v0.40.0)', () => {
+  const askedOf = (ui, command) => ui.calls.filter(([c]) => c === command).map(([, args]) => args.path);
+  const sorted = (list) => [...list].sort();
+
+  test('ML-23: 51 images, the 10th\u{2019}s size rejected: the 51st is sized, read and drawn from its data: URI, not left a loading box', async () => {
+    const ui = await loadPreview();
+    await onPage(async (p) => {
+      const tenth = '/w/img/i10.png';
+      const { names, paths, text, tab } = await manyImagesShown(ui, p, 51, (path) => (path === tenth ? null : 80));
+      const states = imageStates(p, names);
+      assert.equal(states[50], 'picture', `the 51st image: ${states[50]}`);
+      assert.deepEqual(sorted(askedOf(ui, 'fs_file_size')), sorted(paths), 'every one of the 51 paths sized, each once');
+      assert.deepEqual(sorted(askedOf(ui, 'fs_read_image')), sorted(paths.filter((path) => path !== tenth)), 'the 50 shown read, each once; the 10th never');
+      assert.equal(p.document.querySelectorAll('img[data-image="load"]').length, MARKDOWN_MAX_IMAGES, 'the 50 images drawn');
+      assert.deepEqual(states, names.map((name) => (name === 'i10' ? 'unknown-size' : 'picture')), 'the 10th a box saying its size is unknown, every other one drawn');
+
+      // A keystroke later, a new text with the same images: the paths sized are the same once their sizes are in,
+      // so nothing is dropped from the cache, asked or read again, and the 51st stays drawn.
+      ui.calls.length = 0;
+      p.render(h(ui.MarkdownPreview, { tab, text: text.replace('# Many', '# Many again') }));
+      await until(() => p.document.querySelector('h1')?.textContent === 'Many again', 'the new text drawn');
+      await quiet(ui);
+      assert.deepEqual(ui.calls, [], 'the new text asked the backend again');
+      assert.equal(imageStates(p, names)[50], 'picture', 'the 51st after the new text');
+      p.unmount();
+    });
+  });
+
+  test('ML-24: 51 images, the 10th past IMAGE_MAX_BYTES: the 51st is sized, read and drawn, the 10th a too-large box never read', async () => {
+    const ui = await loadPreview();
+    await onPage(async (p) => {
+      const tenth = '/w/img/i10.png';
+      const { names, paths } = await manyImagesShown(ui, p, 51, (path) => (path === tenth ? IMAGE_MAX_BYTES + 1 : 80));
+      const states = imageStates(p, names);
+      assert.equal(states[50], 'picture', `the 51st image: ${states[50]}`);
+      assert.deepEqual(sorted(askedOf(ui, 'fs_file_size')), sorted(paths), 'every one of the 51 paths sized, each once');
+      assert.deepEqual(sorted(askedOf(ui, 'fs_read_image')), sorted(paths.filter((path) => path !== tenth)), 'the 50 shown read, each once; the 10th never');
+      assert.deepEqual(states, names.map((name) => (name === 'i10' ? 'too-large' : 'picture')), 'the 10th a too-large box, every other one drawn');
+      p.unmount();
+    });
+  });
+
+  test('ML-25: 120 images, every size fine: only the first 50 are sized and drawn; 51 to 120 are count boxes from the first frame, never loading', async () => {
+    const ui = await loadPreview();
+    await onPage(async (p) => {
+      const recorder = recordBoxStates(p);
+      let written;
+      let doc;
+      try {
+        doc = await manyImagesShown(ui, p, 120, () => 80);
+      } finally {
+        written = recorder.stop();
+      }
+      const { names, paths } = doc;
+      const first = paths.slice(0, MARKDOWN_MAX_IMAGES);
+      assert.deepEqual(askedOf(ui, 'fs_file_size'), first, 'the first 50 paths sized, in order, each once, and no other');
+      assert.deepEqual(sorted(askedOf(ui, 'fs_read_image')), sorted(first), 'the 50 shown read');
+      assert.deepEqual(imageStates(p, names), names.map((_, k) => (k < MARKDOWN_MAX_IMAGES ? 'picture' : 'count')), 'the first 50 drawn, the rest count boxes');
+      const past = new Set(names.slice(MARKDOWN_MAX_IMAGES));
+      const waited = written.filter((box) => /: loading$/.test(box) && past.has(/^Image not shown: ([^,]+)/.exec(box)?.[1]));
+      assert.deepEqual(waited, [], 'an image past the 50th was drawn as loading, if only for a frame, its size never asked');
+      p.unmount();
+    });
+  });
+
+  test('ML-26: 300 images whose sizes all reject: sizes asked for exactly MARKDOWN_MAX_SIZE_ASKS paths, each once; every image past them a count box, none loading, nothing read', async () => {
+    assert.equal(MARKDOWN_MAX_SIZE_ASKS, 200);
+    const ui = await loadPreview();
+    await onPage(async (p) => {
+      const recorder = recordBoxStates(p);
+      let written;
+      let doc;
+      try {
+        doc = await manyImagesShown(ui, p, 300, () => null);
+      } finally {
+        written = recorder.stop();
+      }
+      const { names, paths } = doc;
+      const asked = askedOf(ui, 'fs_file_size');
+      assert.ok(new Set(asked).size <= MARKDOWN_MAX_SIZE_ASKS, `${new Set(asked).size} distinct paths sized`);
+      assert.deepEqual(sorted(asked), sorted(paths.slice(0, MARKDOWN_MAX_SIZE_ASKS)), 'the first 200 paths sized, each once, and no other');
+      assert.deepEqual(askedOf(ui, 'fs_read_image'), [], 'an image without a size was read');
+      assert.deepEqual(imageStates(p, names), names.map((_, k) => (k < MARKDOWN_MAX_SIZE_ASKS ? 'unknown-size' : 'count')), 'the 200 sized are unknown-size boxes, the rest count boxes');
+      const past = new Set(names.slice(MARKDOWN_MAX_SIZE_ASKS));
+      const waited = written.filter((box) => /: loading$/.test(box) && past.has(/^Image not shown: ([^,]+)/.exec(box)?.[1]));
+      assert.deepEqual(waited, [], 'an image past the 200th was drawn as loading, if only for a frame, its size never asked');
       p.unmount();
     });
   });

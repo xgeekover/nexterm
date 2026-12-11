@@ -38,6 +38,7 @@ import {
   trusting,
 } from '../lib/projectCommands.js';
 import { asSentence } from '../lib/projectCommandRun.js';
+import { withholdConsoleDetails } from '../lib/diagnostics.js';
 import { notifyTerminal } from '../lib/terminalNotice.js';
 import { useEditorStore } from './editorStore.js';
 import { useSettingsStore } from './settingsStore.js';
@@ -143,9 +144,14 @@ function storedTrust() {
  * other refusal of something typed on their behalf is said — else the
  * console, with no terminal to draw it.
  */
+// The words quote the backend's reason and the folder's commands: the console
+// shows them, Copy Diagnostics' page ring keeps this fixed message alone
+// (`withholdConsoleDetails`, src/lib/diagnostics.js).
+const NOT_SHOWN = withholdConsoleDetails('[ProjectCommands] No terminal could show this:');
+
 function say(message) {
   const tabId = useTerminalStore.getState()?.activeTabId ?? null;
-  if (!notifyTerminal(tabId, message)) console.warn(`[ProjectCommands] ${message}`);
+  if (!notifyTerminal(tabId, message)) console.warn(NOT_SHOWN, message);
 }
 
 /** What a rejected backend call said, as one line of display text. */

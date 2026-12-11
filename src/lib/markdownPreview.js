@@ -67,8 +67,10 @@
  *                   dataAddress: the cleaned address, for a placeholder }
  *     → <img alt="…" data-image="load" data-image-index="0">
  *     `onImages(list)` hands over every image in document order (index n),
- *     as `classifyImageSource` gives it; `planImageLoads` says which of the
- *     'load' ones are read, `mapImageReads` asks their sizes and
+ *     as `classifyImageSource` gives it; `imagePathsToSize` says whose size
+ *     is asked — the images that may still be shown, at most
+ *     MARKDOWN_MAX_SIZE_ASKS paths —, `mapImageReads` asks those sizes,
+ *     `planImageLoads` says which of the 'load' ones are read and
  *     `createImageReads` reads them, at most MARKDOWN_IMAGE_READS_AT_ONCE
  *     at once each — the reads counted across every round of one preview.
  *   A heading: hProperties { id: 'md-<slug>' }. GFM footnotes keep their
@@ -91,6 +93,15 @@ export const MARKDOWN_PREVIEW_MAX_BYTES = 2 * MB;
 
 /** The most images one document shows; the rest are placeholders (the human's decision, 2026-11-24). */
 export const MARKDOWN_MAX_IMAGES = 50;
+
+/**
+ * The most distinct image paths one document asks the size of
+ * (`imagePathsToSize`; four times MARKDOWN_MAX_IMAGES). An image whose size
+ * refuses it makes room for the next one, which is asked in turn; without a
+ * ceiling a document of a few thousand broken image links would ask for
+ * every one of them.
+ */
+export const MARKDOWN_MAX_SIZE_ASKS = 200;
 
 /** The most image bytes one document reads, all images together (the human's decision, 2026-11-24). */
 export const MARKDOWN_MAX_IMAGE_BYTES = 50 * MB;
@@ -392,6 +403,61 @@ export function planImageLoads(sources, sizes) {
     return source;
   });
   return { images, reads, bytes };
+}
+
+/**
+ * The paths whose size a preview asks (`fs_file_size`), in order of first
+ * use: `sources` as `classifyImageSource` gives them, in document order;
+ * `sizes` what is known so far (a Map from path to the size, null where the
+ * backend gave none). The 'load' images are walked as `planImageLoads`
+ * walks them, and each one counts while it may still be shown: its size is
+ * not known yet, or it is known and the plan would show it. One whose size
+ * is known and refuses it — none, negative, past IMAGE_MAX_BYTES, past the
+ * bytes left of MARKDOWN_MAX_IMAGE_BYTES — does not count, and the same file
+ * twice counts twice, as in the plan. No new path is added once
+ * MARKDOWN_MAX_IMAGES count, or once MARKDOWN_MAX_SIZE_ASKS paths are in.
+ *
+ * Why (follow-up item 3 after v0.40.0): the preview used to ask the sizes
+ * of the first 50 distinct paths only. When one of them had no usable size,
+ * the plan showed 49 and let the 51st in, whose size nobody had asked, and
+ * that image stayed a loading box for good. Here a refused size makes room
+ * for the next path, which the preview then asks.
+ *
+ * Only the sizes of the paths it answers are looked at. So once every one
+ * of them is known, asking again gives the same paths, and those are what
+ * the plan needs: an image it reads is among them, and a 'load' image past
+ * them is past the count (or past the ceiling) and never needs a size.
+ */
+export function imagePathsToSize(sources, sizes) {
+  const known = sizes instanceof Map ? sizes : new Map();
+  const paths = [];
+  const named = new Set();
+  const read = new Set();
+  let shown = 0;
+  let bytes = 0;
+  for (const source of Array.isArray(sources) ? sources : []) {
+    if (shown >= MARKDOWN_MAX_IMAGES) break;
+    if (source?.kind !== 'load' || typeof source.path !== 'string') continue;
+    const { path } = source;
+    if (!named.has(path)) {
+      if (named.size >= MARKDOWN_MAX_SIZE_ASKS) break;
+      named.add(path);
+      paths.push(path);
+    }
+    // Not known yet: it may be shown, so it counts until its size says otherwise.
+    if (!known.has(path)) {
+      shown += 1;
+      continue;
+    }
+    const size = known.get(path);
+    if (!Number.isSafeInteger(size) || size < 0 || size > IMAGE_MAX_BYTES) continue;
+    const cost = read.has(path) ? 0 : size;
+    if (bytes + cost > MARKDOWN_MAX_IMAGE_BYTES) continue;
+    shown += 1;
+    bytes += cost;
+    read.add(path);
+  }
+  return paths;
 }
 
 /**

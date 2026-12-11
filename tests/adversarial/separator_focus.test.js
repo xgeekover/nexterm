@@ -11,13 +11,23 @@
  * this press focused it. Keyboard focus from before the press is left alone,
  * whatever the engine knows about `:focus-visible`.
  *
+ * Follow-up item 5 (T-20261207-212239-fac5): after that blur the keyboard
+ * goes back to the element focused before the press, when it is still in
+ * the document and is not the body, a separator or a BUTTON (DV-15, DV-16);
+ * a press of any mouse button is armed, as an engine may focus the separator
+ * natively on a right or middle press (review-c3 R1, DV-17); and presses are
+ * counted per pointerId, the release waiting for the last pointer of a
+ * gesture (review-c3 R2, DV-18).
+ *
  * Run on a fake window and document: listeners per target, a dispatch in the
  * browser's order (window capture, document capture, then bubble, then the
- * engine's own focus on mousedown), an `activeElement`, and elements whose
- * `matches` knows `[data-separator]` only (it throws on anything else, and
- * logs every selector) and whose `blur` counts. A stand-in for the library's
- * pointerdown focuses the separator the way the library does. DV-99 puts
- * back the globals DV-8 trapped.
+ * engine's own focus on mousedown), an `activeElement`, a `body`, and
+ * elements whose `matches` knows `[data-separator]` only (it throws on
+ * anything else, and logs every selector), whose `blur` counts, whose `focus`
+ * logs its options, and which have a `tagName` and an `isConnected` (true
+ * until a test detaches one). A stand-in for the library's pointerdown
+ * focuses the separator the way the library does. DV-99 puts back the
+ * globals DV-8 trapped.
  */
 import { readFileSync } from 'node:fs';
 import { describe, test, assert } from '../e2e/harness/testFramework.js';
@@ -80,7 +90,7 @@ function fakeDocument({ withWindow = true } = {}) {
     if (type === 'pointerdown' && focuses) focuses.focus();
     return event;
   };
-  doc.body = element(doc, 'body', {});
+  doc.body = element(doc, 'body', {}, 'BODY');
   doc.activeElement = doc.body;
   return doc;
 }
@@ -89,12 +99,15 @@ function fakeDocument({ withWindow = true } = {}) {
  * An element of `doc`: `focus` makes it the active element, `blur` gives
  * focus back to the body. Its `matches` knows `[data-separator]` and nothing
  * else: any other selector (`:focus-visible` included) throws out of the
- * listener and fails the test.
+ * listener and fails the test. It is in the document (`isConnected`) until a
+ * test sets that false, as when the pane it was in closes.
  */
-function element(doc, name, attributes) {
+function element(doc, name, attributes, tagName = 'DIV') {
   const el = {
     name,
     attributes,
+    tagName,
+    isConnected: true,
     blurs: 0,
     focusCalls: [],
     matches(selector) {
@@ -144,7 +157,7 @@ function tabTo(doc, el) {
 function arrange(options) {
   const doc = fakeDocument(options);
   const separator = element(doc, 'separator', { 'data-separator': 'inactive', role: 'separator' });
-  const textarea = element(doc, 'textarea', {});
+  const textarea = element(doc, 'textarea', {}, 'TEXTAREA');
   libraryStandIn(doc, separator);
   // Only what the release adds is counted from here.
   doc.added.length = 0;
@@ -183,7 +196,11 @@ describe('Divider focus after a press (bundle 3, U2; amended AC7): blur only the
     assert.equal(doc2.activeElement, separator2, 'setup: the library took focus from the textarea');
     doc2.dispatch('pointerup');
     assert.equal(separator2.blurs, 1);
-    assert.equal(doc2.activeElement, doc2.body);
+    // Retargeted for follow-up item 5 (T-20261207-212239-fac5): up to v0.40.0
+    // this asserted the body, which was the bug (the keys typed after the drag
+    // went nowhere until a click). The separator is still blurred once, and the
+    // focus is now checked on the textarea, by identity, as strictly as before.
+    assert.equal(doc2.activeElement, textarea, 'the keyboard is back in the textarea the user was typing in');
     uninstall();
     uninstall2();
   });
@@ -255,7 +272,11 @@ describe('Divider focus after a press (bundle 3, U2; amended AC7): blur only the
     assert.equal(doc.activeElement, separator);
   });
 
-  test('DV-5: a press of a mouse button other than the main one arms nothing; a main press ending in a chord is still released', () => {
+  // Retargeted for follow-up item 5 (review-c3 R1): the title said "arms
+  // nothing", but every press is armed now (DV-17 covers a right or middle
+  // press the engine focuses). What this case checks is unchanged, and every
+  // assertion stays: such a press that focuses nothing blurs nothing.
+  test('DV-5: a non-main press that focuses nothing blurs nothing; a main press ending in a chord is still released', () => {
     const { doc, separator } = arrange();
     const uninstall = installSeparatorFocusRelease(doc);
     // Keyboard focus, then a right or middle click elsewhere, or on the
@@ -382,7 +403,11 @@ describe('Divider focus after a press (bundle 3, U2; amended AC7): blur only the
     assert.equal(doc.activeElement, separator);
     doc.dispatch('pointerup');
     assert.equal(separator.blurs, 1);
-    assert.equal(doc.activeElement, doc.body);
+    // Retargeted for follow-up item 5 (T-20261207-212239-fac5): the textarea
+    // had the keyboard before this press, so the keyboard goes back to it
+    // (DV-15); up to v0.40.0 this asserted the body. Same strength: one
+    // element, by identity.
+    assert.equal(doc.activeElement, textarea);
     uninstall();
   });
 
@@ -480,6 +505,198 @@ describe('Divider focus after a press (bundle 3, U2; amended AC7): blur only the
     assert.ok(queried.length > 0, 'setup: the rule asked something');
     assert.deepEqual([...new Set(queried)], [SEPARATOR_SELECTOR], `asked: ${[...new Set(queried)].join(', ')}`);
     assert.ok(!/focus-?visible/i.test(code(SOURCE)), 'separatorFocus.js still uses :focus-visible or focusVisible');
+  });
+
+  test('DV-15: a press on a separator the library focused, from a text field, gives the keyboard back to that field on release (item 5)', () => {
+    const runs = [
+      ['mouse', 'pointerup', undefined],
+      ['mouse', 'pointerup', 1],
+      ['touch', 'pointerup', 7],
+      ['pen', 'pointerup', 3],
+      ['mouse', 'pointercancel', undefined],
+      ['touch', 'pointercancel', 8],
+    ];
+    for (const [pointerType, end, pointerId] of runs) {
+      const where = `${pointerType} ${end}${pointerId === undefined ? ' (no pointerId)' : ` #${pointerId}`}`;
+      const { doc, separator, textarea } = arrange();
+      const uninstall = installSeparatorFocusRelease(doc);
+      // Typing in a terminal: xterm's helper textarea has the keyboard.
+      textarea.focus();
+      doc.dispatch('pointerdown', { pointerType, pointerId, overSeparator: true });
+      assert.equal(doc.activeElement, separator, `${where}: setup: the library took the focus from the textarea`);
+      assert.equal(textarea.focusCalls.length, 1, `${where}: nothing is focused back on the press itself: the drag is starting`);
+      doc.dispatch('pointermove', { pointerType, pointerId });
+      doc.dispatch(end, { pointerType, pointerId });
+      assert.equal(separator.blurs, 1, `${where}: the separator is blurred exactly once`);
+      assert.notEqual(separator.attributes['data-separator'], 'focus', where);
+      assert.equal(doc.activeElement, textarea, `${where}: the keyboard is back in the textarea`);
+      assert.deepEqual(textarea.focusCalls.slice(1), [{ preventScroll: true }], `${where}: focused back once, without scrolling`);
+      // Nothing is left armed: a stray release afterwards changes nothing.
+      doc.dispatch('pointerup', { pointerType, pointerId });
+      assert.equal(separator.blurs, 1, where);
+      assert.equal(textarea.focusCalls.length, 2, where);
+      assert.equal(doc.activeElement, textarea, where);
+      uninstall();
+    }
+  });
+
+  test('DV-16: the keyboard goes back only to an element still in the document that is not the body, a separator or a BUTTON; otherwise focus stays on the body', () => {
+    const cases = [
+      // Nothing focused before the press.
+      ['the body', () => null],
+      // The pane it was in closed during the drag.
+      ['a textarea no longer in the document', ({ textarea }) => {
+        textarea.focus();
+        return () => {
+          textarea.isConnected = false;
+        };
+      }],
+      // A divider tabbed to, then another one dragged: the drag moved the keyboard off the first.
+      ['another separator', ({ doc, other }) => {
+        tabTo(doc, other);
+        return null;
+      }],
+      // A button focused by its own click is no place to type.
+      ['a BUTTON', ({ button }) => {
+        button.focus();
+        return null;
+      }],
+    ];
+    for (const [where, focusFirst] of cases) {
+      const { doc, separator, textarea } = arrange();
+      const other = element(doc, 'other separator', { 'data-separator': 'inactive' });
+      const button = element(doc, 'button', {}, 'BUTTON');
+      const all = [doc.body, separator, textarea, other, button];
+      const uninstall = installSeparatorFocusRelease(doc);
+      const duringDrag = focusFirst({ doc, textarea, other, button });
+      doc.dispatch('pointerdown', { overSeparator: true });
+      assert.equal(doc.activeElement, separator, `${where}: setup: the library focused the separator`);
+      if (duringDrag) duringDrag();
+      const calls = all.map((el) => el.focusCalls.length);
+      doc.dispatch('pointerup');
+      assert.equal(separator.blurs, 1, `${where}: the separator the press focused is blurred`);
+      assert.equal(doc.activeElement, doc.body, `${where}: the focus stays on the body`);
+      assert.deepEqual(all.map((el) => el.focusCalls.length), calls, `${where}: nothing else is focused`);
+      assert.equal(other.blurs, 0, `${where}: no other separator is blurred`);
+      uninstall();
+    }
+    // Something else took the focus as the separator let it go (a blur
+    // handler): it keeps it, and the textarea is not focused over it.
+    const { doc, separator, textarea } = arrange();
+    const panel = element(doc, 'panel', {});
+    const blur = separator.blur;
+    separator.blur = () => {
+      blur();
+      panel.focus();
+    };
+    const uninstall = installSeparatorFocusRelease(doc);
+    textarea.focus();
+    doc.dispatch('pointerdown', { overSeparator: true });
+    doc.dispatch('pointerup');
+    assert.equal(separator.blurs, 1, 'a blur handler: setup');
+    assert.equal(doc.activeElement, panel, 'a blur handler: what it focused keeps the focus');
+    assert.equal(textarea.focusCalls.length, 1, 'a blur handler: the textarea is not focused over it');
+    uninstall();
+  });
+
+  test('DV-17: a right or middle press that the engine focuses natively on the separator is released like a main one, and the keyboard goes back (review-c3 R1)', () => {
+    for (const button of [2, 1]) {
+      const where = `button ${button}`;
+      const { doc, separator, textarea } = arrange();
+      const uninstall = installSeparatorFocusRelease(doc);
+      textarea.focus();
+      // The library ignores the button; the engine focuses the tabIndex=0
+      // separator on its own mousedown.
+      doc.dispatch('pointerdown', { button, overSeparator: true, focuses: separator });
+      assert.equal(doc.activeElement, separator, `${where}: setup: the engine focused the separator`);
+      assert.deepEqual(separator.focusCalls, [undefined], `${where}: setup: the engine's focus, not the library's`);
+      doc.dispatch('pointerup', { button });
+      assert.equal(separator.blurs, 1, `${where}: the separator the press focused is blurred`);
+      assert.equal(doc.activeElement, textarea, `${where}: the keyboard is back in the textarea`);
+      assert.deepEqual(textarea.focusCalls.slice(1), [{ preventScroll: true }], where);
+      // From the body: blurred, and the focus stays on the body.
+      textarea.blur();
+      doc.dispatch('pointerdown', { button, overSeparator: true, focuses: separator });
+      doc.dispatch('pointerup', { button });
+      assert.equal(separator.blurs, 2, `${where}: from the body`);
+      assert.equal(doc.activeElement, doc.body, `${where}: from the body`);
+      // Tabbed to, then such a press on it: the keyboard focus stays (DV-2, DV-11).
+      tabTo(doc, separator);
+      doc.dispatch('pointerdown', { button, overSeparator: true, focuses: separator });
+      doc.dispatch('pointerup', { button });
+      assert.equal(separator.blurs, 2, `${where}: a Tab-focused separator keeps its focus`);
+      assert.equal(doc.activeElement, separator, `${where}: a Tab-focused separator keeps its focus`);
+      uninstall();
+    }
+  });
+
+  test('DV-18: presses are counted per pointerId: a second finger never resets the focus before, and the release waits for the last pointer (review-c3 R2)', () => {
+    const touch = (pointerId, isPrimary, more = {}) => ({ pointerType: 'touch', pointerId, isPrimary, ...more });
+    {
+      // AC4: the first finger elsewhere, the second on the separator; the first lifts, then the second.
+      const { doc, separator, textarea } = arrange();
+      const uninstall = installSeparatorFocusRelease(doc);
+      textarea.focus();
+      doc.dispatch('pointerdown', touch(11, true, { overSeparator: false }));
+      assert.equal(doc.activeElement, textarea, 'setup: the first finger moved no focus');
+      doc.dispatch('pointerdown', touch(12, false, { overSeparator: true }));
+      assert.equal(doc.activeElement, separator, 'setup: the library focused the separator under the second finger');
+      // The end of a pointer that never went down here changes nothing.
+      doc.dispatch('pointerup', touch(99, false));
+      doc.dispatch('pointerup', touch(11, true));
+      assert.equal(separator.blurs, 0, 'the first finger lifted while the second still drags: nothing is blurred yet');
+      assert.equal(doc.activeElement, separator, 'the first finger lifted: the separator is still focused');
+      assert.equal(textarea.focusCalls.length, 1, 'the first finger lifted: nothing is focused back yet');
+      doc.dispatch('pointerup', touch(12, false));
+      assert.equal(separator.blurs, 1, 'the last finger lifted: the separator is blurred');
+      assert.equal(doc.activeElement, textarea, 'the keyboard is back where it was before the first touch');
+      assert.deepEqual(textarea.focusCalls.slice(1), [{ preventScroll: true }]);
+      uninstall();
+    }
+    {
+      // The first finger on the separator, a second elsewhere, cancelled
+      // first: the focus before is still the one from before the first finger.
+      const { doc, separator, textarea } = arrange();
+      const uninstall = installSeparatorFocusRelease(doc);
+      textarea.focus();
+      doc.dispatch('pointerdown', touch(21, true, { overSeparator: true }));
+      assert.equal(doc.activeElement, separator, 'setup: the library focused the separator under the first finger');
+      doc.dispatch('pointerdown', touch(22, false, { overSeparator: false }));
+      doc.dispatch('pointercancel', touch(22, false));
+      assert.equal(separator.blurs, 0, 'the second finger was cancelled while the first still drags');
+      assert.equal(doc.activeElement, separator);
+      doc.dispatch('pointerup', touch(21, true));
+      assert.equal(separator.blurs, 1, 'the first finger lifted last: the separator is blurred');
+      assert.equal(doc.activeElement, textarea, 'and the keyboard is back in the textarea, not kept on the separator');
+      uninstall();
+    }
+    {
+      // An end that never reached us cannot hold the rule off.
+      const { doc, separator, textarea } = arrange();
+      const uninstall = installSeparatorFocusRelease(doc);
+      textarea.focus();
+      // A finger whose end was lost; the next first finger (primary) drops it.
+      doc.dispatch('pointerdown', touch(31, true, { overSeparator: false }));
+      doc.dispatch('pointerdown', touch(32, true, { overSeparator: true }));
+      doc.dispatch('pointerup', touch(32, true));
+      assert.equal(separator.blurs, 1, 'a lost finger: the next gesture is released');
+      assert.equal(doc.activeElement, textarea, 'a lost finger: the keyboard is back in the textarea');
+      // A mouse press whose release was lost, then Tab to the separator and a
+      // press on it: the same pointer going down again starts afresh, so the
+      // focus before is the Tab focus, and it stays. Both as an engine sends
+      // it (a pointerId, primary) and with neither (the anonymous pointer of
+      // an old engine or a fake, which re-arms on every press as before).
+      for (const [shape, ids] of [['a mouse', { pointerId: 1, isPrimary: true }], ['no pointerId', {}]]) {
+        textarea.focus();
+        doc.dispatch('pointerdown', { ...ids, overSeparator: false });
+        tabTo(doc, separator);
+        doc.dispatch('pointerdown', { ...ids, overSeparator: true });
+        doc.dispatch('pointerup', { ...ids });
+        assert.equal(separator.blurs, 1, `${shape}, a lost release: the Tab-focused separator is not blurred`);
+        assert.equal(doc.activeElement, separator, `${shape}, a lost release: the separator keeps its keyboard focus`);
+      }
+      uninstall();
+    }
   });
 
   test('DV-99: teardown \u{2014} the DOM globals as the next suite expects', () => {

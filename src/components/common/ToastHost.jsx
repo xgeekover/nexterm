@@ -112,7 +112,10 @@ function useCornerRoom(active, noticesKey) {
  * an alert and stays until dismissed. By opacity only, and not at all under reduced
  * motion (index.css). Nothing here takes focus: no toast is focused when it
  * appears, and Dismiss keeps focus where it was (usually the terminal being
- * typed in), as the notices' Dismiss does. With no toast nothing is drawn;
+ * typed in), as the notices' Dismiss does. So an error is also taken down
+ * from the keyboard without coming here: Escape outside a terminal takes
+ * down the newest, and the palette's Dismiss Error Toasts every one
+ * (toastStore.js). With no toast nothing is drawn;
  * the hidden region takes no room and no clicks, and the host lets clicks
  * through around the toasts.
  *

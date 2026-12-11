@@ -2,13 +2,14 @@
  * One clock for everything that shows how many minutes something has lasted
  * (bundle 3, U5-F2): the TERMINALS rows' "Working 3m", "Idle 12m".
  *
- * One timer, whatever the number of subscribers, set for the next minute of
- * the wall clock (hh:mm:00), so every row that shows a time moves on at the
- * same moment rather than each on its own schedule; and no timer at all while
- * nobody subscribes. It ticks once a minute and never more often: a time is
- * shown in whole minutes (`elapsedLabel`, terminalStatus.js), and redrawing a
- * row every second to show the same text would be cost with nothing to show
- * for it.
+ * One timer, whatever the number of subscribers, that always fires at the
+ * next minute of the wall clock (hh:mm:00) — and, since the sleep fix below,
+ * every MINUTE_CHECK_MS on the way there — so every row that shows a time
+ * moves on at the same moment rather than each on its own schedule; and no
+ * timer at all while nobody subscribes. It tells its subscribers once a
+ * minute and never more often: a time is shown in whole minutes
+ * (`elapsedLabel`, terminalStatus.js), and redrawing a row every second to
+ * show the same text would be cost with nothing to show for it.
  *
  * Shaped for React's `useSyncExternalStore` (useMinuteNow.js): `subscribe`
  * and `getSnapshot` are fixed functions, and the snapshot is the number of
@@ -18,11 +19,42 @@
  * function twice counting twice, and each unsubscribe counts once however
  * often it is called.
  *
- * Pure apart from the timer: the clock and the timer functions are handed
- * in, so the suites drive time themselves.
+ * Catching up after a sleep (follow-up item 4, after v0.40.0; A-R5). A timer
+ * does not run while the computer sleeps or while WebKit or WebView2 throttle
+ * a page that is not in front; after it, the timer fires only when its own
+ * delay is up, so a row went on saying "Working 3m" for up to a minute after
+ * a wake that had moved the wall clock on by hours. So, while anyone
+ * subscribes:
+ *
+ * - the clock listens for the page coming back — the document's
+ *   `visibilitychange` (to visible), the window's `focus` and `pageshow` —
+ *   and on each reads the wall clock again at once and sets its one timer
+ *   afresh. Whether WKWebView and WebView2 send any of them on a wake is not
+ *   known (README H31, WINDOWS_VERIFICATION V83), hence also:
+ * - the timer is set for the next minute's start or MINUTE_CHECK_MS (10 s),
+ *   whichever comes first, so a missed minute is seen within 10 s of the
+ *   timer running again, whatever the engine sends.
+ *
+ * Either way subscribers are told only when the minute has changed since
+ * they were last told, so a row is still redrawn at most once a minute: a
+ * check that finds the same minute tells nobody and costs one timeout. The
+ * window's `focus` is listened to without capture, so it is the window's
+ * own, not every element's. The listeners come with the first subscriber
+ * and go with the last; creating a clock adds none.
+ *
+ * Pure apart from the timer and those listeners: the clock, the timer
+ * functions and the event targets are handed in, so the suites drive time
+ * and wakes themselves.
  */
 
 export const MINUTE_MS = 60 * 1000;
+
+/**
+ * How often the clock looks at the wall clock while anyone subscribes, at
+ * the longest (A-R5): a minute missed in a sleep or a throttled timer is
+ * shown within this long of the timer running again.
+ */
+export const MINUTE_CHECK_MS = 10 * 1000;
 
 /** The number of the minute `t` (ms on the wall clock) falls in. */
 const minuteOf = (t) => Math.floor(t / MINUTE_MS);
@@ -33,21 +65,58 @@ export function msToNextMinute(t) {
   return MINUTE_MS - into;
 }
 
+/** How long from `t` to the clock's next look: the next minute's start, or MINUTE_CHECK_MS if sooner. */
+export function msToNextCheck(t) {
+  return Math.min(msToNextMinute(t), MINUTE_CHECK_MS);
+}
+
 /**
  * A minute clock. `now` reads the wall clock (`Date.now` by default);
  * `setTimeout` and `clearTimeout` are the timer's (the global ones by
- * default, looked up when used). Returns `{ subscribe, getSnapshot,
- * getServerSnapshot, now }`.
+ * default, looked up when used). `events` is `{ doc, win }`, what the clock
+ * listens on for the page coming back (the global `document` and `window` by
+ * default, looked up as the first subscriber comes, never when the clock is
+ * made). Returns `{ subscribe, getSnapshot, getServerSnapshot, now }`.
  */
-export function createMinuteClock({ now = () => Date.now(), setTimeout: set, clearTimeout: clear } = {}) {
+export function createMinuteClock({ now = () => Date.now(), setTimeout: set, clearTimeout: clear, events } = {}) {
   const setTimer = set ?? ((fn, ms) => globalThis.setTimeout(fn, ms));
   const clearTimer = clear ?? ((id) => globalThis.clearTimeout(id));
   const subscribers = new Set();
   let timer = null;
   let shown = null;
+  /** The `{ doc, win }` listened on while anyone subscribes, else null. */
+  let listening = null;
 
   function schedule() {
-    timer = setTimer(tick, msToNextMinute(now()));
+    timer = setTimer(tick, msToNextCheck(now()));
+  }
+
+  /** The page came back: read the wall clock now, and set the one timer afresh. */
+  function catchUp() {
+    if (subscribers.size === 0) return;
+    if (timer !== null) clearTimer(timer);
+    tick();
+  }
+
+  // Hidden is not coming back: the timer may be held back from then on.
+  const onVisibility = () => {
+    if (listening?.doc?.visibilityState !== 'hidden') catchUp();
+  };
+
+  function listen() {
+    const { doc, win } = events ?? { doc: globalThis.document, win: globalThis.window };
+    listening = { doc, win };
+    doc?.addEventListener?.('visibilitychange', onVisibility);
+    win?.addEventListener?.('focus', catchUp);
+    win?.addEventListener?.('pageshow', catchUp);
+  }
+
+  function unlisten() {
+    const { doc, win } = listening ?? {};
+    listening = null;
+    doc?.removeEventListener?.('visibilitychange', onVisibility);
+    win?.removeEventListener?.('focus', catchUp);
+    win?.removeEventListener?.('pageshow', catchUp);
   }
 
   function tick() {
@@ -56,8 +125,9 @@ export function createMinuteClock({ now = () => Date.now(), setTimeout: set, cle
     // Set again before anyone hears of it, so that a subscriber leaving
     // while it is told — the last one — stops the clock it just set.
     if (subscribers.size > 0) schedule();
-    // A timer that came early (the wall clock was set back, a timer's
-    // rounding) told of no new minute: it is set again for the real one.
+    // A check within the same minute, a timer that came early (the wall
+    // clock was set back, a timer's rounding), or a catch-up that finds the
+    // minute it last told of: nobody is told, and the timer is set again.
     if (minute === shown) return;
     shown = minute;
     for (const entry of [...subscribers]) if (subscribers.has(entry)) entry.listener();
@@ -66,13 +136,16 @@ export function createMinuteClock({ now = () => Date.now(), setTimeout: set, cle
   function subscribe(listener) {
     const entry = { listener };
     subscribers.add(entry);
+    if (listening === null) listen();
     if (timer === null) {
       shown = minuteOf(now());
       schedule();
     }
     return () => {
       if (!subscribers.delete(entry)) return;
-      if (subscribers.size === 0 && timer !== null) {
+      if (subscribers.size > 0) return;
+      unlisten();
+      if (timer !== null) {
         clearTimer(timer);
         timer = null;
       }
