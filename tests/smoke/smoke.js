@@ -4,10 +4,12 @@
  * performance mode run scenario S7, and fail unless a good report comes back.
  *
  *   node tests/smoke/smoke.js --app <executable, or a macOS .app> --out <dir>
- *        [--timeout <s>] [--tools <dir>] [--no-screenshot]
+ *        [--timeout <s>] [--tools <dir>] [--screenshot | --no-screenshot]
+ *        [--allow-unknown-identifier]
  *
  * In order:
- *  1. makes --out;
+ *  1. makes --out; off CI, refuses an app whose data could be a real
+ *     install's (see "Whose data" below) and starts nothing;
  *  2. starts the executable itself — on macOS the .app's Contents/MacOS
  *     program (given the .app, it reads which one from Info.plist), never
  *     `open`, which would not hand the environment on — with NEXTERM_PERF=1,
@@ -22,8 +24,11 @@
  *     read again for a few seconds before it counts as broken;
  *  5. on a failure, takes a best-effort screenshot into --out (macOS
  *     `screencapture -x`, X11 `import` or `xwd` when DISPLAY is set, Windows
- *     PowerShell CopyFromScreen); --no-screenshot leaves it out, which a run
- *     on someone's own desktop wants;
+ *     PowerShell CopyFromScreen, which gets the file's path through the
+ *     NEXTERM_SMOKE_PNG variable, never inside its command text). Only on CI
+ *     by default (CI set): a run on someone's own desktop must not capture
+ *     it. --screenshot takes one off CI too, --no-screenshot takes none on
+ *     CI either;
  *  6. stops the process it started and nothing else: on macOS and Linux the
  *     app is started as the leader of a process group of its own, which gets
  *     SIGTERM and, after 15 s, SIGKILL; on Windows `taskkill /PID <pid> /T`,
@@ -41,10 +46,23 @@
  * settings, WebView storage and session files are kept under its bundle
  * identifier. A local run therefore needs a build with an identifier of its
  * own (TEST_INFRA.md, Performance mode: `--config '{"identifier": …}'`). On
- * macOS this script reads the identifier from the bundle's Info.plist and
- * refuses the real one, `com.nexterm.ide`, unless CI is set (a CI runner is
- * fresh). Elsewhere the identifier cannot be read from the executable, and
- * keeping a local run off real data is up to whoever starts it. Whatever
+ * CI (CI set to anything but empty, 0 or false, as GitHub sets CI=true; a
+ * CI runner is fresh and has no one's data) nothing below is checked. Off
+ * CI the script refuses, with exit 1, one line in
+ * smoke-result.json and nothing started:
+ *  - the real identifier, `com.nexterm.ide` (in any letter case), which
+ *    macOS reads from the bundle's Contents/Info.plist;
+ *  - on macOS, an executable that is not inside a .app bundle (the bare
+ *    target/release/nexterm): it has no Info.plist beside it, so its
+ *    identifier cannot be read;
+ *  - any app whose identifier cannot be read. On Linux and Windows that is
+ *    every app: the identifier is compiled into the executable, and neither
+ *    has a file beside it (an Info.plist or the like) that names it.
+ * --allow-unknown-identifier lets the last two through, never the first. It
+ * is for a build made with an identifier of its own, which the script cannot
+ * see; never give it for a build of `com.nexterm.ide` (a plain
+ * `tauri build` or `cargo build` is one), because that run would use the
+ * real install's settings, WebView storage and sessions. Whatever
  * NEXTERM_PERF_*, NEXTERM_CONTROL, NEXTERM_CONTROL_TOKEN or NEXTERM_CLI the
  * caller's environment has is not handed on: started from a NexTerm
  * terminal, the app under test must not be given that NexTerm's address.
@@ -89,16 +107,31 @@ export const REPORT_FILE = /^report-[A-Za-z0-9._-]+\.json$/;
 const DROPPED_ENV = /^(NEXTERM_PERF(_.*)?|NEXTERM_CONTROL|NEXTERM_CONTROL_TOKEN|NEXTERM_CLI)$/i;
 
 export const USAGE =
-  'usage: node tests/smoke/smoke.js --app <executable, or a macOS .app> --out <dir> [--timeout <s>] [--tools <dir>] [--no-screenshot]';
+  'usage: node tests/smoke/smoke.js --app <executable, or a macOS .app> --out <dir> [--timeout <s>] [--tools <dir>] ' +
+  '[--screenshot | --no-screenshot] [--allow-unknown-identifier]';
+/** The variable PowerShell reads the screenshot's path from. */
+export const SCREENSHOT_PATH_VAR = 'NEXTERM_SMOKE_PNG';
 
 export class UsageError extends Error {}
 
 const pathFor = (platform) => (platform === 'win32' ? path.win32 : path.posix);
 const envFlag = (value) => typeof value === 'string' && value.trim() !== '' && value.trim() !== '0' && value.trim().toLowerCase() !== 'false';
 
-/** The command line, or a UsageError saying what is wrong with it. */
+/**
+ * The command line, or a UsageError saying what is wrong with it.
+ * `screenshot` is null unless --screenshot or --no-screenshot was given
+ * (the last one wins); null means "on CI only" (runSmoke decides).
+ */
 export function parseArgs(argv) {
-  const opts = { app: null, out: null, timeoutS: DEFAULTS.timeoutS, tools: DEFAULT_TOOLS, screenshot: true, help: false };
+  const opts = {
+    app: null,
+    out: null,
+    timeoutS: DEFAULTS.timeoutS,
+    tools: DEFAULT_TOOLS,
+    screenshot: null,
+    allowUnknownIdentifier: false,
+    help: false,
+  };
   for (let i = 0; i < argv.length; i += 1) {
     const key = argv[i];
     const value = () => {
@@ -115,7 +148,9 @@ export function parseArgs(argv) {
       const seconds = Number(raw);
       if (!Number.isFinite(seconds) || seconds <= 0) throw new UsageError(`--timeout takes seconds above 0, not ${raw}`);
       opts.timeoutS = seconds;
-    } else if (key === '--no-screenshot') opts.screenshot = false;
+    } else if (key === '--screenshot') opts.screenshot = true;
+    else if (key === '--no-screenshot') opts.screenshot = false;
+    else if (key === '--allow-unknown-identifier') opts.allowUnknownIdentifier = true;
     else if (key === '--help' || key === '-h') opts.help = true;
     else throw new UsageError(`unknown argument ${key}`);
   }
@@ -165,9 +200,37 @@ export function resolveApp(app, { fs: files, platform }) {
     return { exe, identifier: plistString(plist, 'CFBundleIdentifier') };
   }
   // A bundle's own program, …/X.app/Contents/MacOS/x: the identifier is beside it.
-  const bundle = /^(.*\.app)[\\/]Contents[\\/]MacOS[\\/][^\\/]+$/i.exec(app);
-  const plist = bundle ? files.readText(p.join(bundle[1], 'Contents', 'Info.plist')) : null;
+  const bundle = macBundleOf(app);
+  const plist = bundle ? files.readText(p.join(bundle, 'Contents', 'Info.plist')) : null;
   return { exe: app, identifier: plist ? plistString(plist, 'CFBundleIdentifier') : null };
+}
+
+/** The .app that `exe` is the program of (…/X.app/Contents/MacOS/x), or null. */
+export function macBundleOf(exe) {
+  const bundle = /^(.*\.app)[\\/]Contents[\\/]MacOS[\\/][^\\/]+$/i.exec(exe ?? '');
+  return bundle ? bundle[1] : null;
+}
+
+/**
+ * Off CI: why `resolved` ({ exe, identifier }) must not be started, in one
+ * line, or null when it may be (see "Whose data" at the top of this file).
+ */
+export function localRefusal({ exe, identifier }, { platform, allowUnknownIdentifier = false }) {
+  const own = 'build it with an identifier of its own (TEST_INFRA.md, Performance mode)';
+  if (typeof identifier === 'string' && identifier.toLowerCase() === REAL_IDENTIFIER) {
+    return (
+      `${exe} is built with the real identifier ${REAL_IDENTIFIER}, so it would use a real user's settings and data; ` +
+      `${own}, or run on CI (--allow-unknown-identifier does not change this)`
+    );
+  }
+  if (identifier || allowUnknownIdentifier) return null;
+  const risk = `so it may be built with the real ${REAL_IDENTIFIER} and would then use a real user's settings and data`;
+  const optIn = 'pass --allow-unknown-identifier only for a build with an identifier of its own';
+  if (platform === 'darwin' && !macBundleOf(exe)) {
+    return `${exe} is not inside a .app bundle, so its identifier cannot be read, ${risk}; pass the .app of a build with an identifier of its own (TEST_INFRA.md, Performance mode), run on CI, or ${optIn}`;
+  }
+  const why = platform === 'darwin' ? 'its Contents/Info.plist names no CFBundleIdentifier' : 'a Linux or Windows executable names none that can be read';
+  return `the identifier of ${exe} cannot be read (${why}), ${risk}; ${own} and ${optIn}, or run on CI`;
 }
 
 /** How a process ended, for a message. */
@@ -176,26 +239,40 @@ export function exitText({ code, signal }) {
   return `exit code ${code}`;
 }
 
-/** PowerShell that saves the whole virtual screen as a PNG at `file`. */
-function copyFromScreen(file) {
-  const quoted = `'${file.replace(/'/g, "''")}'`;
-  return [
-    'Add-Type -AssemblyName System.Windows.Forms, System.Drawing',
-    '$b = [System.Windows.Forms.SystemInformation]::VirtualScreen',
-    '$bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height',
-    '$g = [System.Drawing.Graphics]::FromImage($bmp)',
-    '$g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)',
-    `$bmp.Save(${quoted}, [System.Drawing.Imaging.ImageFormat]::Png)`,
-  ].join('; ');
-}
+/**
+ * PowerShell that saves the whole virtual screen as a PNG at the path in
+ * $env:NEXTERM_SMOKE_PNG. The path is not part of the command text, so no
+ * character in it (', or PowerShell's other quotes U+2018..U+201B) can end a
+ * string literal early.
+ */
+const COPY_FROM_SCREEN = [
+  'Add-Type -AssemblyName System.Windows.Forms, System.Drawing',
+  '$b = [System.Windows.Forms.SystemInformation]::VirtualScreen',
+  '$bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height',
+  '$g = [System.Drawing.Graphics]::FromImage($bmp)',
+  '$g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)',
+  `$bmp.Save($env:${SCREENSHOT_PATH_VAR}, [System.Drawing.Imaging.ImageFormat]::Png)`,
+].join('; ');
 
-/** The screenshot tools to try on `platform`, in order: `[{ tool, cmd, args, file }]`. */
+/**
+ * The screenshot tools to try on `platform`, in order:
+ * `[{ tool, cmd, args, file, env? }]`; `env` holds variables the command
+ * needs on top of the script's own.
+ */
 export function screenshotCommands(platform, out, env = {}) {
   const p = pathFor(platform);
   const png = p.join(out, 'screenshot.png');
   if (platform === 'darwin') return [{ tool: 'screencapture', cmd: 'screencapture', args: ['-x', png], file: png }];
   if (platform === 'win32') {
-    return [{ tool: 'PowerShell CopyFromScreen', cmd: 'powershell.exe', args: ['-NoProfile', '-NonInteractive', '-Command', copyFromScreen(png)], file: png }];
+    return [
+      {
+        tool: 'PowerShell CopyFromScreen',
+        cmd: 'powershell.exe',
+        args: ['-NoProfile', '-NonInteractive', '-Command', COPY_FROM_SCREEN],
+        file: png,
+        env: { [SCREENSHOT_PATH_VAR]: png },
+      },
+    ];
   }
   if (!env.DISPLAY) return [];
   const xwd = p.join(out, 'screenshot.xwd');
@@ -209,8 +286,8 @@ async function takeScreenshot(out, { platform, env, run }, limitMs) {
   const tried = [];
   const candidates = screenshotCommands(platform, out, env);
   if (candidates.length === 0) return { error: 'no screenshot: no DISPLAY to take it from' };
-  for (const { tool, cmd, args, file } of candidates) {
-    const ran = await run(cmd, args, { timeoutMs: limitMs });
+  for (const { tool, cmd, args, file, env: extra } of candidates) {
+    const ran = await run(cmd, args, extra ? { timeoutMs: limitMs, env: { ...(env ?? process.env), ...extra } } : { timeoutMs: limitMs });
     if (ran.code === 0) return { tool, file };
     tried.push(`${tool}: ${ran.error ?? `exit code ${ran.code}`}`);
   }
@@ -259,7 +336,8 @@ async function stopApp(child, state, deps, timing) {
 }
 
 /**
- * One smoke run. `opts`: app, out, tools (absolute), timeoutS, screenshot,
+ * One smoke run. `opts`: app, out, tools (absolute), timeoutS, screenshot
+ * (true, false, or null/undefined for "on CI only"), allowUnknownIdentifier,
  * and for the suites `timing` (overrides of DEFAULTS) and `cwd`. `deps`: see
  * nodeDeps(). Resolves with what happened; `exitCode` is the script's.
  */
@@ -268,6 +346,9 @@ export async function runSmoke(opts, deps) {
   const p = pathFor(platform);
   const timing = { ...DEFAULTS, ...(opts.timing ?? {}) };
   const out = opts.out;
+  const onCi = envFlag(baseEnv.CI);
+  const screenshot = typeof opts.screenshot === 'boolean' ? opts.screenshot : onCi;
+  const allowUnknownIdentifier = opts.allowUnknownIdentifier === true;
   const result = {
     ok: false,
     exitCode: 1,
@@ -276,6 +357,8 @@ export async function runSmoke(opts, deps) {
     app: opts.app,
     exe: null,
     identifier: null,
+    ci: onCi,
+    allowUnknownIdentifier,
     out,
     timeoutS: opts.timeoutS,
     env: null,
@@ -310,12 +393,13 @@ export async function runSmoke(opts, deps) {
   if (resolved.error) return finish(1, resolved.error);
   result.exe = resolved.exe;
   result.identifier = resolved.identifier ?? null;
-  if (resolved.identifier === REAL_IDENTIFIER && !envFlag(baseEnv.CI)) {
-    return finish(
-      1,
-      `${resolved.exe} is built with the real identifier ${REAL_IDENTIFIER}, so it would use a real user's settings and data; ` +
-        'build it with an identifier of its own (TEST_INFRA.md, Performance mode), or run on CI'
-    );
+  // Off CI, fail closed: an app that is, or may be, a build of the real identifier is not started.
+  if (!onCi) {
+    const refusal = localRefusal(resolved, { platform, allowUnknownIdentifier });
+    if (refusal) return finish(1, refusal);
+    if (!resolved.identifier) {
+      log(`smoke: --allow-unknown-identifier: starting ${resolved.exe}, whose identifier cannot be read; it must not be a build of ${REAL_IDENTIFIER}`);
+    }
   }
 
   const reports = () => files.readdir(out).filter((name) => REPORT_FILE.test(name)).sort();
@@ -413,9 +497,11 @@ export async function runSmoke(opts, deps) {
     reason = `no report-*.json in ${out} within ${opts.timeoutS} s; the app was still running (see app.log)`;
   }
 
-  if (exitCode === 1 && opts.screenshot) {
+  if (exitCode === 1 && screenshot) {
     result.screenshot = await takeScreenshot(out, deps, timing.screenshotMs);
     log(`smoke: ${result.screenshot.file ? `screenshot ${result.screenshot.file}` : result.screenshot.error}`);
+  } else if (exitCode === 1) {
+    log(`smoke: no screenshot (${opts.screenshot === false ? '--no-screenshot' : 'off CI one is taken only with --screenshot'})`);
   }
   if (!state.exited) {
     result.stop = await stopApp(child, state, deps, timing);
@@ -432,10 +518,10 @@ export async function runSmoke(opts, deps) {
   return finish(exitCode, reason);
 }
 
-/** Run `cmd` with a time limit; never throws: `{ code, error? }`. */
-function runCommand(cmd, args, { timeoutMs }) {
+/** Run `cmd` with a time limit (and `env`, else this process's); never throws: `{ code, error? }`. */
+function runCommand(cmd, args, { timeoutMs, env }) {
   return new Promise((resolve) => {
-    execFile(cmd, args, { timeout: timeoutMs, windowsHide: true }, (err) => {
+    execFile(cmd, args, { timeout: timeoutMs, windowsHide: true, ...(env ? { env } : {}) }, (err) => {
       if (!err) resolve({ code: 0 });
       else if (err.code === 'ENOENT') resolve({ code: null, error: 'not installed' });
       else if (err.killed) resolve({ code: null, error: 'timed out' });

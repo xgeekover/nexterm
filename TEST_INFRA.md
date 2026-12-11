@@ -2005,14 +2005,34 @@ built app with `NEXTERM_PERF_SCENARIOS=S7` and `NEXTERM_PERF_REPEAT=1`. Then
 Timings and `cpuError` do not count. `node tests/smoke/checkReport.js
 <report.json>` checks one report by hand. The script's other branches (no
 report within the time limit, the app exiting first, a report still being
-written, the stop) are covered by `tests/adversarial/smoke_report.test.js`
-(SR-*) with an injected spawn, clock and file system.
+written, the stop, the screenshot default, the off-CI refusals and their
+opt-in) are covered by `tests/adversarial/smoke_report.test.js` (SR-*) with
+an injected spawn, clock and file system.
 
 **The smoke check by hand.** Use a build with an identifier of its own, as for any measuring run, so the
 app's settings, WebView storage and session files are not a real install's.
-On macOS the script reads the identifier from the bundle and refuses
-`com.nexterm.ide` unless `CI` is set. Also give the app a throwaway `HOME`,
-so that:
+Off CI (`CI` unset, empty, `0` or `false`) the script refuses to start an
+app whose data could be a real install's. It exits 1 with a one-line reason
+in `smoke-result.json`, and nothing is started:
+- **the real identifier**, `com.nexterm.ide` in any letter case, which it
+  reads on macOS from the bundle's `Contents/Info.plist`;
+- **on macOS, an executable outside a .app bundle**, such as the bare
+  `src-tauri/target/release/nexterm`: nothing beside it names its
+  identifier, so pass the `.app`;
+- **any app whose identifier cannot be read**: a bundle whose Info.plist has
+  no `CFBundleIdentifier`, and every Linux and Windows executable. Tauri
+  compiles the identifier into the executable there, and no file beside it
+  (as Info.plist is on macOS) names it.
+
+`--allow-unknown-identifier` lets the last two through and never the first.
+Give it only for a build you made with an identifier of its own (as below),
+which the script cannot see. **Never give it for a build of
+`com.nexterm.ide`**, and a plain `tauri build` or `cargo build` is one: that
+run would use the real install's settings, WebView storage and sessions. On
+Linux and Windows a run by hand therefore always needs the flag, and keeping
+it off real data rests on the `--config` identifier of the build.
+
+Also give the app a throwaway `HOME`, so that:
 - the shell it starts reads none of your dotfiles;
 - the typed `echo ready` lines do not land in your shell history.
 
@@ -2022,12 +2042,14 @@ npx tauri build --bundles app --config src-tauri/tauri.sidecar.conf.json \
 home=$(mktemp -d /tmp/nxs.XXXXXX)      # short on purpose, see below
 env -u ZDOTDIR HOME="$home" node tests/smoke/smoke.js \
   --app src-tauri/target/release/bundle/macos/NexTerm.app \
-  --out /tmp/nexterm-smoke --no-screenshot
+  --out /tmp/nexterm-smoke
 ```
 
 - **The sidecar overlay** puts `nexterm-cli` beside the app, and S7 needs it
   there.
-- **`--no-screenshot`** keeps a failure from capturing your desktop.
+- **No screenshot off CI.** A failure captures your desktop only when you
+  pass `--screenshot`. On CI a failure takes one unless `--no-screenshot` is
+  given.
 - **No `defaults write`** for App Nap is needed: the smoke check ignores
   timings.
 - **Keep that `HOME` short.** On macOS the control socket is
@@ -2314,6 +2336,17 @@ Then it stops the process it started, and nothing else.
     not tried.
   - **Windows** starts NexTerm.exe from `target/release`. S7 types into
     the default shell and quotes for it (perfRunner's `shellKindFor`).
+- **What `CI` changes.** GitHub sets `CI=true` on every runner, and the
+  smoke steps pass no switch of their own. With `CI` set:
+  - the script makes no identifier check. A runner is fresh and has no
+    one's data, so CI starts the build of `com.nexterm.ide` on macOS and
+    the bare executables on Linux and Windows;
+  - a failure takes a screenshot (`--no-screenshot` would turn that off).
+  
+  Off CI the same command refuses all three builds: the real identifier,
+  and executables whose identifier cannot be read, unless
+  `--allow-unknown-identifier` is given. It also takes no screenshot unless
+  `--screenshot` is given (*Performance mode*, "The smoke check by hand").
 - **What is kept:** each platform uploads `$RUNNER_TEMP/smoke` as the
   artifact `smoke-<platform>`, with `if: always()` and kept 7 days:
   - `app.log`, the app's stdout and stderr;
@@ -2321,7 +2354,8 @@ Then it stops the process it started, and nothing else.
   - `smoke-result.json`, with the verdict, the reason, the problems, how the
     app was stopped and the `NEXTERM_PERF*` values;
   - `screenshot.png` (Linux: `.png` or `.xwd`) when the check failed and a
-    screenshot tool was there.
+    screenshot tool was there. On Windows, PowerShell gets the file's path
+    through the `NEXTERM_SMOKE_PNG` variable, not inside its command.
   
   The name is never `nexterm-*`. The release job downloads every artifact
   that matches `nexterm-*` and publishes what it finds, so a smoke artifact

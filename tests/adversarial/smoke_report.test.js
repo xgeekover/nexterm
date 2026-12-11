@@ -16,14 +16,18 @@
  * - SR-20..39: smoke.js's runSmoke with spawn, the clock, the file system,
  *   signals and commands injected, so the timeout and the early exit run in
  *   milliseconds and no app, screenshot or kill ever reaches this machine.
- * - SR-40..43: both command lines (usage, a missing app, a report file).
- *   Nothing is started: the app path does not exist.
+ *   SR-32 is the screenshot (on CI only by default, the PowerShell path in a
+ *   variable); SR-33 and SR-37..39 are the off-CI refusals (the real
+ *   identifier, a bare macOS binary, an unknown identifier) and the opt-in.
+ * - SR-40..43: both command lines (usage, a missing app, a report file, an
+ *   app refused off CI). Nothing is started: the app path does not exist, or
+ *   is an empty file the script refuses before starting anything.
  * - SR-90..91: the report's shape as perfRunner.js writes it, and the
  *   variables as perf.rs reads them, so a rename there fails here.
  */
 import { EventEmitter } from 'node:events';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -32,7 +36,10 @@ import { checkReport, formatProblems, CONTROL_CALLS, KINDS, REPORT_VERSION } fro
 import {
   DEFAULTS,
   REAL_IDENTIFIER,
+  SCREENSHOT_PATH_VAR,
   UsageError,
+  localRefusal,
+  macBundleOf,
   parseArgs,
   perfEnv,
   plistString,
@@ -131,9 +138,13 @@ const MAC_APP = '/build/NexTerm.app';
 const MAC_EXE = '/build/NexTerm.app/Contents/MacOS/nexterm';
 const OUT = '/work/smoke-out';
 const TOOLS = '/repo/tests/perf';
+/** An Info.plist; `identifier` null leaves CFBundleIdentifier out. */
 const plist = (identifier) =>
   `<?xml version="1.0"?><plist version="1.0"><dict>\n<key>CFBundleExecutable</key>\n<string>nexterm</string>\n` +
-  `<key>CFBundleIdentifier</key>\n<string>${identifier}</string>\n</dict></plist>`;
+  (identifier === null ? '' : `<key>CFBundleIdentifier</key>\n<string>${identifier}</string>\n`) +
+  '</dict></plist>';
+/** A macOS executable outside a bundle, as cargo leaves it. */
+const BARE_MAC_EXE = '/repo/src-tauri/target/release/nexterm';
 
 /**
  * `world({ platform, env, onTick, onSignal, spawnError, run })`:
@@ -153,6 +164,8 @@ function world({ platform = 'darwin', env = {}, identifier = 'com.nexterm.ide.sm
     child: null,
     groupSignals: [],
     commands: [],
+    /** What each command in `commands` was given besides its arguments (timeoutMs, env). */
+    commandOptions: [],
     logs: [],
     put: (name, text) => files.set(p.join(OUT, name), text),
   };
@@ -185,8 +198,9 @@ function world({ platform = 'darwin', env = {}, identifier = 'com.nexterm.ide.sm
       deliver(name);
       return true;
     },
-    run: async (cmd, args) => {
+    run: async (cmd, args, options) => {
       w.commands.push([cmd, ...args].join(' '));
+      w.commandOptions.push(options);
       if (cmd === 'taskkill' && !run) {
         deliver(args.includes('/F') ? 'SIGKILL' : 'SIGTERM');
         return { code: 0 };
@@ -212,7 +226,7 @@ function world({ platform = 'darwin', env = {}, identifier = 'com.nexterm.ide.sm
 const smoke = (w, opts = {}) =>
   runSmoke({ app: MAC_APP, out: OUT, tools: TOOLS, timeoutS: 240, screenshot: true, cwd: '/repo', ...opts }, w.deps);
 
-const resultFile = (w) => JSON.parse(w.files.get(path.posix.join(OUT, 'smoke-result.json')));
+const resultFile = (w, out = OUT) => JSON.parse(w.files.get((w.platform === 'win32' ? path.win32 : path.posix).join(out, 'smoke-result.json')));
 
 // ---------------------------------------------------------------------------
 
@@ -322,13 +336,28 @@ describe('Smoke check: checkReport.js and smoke.js (T-20261207-212239-e15b)', ()
 
   // ---- smoke.js: the command line and the environment ---------------------
 
-  test('SR-20: arguments: --app and --out required, --timeout in seconds above 0, defaults', () => {
+  test('SR-20: arguments: --app and --out required, --timeout in seconds above 0, defaults, the screenshot switches and the opt-in', () => {
     const opts = parseArgs(['--app', 'A', '--out', 'O']);
     assert.strictEqual(opts.timeoutS, 240);
-    assert.strictEqual(opts.screenshot, true);
+    assert.strictEqual(opts.screenshot, null, 'no switch: runSmoke decides (on CI only)');
+    assert.strictEqual(opts.allowUnknownIdentifier, false, 'the opt-in is off unless given');
     assert.ok(opts.tools.replace(/\\/g, '/').endsWith('/tests/perf'), opts.tools);
     assert.strictEqual(parseArgs(['--app', 'A', '--out', 'O', '--timeout', '30', '--no-screenshot', '--tools', 'T']).timeoutS, 30);
-    for (const bad of [[], ['--app', 'A'], ['--out', 'O'], ['--app', 'A', '--out', 'O', '--timeout', '0'], ['--app', 'A', '--out', 'O', '--timeout', 'x'], ['--app', '--out', 'O'], ['--app', 'A', '--out', 'O', '--bogus']]) {
+    assert.strictEqual(parseArgs(['--app', 'A', '--out', 'O', '--screenshot']).screenshot, true);
+    assert.strictEqual(parseArgs(['--app', 'A', '--out', 'O', '--no-screenshot']).screenshot, false);
+    assert.strictEqual(parseArgs(['--app', 'A', '--out', 'O', '--screenshot', '--no-screenshot']).screenshot, false, 'the last one wins');
+    assert.strictEqual(parseArgs(['--app', 'A', '--out', 'O', '--no-screenshot', '--screenshot']).screenshot, true, 'the last one wins');
+    assert.strictEqual(parseArgs(['--app', 'A', '--out', 'O', '--allow-unknown-identifier']).allowUnknownIdentifier, true);
+    for (const bad of [
+      [],
+      ['--app', 'A'],
+      ['--out', 'O'],
+      ['--app', 'A', '--out', 'O', '--timeout', '0'],
+      ['--app', 'A', '--out', 'O', '--timeout', 'x'],
+      ['--app', '--out', 'O'],
+      ['--app', 'A', '--out', 'O', '--bogus'],
+      ['--app', 'A', '--out', 'O', '--allow-unknown'],
+    ]) {
       assert.throws(() => parseArgs(bad), UsageError, bad.join(' '));
     }
   });
@@ -483,6 +512,8 @@ describe('Smoke check: checkReport.js and smoke.js (T-20261207-212239-e15b)', ()
     const out = 'C:\\work\\smoke out';
     const w = world({
       platform: 'win32',
+      // As on the CI runner: off CI a Windows executable is refused (SR-38).
+      env: { CI: 'true' },
       onTick: (t, x) => t === 3000 && x.files.set(path.win32.join(out, 'report-7.json'), JSON.stringify(goodReport())),
       // WM_CLOSE held by the app's quit question; /F works.
       run: (cmd, args, x) => {
@@ -502,15 +533,62 @@ describe('Smoke check: checkReport.js and smoke.js (T-20261207-212239-e15b)', ()
     assert.ok(w.files.has(path.win32.join(out, 'smoke-result.json')) && w.files.has(path.win32.join(out, 'app.log')));
   });
 
-  test('SR-32: screenshots: one tool per platform, X11 only with a DISPLAY, a missing tool does not fail the run differently', async () => {
+  test('SR-32: screenshots: on CI only by default, --screenshot / --no-screenshot force it; one tool per platform, X11 only with a DISPLAY; PowerShell gets the path in a variable, not in its command', async () => {
+    // The default follows CI, through the real command line's option.
+    const cases = [
+      { env: {}, args: [], taken: false, says: 'no screenshot (off CI one is taken only with --screenshot)' },
+      { env: { CI: 'false' }, args: [], taken: false, says: 'no screenshot (off CI one is taken only with --screenshot)' },
+      { env: { CI: 'true' }, args: [], taken: true },
+      { env: {}, args: ['--screenshot'], taken: true },
+      { env: { CI: 'true' }, args: ['--no-screenshot'], taken: false, says: 'no screenshot (--no-screenshot)' },
+    ];
+    for (const { env, args, taken, says } of cases) {
+      const label = `CI=${env.CI ?? '(unset)'} ${args.join(' ') || '(no switch)'}`;
+      const w = world({ env });
+      const result = await smoke(w, { timeoutS: 5, screenshot: parseArgs(['--app', MAC_APP, '--out', OUT, ...args]).screenshot });
+      assert.strictEqual(result.exitCode, 1, label);
+      assert.deepStrictEqual(w.commands, taken ? [`screencapture -x ${OUT}/screenshot.png`] : [], `${label}: a screenshot should ${taken ? '' : 'not '}be taken`);
+      assert.deepStrictEqual(result.screenshot, taken ? { tool: 'screencapture', file: `${OUT}/screenshot.png` } : null, label);
+      if (says) assert.ok(w.logs.includes(`smoke: ${says}`), `${label}: ${w.logs.join(' | ')}`);
+    }
+
     assert.deepStrictEqual(screenshotCommands('darwin', '/o').map((c) => c.cmd), ['screencapture']);
     assert.deepStrictEqual(screenshotCommands('linux', '/o', { DISPLAY: ':99' }).map((c) => c.cmd), ['import', 'xwd']);
     assert.deepStrictEqual(screenshotCommands('linux', '/o', {}), []);
-    const win = screenshotCommands('win32', "C:\\it's");
-    assert.strictEqual(win[0].cmd, 'powershell.exe');
-    assert.ok(win[0].args.at(-1).includes("'C:\\it''s\\screenshot.png'"), 'the path quoted for PowerShell');
+    // ' and PowerShell's other single quotes (U+2018..U+201B) in the folder name.
+    const tricky = "C:\\it's \u2018a\u2019 \u201Ab\u201B";
+    const png = path.win32.join(tricky, 'screenshot.png');
+    const [win] = screenshotCommands('win32', tricky);
+    assert.strictEqual(win.cmd, 'powershell.exe');
+    assert.deepStrictEqual(win.env, { [SCREENSHOT_PATH_VAR]: png }, 'the path goes in through the environment');
+    const command = win.args.at(-1);
+    for (const piece of [tricky, 'screenshot.png', "it''s", '\u2018', '\u2019', '\u201A', '\u201B']) {
+      assert.ok(!command.includes(piece), `the -Command text holds "${piece}": ${command}`);
+    }
+    assert.ok(command.includes(`$bmp.Save($env:${SCREENSHOT_PATH_VAR}, `), command);
+    assert.strictEqual(screenshotCommands('win32', 'D:\\other')[0].args.at(-1), command, 'the same command text whatever the path');
 
-    const w = world({ platform: 'linux', env: { DISPLAY: ':99' }, run: () => ({ code: null, error: 'not installed' }) });
+    // A run on Windows hands PowerShell its own environment plus the path.
+    const ww = world({
+      platform: 'win32',
+      env: { CI: 'true', SystemRoot: 'C:\\Windows' },
+      run: (cmd, args, x) => {
+        if (cmd !== 'taskkill') return { code: 1, error: 'exit code 1' };
+        x.child.exit(1);
+        return { code: 0 };
+      },
+    });
+    const exe = 'C:\\b\\nexterm.exe';
+    ww.files.set(exe, '');
+    await runSmoke({ app: exe, out: tricky, tools: TOOLS, timeoutS: 5, cwd: 'C:\\repo' }, ww.deps);
+    const shot = ww.commands.findIndex((c) => c.startsWith('powershell.exe'));
+    assert.ok(shot >= 0, ww.commands.join(' | '));
+    assert.ok(!ww.commands[shot].includes(png), 'no path in the PowerShell command line');
+    assert.strictEqual(ww.commandOptions[shot].env[SCREENSHOT_PATH_VAR], png);
+    assert.strictEqual(ww.commandOptions[shot].env.SystemRoot, 'C:\\Windows', 'and the script\'s own environment');
+    assert.strictEqual(ww.commandOptions[shot].env.CI, 'true');
+
+    const w = world({ platform: 'linux', env: { CI: 'true', DISPLAY: ':99' }, run: () => ({ code: null, error: 'not installed' }) });
     w.files.set('/build/nexterm', '');
     const result = await runSmoke({ app: '/build/nexterm', out: OUT, tools: TOOLS, timeoutS: 5, screenshot: true, cwd: '/repo' }, w.deps);
     assert.strictEqual(result.exitCode, 1);
@@ -520,18 +598,39 @@ describe('Smoke check: checkReport.js and smoke.js (T-20261207-212239-e15b)', ()
     assert.strictEqual(result.identifier, null, 'no identifier outside a macOS bundle');
   });
 
-  test('SR-33: the real identifier is refused off CI, before anything starts; on CI it runs', async () => {
+  test('SR-33: the real identifier is refused off CI (any letter case, opt-in or not), before anything starts; on CI it runs; com.nexterm.ide.smoke runs off CI', async () => {
     const local = world({ identifier: REAL_IDENTIFIER });
     const refused = await smoke(local);
     assert.strictEqual(refused.exitCode, 1);
     assert.ok(refused.reason.includes(`real identifier ${REAL_IDENTIFIER}`), refused.reason);
     assert.strictEqual(local.spawned, null, 'nothing was started');
+    assert.ok(!local.files.has(`${OUT}/app.log`), 'not even app.log was opened');
+    assert.strictEqual(resultFile(local).reason, refused.reason);
+
+    // The opt-in is for an identifier that cannot be read, never for the real one; macOS's
+    // default file system does not tell letter cases apart, so neither does the check.
+    for (const [identifier, allowUnknownIdentifier] of [[REAL_IDENTIFIER, true], ['COM.NEXTERM.IDE', false], ['com.NexTerm.ide', true]]) {
+      const w = world({ identifier });
+      const result = await smoke(w, { allowUnknownIdentifier });
+      assert.strictEqual(result.exitCode, 1, `${identifier} ${allowUnknownIdentifier}`);
+      assert.ok(result.reason.includes(`real identifier ${REAL_IDENTIFIER}`) && result.reason.includes('--allow-unknown-identifier does not change this'), result.reason);
+      assert.strictEqual(w.spawned, null, `${identifier}: nothing was started`);
+    }
 
     const ci = world({ identifier: REAL_IDENTIFIER, env: { CI: 'true' }, onTick: (t, x) => t === 3000 && x.put('report-8.json', JSON.stringify(goodReport())) });
-    assert.strictEqual((await smoke(ci)).exitCode, 0);
+    const onCi = await smoke(ci);
+    assert.strictEqual(onCi.exitCode, 0, onCi.reason);
+    assert.strictEqual(onCi.ci, true);
     const falseCi = world({ identifier: REAL_IDENTIFIER, env: { CI: 'false' } });
     assert.strictEqual((await smoke(falseCi)).exitCode, 1);
     assert.strictEqual(falseCi.spawned, null);
+
+    const own = world({ identifier: 'com.nexterm.ide.smoke', onTick: (t, x) => t === 3000 && x.put('report-9.json', JSON.stringify(goodReport())) });
+    const ran = await smoke(own);
+    assert.strictEqual(ran.exitCode, 0, ran.reason);
+    assert.deepStrictEqual({ ci: ran.ci, identifier: ran.identifier, optIn: ran.allowUnknownIdentifier }, { ci: false, identifier: 'com.nexterm.ide.smoke', optIn: false });
+    assert.strictEqual(own.spawned.cmd, MAC_EXE);
+    assert.strictEqual(localRefusal({ exe: MAC_EXE, identifier: 'com.nexterm.ide.smoke' }, { platform: 'darwin' }), null);
   });
 
   test('SR-34: an app that cannot be started fails with why, and nothing is signalled or captured', async () => {
@@ -561,6 +660,85 @@ describe('Smoke check: checkReport.js and smoke.js (T-20261207-212239-e15b)', ()
     assert.strictEqual(result.reason, 'interrupted');
     assert.deepStrictEqual(w.groupSignals, ['4242:SIGTERM']);
     assert.deepStrictEqual(w.commands, [], 'no screenshot for an interruption');
+  });
+
+  /** runSmoke on `app` with nothing to answer; the result and the world. */
+  const runOn = async ({ platform, app, env = {}, identifier, allowUnknownIdentifier, report = false }) => {
+    const out = platform === 'win32' ? 'C:\\work\\smoke-out' : OUT;
+    const p = platform === 'win32' ? path.win32 : path.posix;
+    const w = world({ platform, env, identifier, onTick: (t, x) => report && t === 3000 && x.files.set(p.join(out, 'report-10.json'), JSON.stringify(goodReport())) });
+    w.files.set(app, '');
+    const result = await smoke(w, { app, out, allowUnknownIdentifier, screenshot: false });
+    return { w, result, out };
+  };
+  /** Refused off CI: exit 1, the reason on one line in smoke-result.json, nothing started, no app.log. */
+  const assertRefused = ({ w, result, out = OUT }, says) => {
+    assert.strictEqual(result.exitCode, 1, result.reason);
+    for (const text of says) assert.ok(result.reason.includes(text), `"${result.reason}" does not say "${text}"`);
+    assert.ok(!result.reason.includes('\n'), 'one line');
+    assert.strictEqual(w.spawned, null, 'nothing was started');
+    assert.ok(![...w.files.keys()].some((f) => f.endsWith('app.log')), 'not even app.log was opened');
+    assert.deepStrictEqual(w.groupSignals, []);
+    assert.deepStrictEqual(w.commands, []);
+    const saved = resultFile(w, out);
+    assert.deepStrictEqual({ ok: saved.ok, exitCode: saved.exitCode, reason: saved.reason, ci: saved.ci }, { ok: false, exitCode: 1, reason: result.reason, ci: false });
+  };
+
+  test('SR-37: macOS off CI: an executable outside a .app bundle (the bare target/release/nexterm) is refused before anything starts; on CI it runs', async () => {
+    assert.strictEqual(macBundleOf(MAC_EXE), MAC_APP);
+    assert.strictEqual(macBundleOf(BARE_MAC_EXE), null);
+    assert.strictEqual(macBundleOf('/build/NexTerm.app/nexterm'), null, 'beside a bundle is not inside one');
+    for (const env of [{}, { CI: '' }, { CI: '0' }, { CI: 'false' }]) {
+      const refused = await runOn({ platform: 'darwin', app: BARE_MAC_EXE, env });
+      assertRefused(refused, [`${BARE_MAC_EXE} is not inside a .app bundle`, 'identifier cannot be read', `real ${REAL_IDENTIFIER}`, 'pass the .app', '--allow-unknown-identifier']);
+      assert.strictEqual(refused.result.identifier, null);
+    }
+    const beside = await runOn({ platform: 'darwin', app: '/build/NexTerm.app/nexterm' });
+    assertRefused(beside, ['is not inside a .app bundle']);
+
+    const ci = await runOn({ platform: 'darwin', app: BARE_MAC_EXE, env: { CI: 'true' }, report: true });
+    assert.strictEqual(ci.result.exitCode, 0, ci.result.reason);
+    assert.strictEqual(ci.w.spawned.cmd, BARE_MAC_EXE, 'CI is unchanged: it starts');
+  });
+
+  test('SR-38: off CI an app whose identifier cannot be read is refused: Linux, Windows, a bundle without CFBundleIdentifier; on CI each runs', async () => {
+    const cases = [
+      { platform: 'linux', app: '/repo/src-tauri/target/release/nexterm', says: ['a Linux or Windows executable names none'] },
+      { platform: 'win32', app: 'C:\\repo\\src-tauri\\target\\release\\nexterm.exe', says: ['a Linux or Windows executable names none'] },
+      { platform: 'darwin', app: MAC_EXE, identifier: null, says: ['Contents/Info.plist names no CFBundleIdentifier'] },
+    ];
+    for (const { platform, app, identifier, says } of cases) {
+      const refused = await runOn({ platform, app, identifier });
+      assertRefused(refused, [`the identifier of ${app} cannot be read`, `real ${REAL_IDENTIFIER}`, '--allow-unknown-identifier', 'run on CI', ...says]);
+      const ci = await runOn({ platform, app, identifier, env: { CI: 'true' }, report: true });
+      assert.strictEqual(ci.result.exitCode, 0, `${platform} on CI: ${ci.result.reason}`);
+      assert.strictEqual(ci.w.spawned.cmd, app);
+      assert.ok(!ci.w.logs.some((l) => l.includes('--allow-unknown-identifier')), 'CI needs no opt-in and logs none');
+    }
+    // The .app given as a folder, its plist without the key: the same refusal.
+    const folder = world({ identifier: null });
+    assertRefused({ w: folder, result: await smoke(folder) }, [`the identifier of ${MAC_EXE} cannot be read`]);
+  });
+
+  test('SR-39: --allow-unknown-identifier lets an unknown identifier through off CI, says so, and is recorded', async () => {
+    const cases = [
+      { platform: 'darwin', app: BARE_MAC_EXE },
+      { platform: 'darwin', app: MAC_EXE, identifier: null },
+      { platform: 'linux', app: '/repo/src-tauri/target/release/nexterm' },
+      { platform: 'win32', app: 'C:\\repo\\src-tauri\\target\\release\\nexterm.exe' },
+    ];
+    for (const { platform, app, identifier } of cases) {
+      const { w, result } = await runOn({ platform, app, identifier, allowUnknownIdentifier: true, report: true });
+      assert.strictEqual(result.exitCode, 0, `${platform} ${app}: ${result.reason}`);
+      assert.strictEqual(w.spawned.cmd, app);
+      assert.deepStrictEqual({ ci: result.ci, identifier: result.identifier, optIn: result.allowUnknownIdentifier }, { ci: false, identifier: null, optIn: true });
+      assert.strictEqual(resultFile(w, platform === 'win32' ? 'C:\\work\\smoke-out' : OUT).allowUnknownIdentifier, true, 'smoke-result.json shows the opt-in was used');
+      assert.ok(w.logs.some((l) => l.startsWith('smoke: --allow-unknown-identifier: starting') && l.includes(`must not be a build of ${REAL_IDENTIFIER}`)), w.logs.join(' | '));
+    }
+    // A known identifier of its own needs no opt-in and logs none.
+    const own = await runOn({ platform: 'darwin', app: MAC_EXE, report: true });
+    assert.strictEqual(own.result.exitCode, 0, own.result.reason);
+    assert.ok(!own.w.logs.some((l) => l.includes('--allow-unknown-identifier')));
   });
 
   // ---- the command lines ---------------------------------------------------
@@ -606,6 +784,29 @@ describe('Smoke check: checkReport.js and smoke.js (T-20261207-212239-e15b)', ()
       assert.strictEqual(missing.status, 1);
       assert.ok(missing.stdout.includes('cannot read it'), missing.stdout);
       assert.strictEqual(spawnSync(process.execPath, [CHECK_CLI], { encoding: 'utf8' }).status, 2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('SR-43: smoke.js off CI: an executable whose identifier cannot be read is refused with exit 1 and one line in smoke-result.json; nothing is started', () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'nexterm-smoke-test-'));
+    try {
+      // An empty file, not an app: on macOS it is outside a bundle, elsewhere no identifier can be read.
+      const app = path.join(dir, process.platform === 'win32' ? 'nexterm.exe' : 'nexterm');
+      writeFileSync(app, '');
+      const out = path.join(dir, 'out');
+      const env = { ...process.env };
+      for (const key of Object.keys(env)) if (key.toUpperCase() === 'CI') delete env[key];
+      const ran = spawnSync(process.execPath, [SMOKE_CLI, '--app', app, '--out', out], { encoding: 'utf8', env });
+      assert.strictEqual(ran.status, 1, ran.stdout + ran.stderr);
+      assert.ok(ran.stdout.includes('smoke: FAIL') && ran.stdout.includes('--allow-unknown-identifier'), ran.stdout);
+      const saved = JSON.parse(readFileSync(path.join(out, 'smoke-result.json'), 'utf8'));
+      assert.deepStrictEqual({ ok: saved.ok, exitCode: saved.exitCode, ci: saved.ci, optIn: saved.allowUnknownIdentifier }, { ok: false, exitCode: 1, ci: false, optIn: false });
+      assert.ok(!saved.reason.includes('\n'), 'one line');
+      assert.ok(saved.reason.includes(process.platform === 'darwin' ? 'is not inside a .app bundle' : 'cannot be read'), saved.reason);
+      assert.ok(!existsSync(path.join(out, 'app.log')), 'nothing was started: no app.log');
+      assert.strictEqual(saved.env, null, 'no environment was put together for an app');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
