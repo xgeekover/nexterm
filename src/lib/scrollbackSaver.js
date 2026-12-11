@@ -16,7 +16,7 @@
  *     line — 55 full saves a minute at one line every 1.1 s (review, round 2);
  *   - and never later than 10 s after its first unsaved change
  *     (SAVE_MAX_WAIT_MS), however busy — the shape of the layout's own
- *     write-behind (`schedulePersist` in terminalStore.js): a plain debounce
+ *     write-behind (`schedulePersist` in terminalPersistence.js): a plain debounce
  *     is starved by exactly the terminals worth saving, the ones that never
  *     stop printing.
  *

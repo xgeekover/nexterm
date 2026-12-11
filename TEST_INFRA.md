@@ -194,6 +194,53 @@ The suites share one process and one set of module singletons, so:
 - **Do not `import()` a store from inside a test body.** You get a different
   module instance from the one the app is using, with an empty state, and the
   test then measures nothing.
+- **`terminal_store_surface.test.js`** (TSS-*) pins `src/stores/terminalStore.js`
+  as the facade of its sibling modules (`src/stores/terminal*.js`): its export
+  names and types, the state keys in order with their types, no sibling
+  reaching the facade through its imports, and only the store importing a
+  sibling. Moving store code never edits it.
+
+### Where the terminal store's code lives (T-20261211-174713-c8f9)
+
+`src/stores/terminalStore.js` is a facade over four sibling modules in
+`src/stores/`. The code in them was moved byte for byte, so nothing behaves
+differently:
+
+- **`terminalLayout.js`**: the layout model — id counters, the editor bridge
+  and waiting editor leaves, tree helpers, selectors and `settle`.
+- **`terminalPersistence.js`**: the storage keys, `schedulePersist` and
+  `flushPersist`, and saving, loading and migrating the layout.
+- **`terminalGroupActions.js`**: `createGroupActions` and
+  `createSavedGroupActions` — group, navigation and saved group/workspace
+  actions (two factories, so the state keys keep their order around
+  `renameRequest`..`takeRenameRequest`).
+- **`terminalPaneActions.js`**: `createPaneActions` — split, pane and drag
+  actions (`splitPane`..`moveTabInStrip`).
+- **`terminalStore.js` keeps** `useTerminalStore` and its closures, the typing
+  wait, agents and resume, `writeRaw`/`restartShell`, listeners and bootstrap,
+  spawning and focus, notifications and attention, the editor-leaf actions
+  (they assign `editorWaitTimer`), the tail subscriptions, and every export.
+
+The rules, all pinned by `terminal_store_surface.test.js`:
+
+- **Facade.** Only `src/stores/terminal*.js` import a sibling (TSS-04);
+  everything else imports `terminalStore.js`, which re-exports the moved public
+  names (TSS-01) and spreads each factory where its actions were (TSS-02). The
+  path-based `terminalStore` stubs in palette_mounted, agent_history_palette,
+  project_commands_dialog_mounted and explorer_row_menu rely on this.
+- **No cycle.** No sibling imports `terminalStore.js` (TSS-03); the store's
+  closures reach a factory through its `ctx` argument.
+- **A `let` is assigned only in its own module.** Siblings read `editorBridge`
+  as a live binding, and `renameRequests` and `editorWaitTimer` stay in the
+  store because the store assigns them.
+
+Source pins read the file the code lives in: the nine pins of
+program_notifications, pty_output_bus, control_dispatcher, find_and_zoom,
+attention, secret_input, prompt_marks, tab_names and batch_job_reply read
+`terminalStore.js`, whose pinned code did not move; RC-06 in
+reopen_closed_terminal reads `buildPersistedPayload` in `terminalPersistence.js`.
+DC and DCS scan every file in `src/`, so a new module is covered without a
+change; a DCS row names the file its console site is in.
 
 ### WebGL renderers: the rule, the engine model and the built app
 

@@ -284,6 +284,8 @@ import './diagnostics_console_sites.test.js';
 import './ci_workflow.test.js';
 // The smoke check (T-20261207-212239-e15b): checkReport.js's verdict on an S7 performance report, every failure kind by name; smoke.js with spawn, clock and signals injected — the timeout, the early exit, the stop of its own process (group) only, Windows' taskkill (SR-*).
 import './smoke_report.test.js';
+// The terminal store's surface, pinned before its split (T-20261211-174713-c8f9, P1): terminalStore.js's export names and types, the state keys in order with their types, no sibling src/stores/terminal*.js module reaching the facade, and only the store importing a sibling (TSS-*).
+import './terminal_store_surface.test.js';
 
 async function run() {
   console.log('====================================================');

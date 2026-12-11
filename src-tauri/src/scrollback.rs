@@ -126,7 +126,7 @@ const INSTANCE_LOCK: &str = ".scrollback.lock";
 pub const ANOTHER_INSTANCE: &str =
     "Another NexTerm is using the saved scrollback; this one saves and restores none until it is started again";
 
-/// What every tab id starts with (src/stores/terminalStore.js, `makeTabId`).
+/// What every tab id starts with (src/stores/terminalLayout.js, `makeTabId`).
 const ID_PREFIX: &str = "tab-term-";
 
 /// The most digits a tab id has after its prefix: a counter that would need
@@ -1499,7 +1499,17 @@ mod tests {
         };
         refused_everything("while the other runs");
 
-        // The other quits.
+        // The other quits, and its lock with it: let go of first, and not by
+        // the drop alone. A flock belongs to the open file, and a process
+        // another test starts meanwhile (the pty tests: fork, then
+        // portable-pty's pre_exec, then exec) holds a copy of every one of
+        // this process's descriptors until it execs. Only closing ours would
+        // leave the lock with that copy for as long as the child takes to get
+        // there, which under the whole crate's load was once past the look
+        // below. An unlock ends it for every copy at once. The look stays
+        // exact: had this one taken the lock, it would hold it through an open
+        // of its own, which nothing here lets go of.
+        other.unlock().unwrap();
         drop(other);
         refused_everything("after the other quit");
         let now_free = lock_file_in(&base);

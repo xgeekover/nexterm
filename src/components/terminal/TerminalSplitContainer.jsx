@@ -546,7 +546,7 @@ export function commitOpenRename(doc = document, flush = flushSync) {
 }
 
 /** Collects every pane of one group's tree, in DOM order. Mirrors
- * terminalStore.js's own `collectLeaves`, kept local here since this
+ * terminalLayout.js's own `collectLeaves`, kept local here since this
  * component only ever needs read-only traversal. */
 function collectPanes(node, acc = []) {
   if (!node) return acc;

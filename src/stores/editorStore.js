@@ -1144,7 +1144,7 @@ function flushSessionWrite() {
 
 /**
  * Debounced write-behind with a ceiling, as the terminals' layout has (see
- * `schedulePersist` in terminalStore.js): typing changes `tabs` with every
+ * `schedulePersist` in terminalPersistence.js): typing changes `tabs` with every
  * key, but only a change to what is open reaches here.
  *
  * Another folder's session still waiting is written first rather than
@@ -2581,7 +2581,7 @@ export const useEditorStore = create((set, get) => ({
    * Drag & drop a file tab onto a tab strip: reorder it within its own leaf,
    * or insert it into another leaf where it was dropped. `index` is a gap in
    * the target strip as drawn when the drop happens (see `moveToSlot` in
-   * terminalStore.js). A drop that asks for what is already there changes
+   * terminalLayout.js). A drop that asks for what is already there changes
    * nothing.
    */
   moveEditorTabInStrip: (tabId, targetPaneId, index) => {
