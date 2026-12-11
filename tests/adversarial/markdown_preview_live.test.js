@@ -812,10 +812,20 @@ describe('Markdown preview: an image changed on disk, or a folder above it (revi
     const ui = await loadPreview();
     await onPage(async (p) => {
       await threeImages(ui, p, new Map([[A, 80], [B, 80], [C, 80]]));
+      // a.png's size is held until its own box is on the page, then answered. Answered at once, as it was, the size
+      // and the read come in the same task as the round: where React's scheduler yields first (a slow runner, run 6
+      // on Linux) it draws only the end, and a.png's wait was never written. Now it always is, before anything is read.
+      const answer = ui.bridge.answer;
+      const held = [];
+      ui.bridge.answer = (command, args) =>
+        command === 'fs_file_size' && args.path === A ? new Promise((resolve) => held.push(() => resolve(answer(command, args)))) : answer(command, args);
+      const alphaWaits = () => [...p.document.querySelectorAll('[data-image-placeholder="loading"]')].some((box) => /alpha/.test(box.getAttribute('aria-label') ?? ''));
       const recorder = recordBoxes(p);
       let boxes;
       try {
         ui.emit({ path: A, kind: 'modify' });
+        await until(() => held.length === 1 && alphaWaits(), 'a.png a loading box while its size is out');
+        held[0]();
         await until(() => asked(ui, 'fs_read_image').length === 1 && pictures(p).length === 3, 'a.png read again');
         await letItRun(20);
       } finally {

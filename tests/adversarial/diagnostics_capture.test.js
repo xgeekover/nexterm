@@ -27,6 +27,7 @@
  */
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, test, assert } from '../e2e/harness/testFramework.js';
 import {
   CONSOLE_LIBRARY_ENTRY,
@@ -424,7 +425,9 @@ describe('Diagnostics capture: what the page ring records (AC6)', () => {
         }
       }
     };
-    walk(new URL('.', SRC).pathname);
+    // A file: URL's own path, not its .pathname: on Windows that is /D:/a/…, which
+    // readdirSync read as D:\D:\a\… (run 6).
+    walk(fileURLToPath(SRC));
     assert.deepEqual(others, [], 'installed elsewhere');
   });
 });

@@ -2652,6 +2652,8 @@ mod junction_target_tests {
 #[cfg(test)]
 mod rooted_target_tests {
     use super::*;
+    // Only the Unix end-to-end test below makes a folder.
+    #[cfg(unix)]
     use crate::test_scratch::Scratch;
 
     #[test]
