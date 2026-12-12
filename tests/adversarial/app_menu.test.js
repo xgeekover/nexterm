@@ -1,6 +1,6 @@
 /**
- * The ☰ application menu in the Windows/Linux title row: File, View and
- * Terminal folded into one two-level dropdown. The component only renders;
+ * The ☰ application menu in the Windows/Linux title row: File, View,
+ * Terminal and Help folded into one two-level dropdown. The component only renders;
  * where the keyboard and the pointer go is decided in appMenuNav.js.
  */
 
@@ -89,5 +89,20 @@ describe('Application menu: keyboard and pointer', () => {
       }
     });
     assert.deepEqual(reached, expected);
+  });
+
+  test('APPM-09: the keyboard reaches Help > About NexTerm, the last menu, with no shortcut', () => {
+    const help = MENU_BAR[MENU_BAR.length - 1];
+    assert.equal(help.title, 'Help');
+    assert.deepEqual(
+      help.items.map((i) => [i.id, i.label, i.key, i.shortcut]),
+      [['about', 'About NexTerm', null, '']]
+    );
+    // Down past File, View and Terminal, or Up once, wrapping to the last title.
+    const down = [...Array(MENU_BAR.length - 1).fill('ArrowDown'), 'ArrowRight', 'Enter'];
+    const viaDown = press(MENU_BAR, openMenu(), down);
+    assert.equal(viaDown.run, 'about');
+    assert.deepEqual(viaDown.state, CLOSED);
+    assert.equal(press(MENU_BAR, openMenu(), ['ArrowUp', 'ArrowRight', 'Enter']).run, 'about');
   });
 });

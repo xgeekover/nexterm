@@ -22,8 +22,8 @@ const popupClass =
  *
  * macOS puts menus at the top of the screen, so there the native menu is used
  * and this component is not rendered. Windows and Linux get a frameless window
- * (tauri.windows.conf.json) and this: one ☰ button that opens File, View and
- * Terminal as a two-level dropdown, which leaves the title row to the
+ * (tauri.windows.conf.json) and this: one ☰ button that opens File, View,
+ * Terminal and Help as a two-level dropdown, which leaves the title row to the
  * workspace name and the command centre. Where the keyboard and the pointer
  * go is decided in appMenuNav.js; this only renders it.
  *

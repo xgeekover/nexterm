@@ -458,7 +458,7 @@ fn detached_id(text: &str) -> Option<String> {
     [64, 40].into_iter().find_map(|len| {
         let whole = bytes.len() >= len
             && bytes[..len].iter().all(u8::is_ascii_hexdigit)
-            && bytes.get(len).map_or(true, u8::is_ascii_whitespace);
+            && bytes.get(len).is_none_or(u8::is_ascii_whitespace);
         whole.then(|| text[..SHORT_ID].to_ascii_lowercase())
     })
 }
@@ -718,7 +718,7 @@ mod tests {
         assert_eq!(status.files.len(), 1);
         assert_eq!(status.files[0].path, root().join("src").join("app.js").to_string_lossy());
         assert_eq!(status.files[0].status, GitFileStatus::Modified);
-        assert_eq!(status.files[0].staged, false);
+        assert!(!status.files[0].staged);
     }
 
     #[test]
@@ -729,8 +729,8 @@ mod tests {
             "1 MM N... 100644 100644 100644 aaa bbb both.js",
         ]);
         let status = parse_status(&out, &root());
-        assert_eq!(status.files[0].staged, true, "M. is staged and clean in the tree");
-        assert_eq!(status.files[1].staged, true, "MM is staged AND edited again");
+        assert!(status.files[0].staged, "M. is staged and clean in the tree");
+        assert!(status.files[1].staged, "MM is staged AND edited again");
         // The worktree side wins for the colour: that is the state of the file
         // you would open.
         assert_eq!(status.files[1].status, GitFileStatus::Modified);
@@ -804,11 +804,7 @@ mod tests {
         let joined = join_repo_path(Path::new("/w/proj"), "src/deep/app.js");
         let expected = Path::new("/w/proj").join("src").join("deep").join("app.js");
         assert_eq!(joined, expected.to_string_lossy());
-        assert_eq!(
-            joined.contains(std::path::MAIN_SEPARATOR),
-            true,
-            "nothing was joined natively: {joined}"
-        );
+        assert!(joined.contains(std::path::MAIN_SEPARATOR), "nothing was joined natively: {joined}");
         // Only the part this function joined is checked for the separator.
         // The ROOT here is written `/w/proj`, and on Windows those slashes are
         // left exactly as given — it is the joining that had to change, not
@@ -878,9 +874,11 @@ mod tests {
     /// It is set up by a git that reads none of this machine's configuration,
     /// so a developer's `commit.gpgsign` or hooks path cannot get in the way.
     /// What is under test is run the way the app runs it, through `status_of`.
-    fn scratch_repo(tag: &str) -> Option<PathBuf> {
-        let base = std::env::temp_dir().join(format!("nexterm-git-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
+    ///
+    /// The guard is seen as the repository, `<scratch>/repo`; the whole
+    /// scratch folder is removed when the test ends, a failing one too.
+    fn scratch_repo(tag: &str) -> Option<crate::test_scratch::Scratch> {
+        let base = crate::test_scratch::Scratch::at(format!("nexterm-git-{tag}-{}", std::process::id()));
         let repo = base.join("repo");
         std::fs::create_dir_all(&repo).ok()?;
         let no_config = base.join("empty.gitconfig");
@@ -910,7 +908,7 @@ mod tests {
                 return None;
             }
         }
-        Some(repo)
+        Some(base.seen_as(repo))
     }
 
     /// The status runs in the background — on opening a folder and after every
@@ -1172,14 +1170,12 @@ mod tests {
 mod branch_tests {
     use super::*;
     use std::fs;
+    use crate::test_scratch::Scratch;
 
     /// A folder of its own for one test, canonical: cargo runs tests in
-    /// parallel.
-    fn scratch(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("nexterm-branch-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dunce::canonicalize(&dir).unwrap()
+    /// parallel. Removed when the test ends, a failing one too.
+    fn scratch(tag: &str) -> Scratch {
+        Scratch::canonical(format!("nexterm-branch-{tag}-{}", std::process::id()))
     }
 
     fn s(path: &Path) -> String {

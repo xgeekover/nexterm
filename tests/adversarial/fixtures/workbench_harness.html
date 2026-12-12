@@ -42,6 +42,9 @@
     focused()             where the keyboard is: the pane body (and kind)
                           holding document.activeElement, and whether it is
                           inside Monaco or an xterm (workbench_focus_headless)
+    xtermHasKeyboard(tabId)
+                          whether document.activeElement is that terminal's
+                          own xterm textarea (WF-13)
     written(tabId)        what reached the PTY of a terminal (`pty_write`
                           through the browser mock), as one string
     text(path)            a file's model text
@@ -64,7 +67,10 @@
 
   The app's keyboard layer (useKeybindings) and its command palette are
   mounted beside the workbench, so a chord pressed through CDP runs the
-  command a user's would.
+  command a user's would. The divider focus release (src/lib/separatorFocus.js)
+  is installed on the page's document once, as PanelLayout installs it in the
+  app, so a press on a split divider ends as it does there
+  (workbench_focus_headless WF-13).
 
   Not part of the app's own routes; loaded only by that test, over the vite
   dev server it starts on its own scratch config.
@@ -107,6 +113,7 @@
       const { CommandPalette } = await import('../../../src/components/command/CommandPalette.jsx');
       const { runMenuAction } = await import('../../../src/lib/menuActions.js');
       const { isMac } = await import('../../../src/lib/platform.js');
+      const { installSeparatorFocusRelease } = await import('../../../src/lib/separatorFocus.js');
 
       // Every byte a terminal sends its program, by session: what typing in a
       // focused xterm reaches (workbench_focus_headless.test.js).
@@ -320,6 +327,10 @@
             inXterm: Boolean(el?.closest?.('.xterm')),
           };
         },
+        xtermHasKeyboard(tabId) {
+          const textarea = existingTerminal(tabId)?.textarea ?? null;
+          return textarea != null && document.activeElement === textarea;
+        },
         written(tabId) {
           const sessionId = T.getState().tabs.find((t) => t.id === tabId)?.sessionId;
           return ptyWrites.filter((w) => w.sessionId === sessionId).map((w) => w.data).join('');
@@ -386,6 +397,8 @@
         },
       };
 
+      // As PanelLayout does in the app, for the page's life.
+      installSeparatorFocusRelease(document);
       const root = createRoot(document.getElementById('root'));
       function Keys() {
         useKeybindings();

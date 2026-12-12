@@ -9,7 +9,7 @@
  */
 
 import { describe, test, assert } from '../e2e/harness/testFramework.js';
-import { invoke, listen, isTauri, mockBridge, openInExternalEditor, pathKinds, revealInFileManager, writeClipboardText } from '../../src/lib/ipc.js';
+import { diagnosticsSnapshot, invoke, listen, isTauri, mockBridge, openInExternalEditor, pathKinds, revealInFileManager, writeClipboardText } from '../../src/lib/ipc.js';
 import { readdirSync, readFileSync } from 'node:fs';
 
 /** Run `fn` while the page claims to be inside Tauri, with no runtime behind it. */
@@ -394,5 +394,160 @@ describe('IPC: pty_resource_usage', () => {
     await assert.rejects(() => mockBridge.invoke('pty_resource_usage', { sessionIds: [] }), /missing required key session_ids/);
     await assert.rejects(() => mockBridge.invoke('pty_resource_usage', { session_ids: 'pty-1' }), /invalid type/);
     await assert.rejects(() => mockBridge.invoke('pty_resource_usage', { session_ids: [1] }), /invalid type/);
+  });
+});
+
+// Copy Diagnostics' backend half (src-tauri/src/diagnostics.rs →
+// diagnostics_snapshot, src-tauri/src/commands/diagnostics.rs). The mock
+// answers with the Rust structs' field names, read from the source here, in
+// the kinds serde writes them; the cargo test
+// `diagnostics_snapshot_serialises_with_the_field_names_the_page_reads` pins
+// the same names in the JSON itself. A report built against the mock in the
+// suites then reads the real backend's answer the same way.
+describe('IPC: diagnostics_snapshot', () => {
+  const source = (relative) => readFileSync(new URL(relative, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  /** `[name, type]` of each `pub` field of `pub struct NAME { … }` in diagnostics.rs, in order. */
+  const rustFields = (name) => {
+    const body = source('../../src-tauri/src/diagnostics.rs').match(new RegExp(`^pub struct ${name} \\{\\n([\\s\\S]*?)\\n\\}$`, 'm'));
+    assert.ok(body, `${name} is where it is expected`);
+    return [...body[1].matchAll(/^\s*pub (\w+): ([^,\n]+),$/gm)].map((m) => [m[1], m[2]]);
+  };
+  const sorted = (object) => Object.keys(object).sort();
+  /** Whether `value` is what serde writes for a Rust field of type `type`. */
+  const ofKind = (type, value) => {
+    switch (type) {
+      case 'u64':
+      case 'u32':
+        return Number.isInteger(value) && value >= 0;
+      case 'bool':
+        return typeof value === 'boolean';
+      case 'String':
+      case "&'static str":
+        return typeof value === 'string';
+      case 'Option<String>':
+        return value === null || typeof value === 'string';
+      case 'Vec<String>':
+        return Array.isArray(value) && value.every((v) => typeof v === 'string');
+      case 'Level':
+        return ['error', 'warn', 'info'].includes(value);
+      case 'Vec<Entry>':
+        return Array.isArray(value);
+      case 'OsFacts':
+      case 'MaskMaterial':
+        return value !== null && typeof value === 'object' && !Array.isArray(value);
+      default:
+        throw new Error(`no kind check for the Rust type ${type}`);
+    }
+  };
+
+  test('registered, async, snake_case, taking nothing from the webview, and wrapped by name', () => {
+    const main = source('../../src-tauri/src/main.rs');
+    const handler = main.slice(main.indexOf('generate_handler!['), main.indexOf('])', main.indexOf('generate_handler![')));
+    assert.ok(handler.includes('commands::diagnostics::diagnostics_snapshot,'), 'in generate_handler!');
+    assert.match(main, /^pub mod diagnostics;$/m, 'the ring module is part of the app');
+    assert.match(source('../../src-tauri/src/commands/mod.rs'), /^pub mod diagnostics;$/m);
+    assert.match(
+      source('../../src-tauri/src/commands/diagnostics.rs'),
+      /#\[tauri::command\(async, rename_all = "snake_case"\)\]\npub fn diagnostics_snapshot\(\) -> Result<DiagnosticsSnapshot, String> \{\n\s*Ok\(diagnostics::snapshot\(\)\)\n\}/
+    );
+    assert.match(
+      source('../../src/lib/ipc.js'),
+      /^export function diagnosticsSnapshot\(\) \{\n\s*return invoke\('diagnostics_snapshot'\);\n\}$/m,
+      'the wrapper sends nothing but the command name'
+    );
+  });
+
+  test('inside Tauri, the backend answers or rejects — never the mock\'s invented facts', async () => {
+    await pretendingToBeInTauri(async () => {
+      await assert.rejects(() => diagnosticsSnapshot());
+    });
+  });
+
+  test('the Rust structs hold exactly these fields, and the mock answers with them in serde\'s kinds', async () => {
+    const snapshotFields = rustFields('DiagnosticsSnapshot');
+    const entryFields = rustFields('Entry');
+    const osFields = rustFields('OsFacts');
+    const maskFields = rustFields('MaskMaterial');
+    assert.deepEqual(snapshotFields, [
+      ['entries', 'Vec<Entry>'],
+      ['dropped', 'u64'],
+      ['app_version', 'String'],
+      ['debug_build', 'bool'],
+      ['os', 'OsFacts'],
+      ['webview', 'Option<String>'],
+      ['mask', 'MaskMaterial'],
+    ]);
+    assert.deepEqual(entryFields, [
+      ['seq', 'u64'],
+      ['time_ms', 'u64'],
+      ['level', 'Level'],
+      ['area', "&'static str"],
+      ['message', 'String'],
+      ['repeat', 'u32'],
+    ]);
+    assert.deepEqual(osFields, [
+      ['name', 'String'],
+      ['version', 'String'],
+      ['build', 'Option<String>'],
+      ['arch', 'String'],
+      ['kernel', 'Option<String>'],
+    ]);
+    assert.deepEqual(maskFields, [
+      ['home_dirs', 'Vec<String>'],
+      ['user_names', 'Vec<String>'],
+      ['host_name', 'Option<String>'],
+    ]);
+    assert.match(
+      source('../../src-tauri/src/diagnostics.rs'),
+      /#\[serde\(rename_all = "lowercase"\)\]\npub enum Level \{\n\s*Error,\n\s*Warn,\n\s*Info,\n\}/,
+      'levels are sent as "error", "warn" and "info"'
+    );
+    // A field of a Rust type `ofKind` has no check for throws here, so a new
+    // field cannot slip past the kind checks below unchecked.
+    for (const [, type] of [...snapshotFields, ...entryFields, ...osFields, ...maskFields]) ofKind(type, null);
+
+    const saved = {
+      entries: mockBridge.diagnosticsEntries,
+      dropped: mockBridge.diagnosticsDropped,
+      os: mockBridge.systemInfo.os,
+    };
+    try {
+      mockBridge.diagnosticsEntries = [
+        { seq: 7, time_ms: 1765000000000, level: 'warn', area: 'control', message: 'first problem', repeat: 3, extra: 'not sent' },
+        { seq: 8, time_ms: 1765000000500, level: 'error', area: 'panic', message: 'second problem', repeat: 1 },
+      ];
+      mockBridge.diagnosticsDropped = 5;
+      for (const os of ['macos', 'windows', 'linux']) {
+        mockBridge.systemInfo.os = os;
+        const answer = await diagnosticsSnapshot();
+        const check = (fields, value, what) => {
+          assert.deepEqual(sorted(value), fields.map(([name]) => name).sort(), `${os}: ${what} has the Rust field names, nothing more`);
+          for (const [name, type] of fields) {
+            assert.ok(ofKind(type, value[name]), `${os}: ${what}.${name} is what serde writes for ${type}`);
+          }
+        };
+        check(snapshotFields, answer, 'the snapshot');
+        check(osFields, answer.os, 'os');
+        check(maskFields, answer.mask, 'mask');
+        assert.equal(answer.entries.length, 2);
+        for (const entry of answer.entries) check(entryFields, entry, 'an entry');
+        assert.deepEqual(answer.entries.map((e) => [e.seq, e.message, e.repeat]), [[7, 'first problem', 3], [8, 'second problem', 1]], 'oldest first, as held');
+        assert.equal(answer.dropped, 5);
+        assert.equal(answer.os.kernel !== null, os === 'linux', `${os}: a kernel release on Linux alone`);
+        assert.equal(answer.os.build === null, os === 'linux', `${os}: a build number off Linux`);
+        assert.equal(answer.os.name.startsWith(os === 'macos' ? 'macOS' : os === 'windows' ? 'Windows ' : 'Linux'), true);
+        // A copy: what the caller does with it never changes the backend's ring.
+        answer.entries[0].message = 'changed by the page';
+        assert.equal(mockBridge.diagnosticsEntries[0].message, 'first problem');
+      }
+      mockBridge.diagnosticsEntries = [];
+      mockBridge.diagnosticsDropped = 0;
+      const empty = await diagnosticsSnapshot();
+      assert.deepEqual([empty.entries, empty.dropped], [[], 0], 'a backend that met no problem');
+    } finally {
+      mockBridge.diagnosticsEntries = saved.entries;
+      mockBridge.diagnosticsDropped = saved.dropped;
+      mockBridge.systemInfo.os = saved.os;
+    }
   });
 });

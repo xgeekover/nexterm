@@ -240,8 +240,26 @@ describe('Delete to the Trash: the Explorer and the backend agree', () => {
     assert.match(trash, /context\.set_delete_method\(DeleteMethod::NsFileManager\);/);
 
     const command = read('../../src-tauri/src/commands/fs.rs');
-    assert.match(command, /pub fn fs_delete_path\(\s*state: State<AppState>,\s*path: String,\s*recursive: Option<bool>,\s*trash: Option<bool>,?\s*\)/);
-    assert.match(command, /if trash\.unwrap_or\(false\) \{\s*trash_in\(&state\.workspace, &path, recursive, fs::trash::move_to_bin\)/);
+    // Retargeted in T-20261207-212239-9704 (Q1 = B): fs_delete_path became an
+    // `async fn` that runs its body on the blocking pool, so the signature
+    // reads `pub async fn` with `State<'_, AppState>` and the body works on a
+    // clone of the workspace (`&workspace`) rather than `&state.workspace`.
+    // The same four parameters in the same order, the same flag deciding
+    // between the bin and the permanent delete, and the same mover are
+    // pinned; the attribute (snake_case argument names) and the
+    // spawn_blocking that now holds that branch are pinned on top.
+    // Windows checks the repo out with CRLF endings (no .gitattributes; the
+    // adversarial runner runs on windows-latest), so the line break between
+    // the attribute and the signature is `\r?\n`, and both pins are held
+    // against an LF and a CRLF copy of the file, whichever this checkout has.
+    const deletePins = [
+      /#\[tauri::command\(rename_all = "snake_case"\)\]\r?\npub async fn fs_delete_path\(\s*state: State<'_, AppState>,\s*path: String,\s*recursive: Option<bool>,\s*trash: Option<bool>,?\s*\)/,
+      /tauri::async_runtime::spawn_blocking\(move \|\| \{\s*if trash\.unwrap_or\(false\) \{\s*trash_in\(&workspace, &path, recursive, fs::trash::move_to_bin\)/,
+    ];
+    const lf = command.replace(/\r\n/g, '\n');
+    for (const [ending, text] of [['LF', lf], ['CRLF', lf.replace(/\n/g, '\r\n')]]) {
+      for (const pin of deletePins) assert.match(text, pin, `fs_delete_path pin, ${ending} copy`);
+    }
     const store = read('../../src/stores/editorStore.js');
     assert.ok(store.includes("invoke('fs_delete_path', { path, recursive, trash: Boolean(trash) })"), 'the store sends the flag');
     const cargo = read('../../src-tauri/Cargo.toml');

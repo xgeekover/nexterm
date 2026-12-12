@@ -28,7 +28,8 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import React from 'react';
 // Static, so react-dom is loaded before any page exists. It looks for a DOM
-// once, at load, and finding one reads `navigator`, which Node 20 lacks.
+// once, at load, and the page below is written for what it decides without
+// one (finding one also reads `navigator`, a Node global only since 21).
 import ReactDOM from 'react-dom';
 import ReactDOMClient from 'react-dom/client';
 import { describe, test, beforeEach, assert } from '../e2e/harness/testFramework.js';

@@ -323,6 +323,11 @@ const STAND_INS = {
       return () => {};
     }`,
   commandIndex: `export function commandHistory() { return []; }`,
+  // Copy Diagnostics (T-20261207-212239-a374): the report module the palette
+  // now imports, stood in for — it waits for the backend and loads the
+  // terminal registry, which this bundle cannot (palette_mounted.test.js PM-22
+  // and the e2e TC-PAL-10 to 12 cover it).
+  diagnosticsReport: `export async function copyDiagnosticsAndConfirm() { return { ok: true, problems: 0, message: '' }; }`,
   lucide: lucideStandIn(),
 };
 
@@ -334,6 +339,7 @@ function standInFor(path) {
   if (store) return `${store[1]}Store`;
   if (/\/lib\/ipc\.js$/.test(path)) return 'ipc';
   if (/\/lib\/commandIndex\.js$/.test(path)) return 'commandIndex';
+  if (/\/lib\/diagnosticsReport\.js$/.test(path)) return 'diagnosticsReport';
   return null;
 }
 

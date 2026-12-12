@@ -463,7 +463,7 @@ describe('Reopen Closed Terminal (A5-4)', () => {
     assert.deepEqual(Object.keys(payload.data ?? payload).sort(), ['activeGroupId', 'groups', 'tabs', 'workspaceName']);
 
     // The serializer itself reads nothing of the stack.
-    const source = readFileSync(fileURLToPath(new URL('../../src/stores/terminalStore.js', import.meta.url)), 'utf8').replace(/\r\n/g, '\n');
+    const source = readFileSync(fileURLToPath(new URL('../../src/stores/terminalPersistence.js', import.meta.url)), 'utf8').replace(/\r\n/g, '\n');
     const start = source.indexOf('function buildPersistedPayload(');
     const body = source.slice(start, source.indexOf('\n}\n', start));
     assert.ok(start !== -1 && body.length > 0, 'found the serializer');

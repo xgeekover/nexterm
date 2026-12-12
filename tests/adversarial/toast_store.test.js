@@ -13,13 +13,25 @@
  * with a height, and a ResizeObserver of its own (put back afterwards, TO-99
  * checks). RN-239 (tests/render/runner.js) draws it in the app and reads
  * index.css.
+ *
+ * Taking an error down from the keyboard (follow-up item 2, after v0.40.0):
+ * TO-13 the store's two actions, TO-14 Escape through the keybinding table
+ * with the context useKeybindings builds — its lines for the fields the
+ * 'escape' command reads are pinned, and the palette's own Escape (which
+ * comes first) is played before the window's listener. TO-15 the bell's list
+ * open: its own window listener and the hook's, in both orders, the list
+ * still in the page or already gone. The palette's Dismiss Error Toasts entry
+ * is PM-21 (palette_mounted.test.js).
  */
 import { build } from 'esbuild';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import React from 'react';
+import { readFileSync } from 'node:fs';
 import { describe, test, assert } from '../e2e/harness/testFramework.js';
 import { dispatch, onPage } from './react_page.js';
+import { COMMANDS, DEFAULT_RESOLVED, bellListOpen, dispatchKeydown, dispatchKeydownCapture } from '../../src/lib/keybindings.js';
+import { dialogOnScreen, menuOnScreen } from '../../src/lib/workspaceFocus.js';
 import { MAX_TOASTS, TOAST_MS, resetToasts, setToastTimers, useToastStore } from '../../src/stores/toastStore.js';
 import { useEditorStore } from '../../src/stores/editorStore.js';
 import { useTerminalStore } from '../../src/stores/terminalStore.js';
@@ -147,6 +159,124 @@ function fakeResizeObservers() {
       else delete globalThis.ResizeObserver;
     },
   };
+}
+
+
+// ---- Escape, as the window's listeners take it (TO-14) --------------------------
+
+/** An element as the keybindings ask one: inside the containers named (`closest`). */
+const inside = (...containers) => ({ closest: (selector) => (containers.includes(selector) ? {} : null) });
+
+/** A keydown of Escape on `target`, recording whether it was stopped. */
+function escapeOn(target) {
+  const e = {
+    type: 'keydown',
+    key: 'Escape',
+    code: 'Escape',
+    shiftKey: false,
+    ctrlKey: false,
+    altKey: false,
+    metaKey: false,
+    repeat: false,
+    isComposing: false,
+    target,
+    defaultPrevented: false,
+    stopped: false,
+    preventDefault() {
+      e.defaultPrevented = true;
+    },
+    stopPropagation() {
+      e.stopped = true;
+    },
+  };
+  return e;
+}
+
+/** A document for dialogOnScreen, menuOnScreen and bellListOpen: one shown element when `open`. */
+const docWith = (open) => {
+  const el = { isConnected: true, getClientRects: () => [{}], closest: () => null };
+  return {
+    querySelectorAll: () => (open ? [el] : []),
+    querySelector: () => (open ? el : null),
+  };
+};
+
+/**
+ * The context useKeybindings' `contextFor` builds for `e`: the fields the
+ * 'escape' command and the table read, made the way the hook makes them
+ * (TO-14 pins the hook's lines). `ui` holds what is on screen: the palette as
+ * the hook's listener last saw it, a dialog, a menu.
+ */
+function contextFor(e, ui) {
+  return {
+    bindings: DEFAULT_RESOLVED,
+    isMod: false,
+    isInMonacoEditor: Boolean(e.target?.closest?.('.monaco-editor')),
+    isInTerminal: Boolean(e.target?.closest?.('.xterm')),
+    blockReload: true,
+    isWindows: false,
+    modalOpen: () => false,
+    isDialogOpen: () => dialogOnScreen(docWith(ui.dialog)),
+    isMenuOpen: () => menuOnScreen(docWith(ui.menu)),
+    isBellListOpen: () => bellListOpen(docWith(ui.bell)),
+    defaultPrevented: Boolean(e.defaultPrevented),
+    dismissNewestErrorToast: () => useToastStore.getState().dismissNewestError(),
+    isCommandPaletteOpen: ui.palette,
+    setCommandPaletteOpen: (open) => {
+      ui.palette = open;
+      ui.paletteClosed += 1;
+    },
+  };
+}
+
+/**
+ * Escape pressed on `target`: the hook's capture listener, then `onTheWay`
+ * (the handler of the field that has focus, which React runs below the
+ * window), then the hook's bubble listener — each with a context made for
+ * that moment, as the hook makes one per listener call.
+ */
+function pressEscape(target, ui, onTheWay = null) {
+  const e = escapeOn(target);
+  const captured = dispatchKeydownCapture(e, contextFor(e, ui));
+  if (e.stopped) return { e, captured, fired: undefined };
+  onTheWay?.(e);
+  if (e.stopped) return { e, captured, fired: undefined };
+  return { e, captured, fired: dispatchKeydown(e, contextFor(e, ui)) };
+}
+
+const screen = (extra = {}) => ({ palette: false, dialog: false, menu: false, bell: false, paletteClosed: 0, bellClosed: 0, ...extra });
+
+/**
+ * The bell's list's own keydown listener on the window (NotificationCenter.jsx
+ * `onKey`, TO-15 pins its lines): on Escape it takes the key, and closes the
+ * list. `setOpen(false)` is a discrete update, which React 18 commits in a
+ * microtask, and a real keypress runs microtasks between one listener and the
+ * next — so with `goneAtOnce` the list is already out of the page when the
+ * next listener asks; without, it is still there.
+ */
+const bellListener = (ui, goneAtOnce) => (e) => {
+  if (e.key !== 'Escape') return;
+  e.preventDefault();
+  ui.bellClosed += 1;
+  if (goneAtOnce) ui.bell = false;
+};
+
+/**
+ * Escape on `target` with the window's two bubble listeners in `order`: the
+ * hook's ('hook') and the bell list's ('bell'). Which runs first is the order
+ * they were added in: the list adds its own as it opens, and the hook adds
+ * its own again whenever what it reads changes (the palette opening, another
+ * editor tab), so either can come first. The hook's capture listener first.
+ */
+function pressEscapeWithBell(target, ui, order, goneAtOnce) {
+  const e = escapeOn(target);
+  dispatchKeydownCapture(e, contextFor(e, ui));
+  let fired;
+  for (const who of order) {
+    if (who === 'hook') fired = dispatchKeydown(e, contextFor(e, ui));
+    else if (ui.bell) bellListener(ui, goneAtOnce)(e);
+  }
+  return { e, fired };
 }
 
 const store = () => useToastStore.getState();
@@ -510,6 +640,214 @@ describe('Toasts (bundle 3, U6)', () => {
       assert.deepEqual(toastPlacement(2, 2, height), { offset: 'right-[824px]', lift: 0 }, `no notice height (${String(height)}): beside, never over`);
     }
   });
+
+  test('TO-13: dismissNewestError takes down the newest error and nothing else, and says whether it did; dismissAllErrors takes down every error and keeps the confirmations, their timers running', cleanly(() => {
+    const time = onFakeTime();
+    const confirm = store().show({ text: 'Path copied' });
+    const a = store().show({ kind: 'error', text: 'A failed' });
+    store().show({ kind: 'error', text: 'B failed' });
+    assert.equal(time.live, 1, "the confirmation's timer");
+    assert.equal(store().dismissNewestError(), true);
+    assert.deepEqual(store().toasts.map((t) => t.id), [confirm, a], 'only B, the newest error, went');
+    assert.equal(time.live, 1, "the confirmation's timer is left running");
+    assert.deepEqual(time.cleared, [], 'and never cleared');
+    assert.equal(store().dismissNewestError(), true);
+    assert.deepEqual(texts(), ['Path copied'], 'then A');
+    const before = store().toasts;
+    assert.equal(store().dismissNewestError(), false, 'only a confirmation up');
+    assert.ok(store().toasts === before, 'nothing was set');
+    assert.equal(time.live, 1);
+    // The newest error, not the newest toast: a confirmation after it stays.
+    store().show({ kind: 'error', text: 'C failed' });
+    store().show({ text: 'Saved' });
+    assert.equal(store().dismissNewestError(), true);
+    assert.deepEqual(texts(), ['Path copied', 'Saved']);
+    time.advance(TOAST_MS);
+    assert.deepEqual(store().toasts, [], 'both confirmations still went at their time');
+    assert.equal(store().dismissNewestError(), false, 'nothing up');
+
+    // Every error at once (the palette's Dismiss Error Toasts).
+    store().show({ kind: 'error', text: 'D failed' });
+    store().show({ text: 'Copied' });
+    store().show({ kind: 'error', text: 'E failed' });
+    assert.equal(store().dismissAllErrors(), 2);
+    assert.deepEqual(texts(), ['Copied'], 'the confirmation kept');
+    assert.equal(time.live, 1, 'its timer running');
+    const kept = store().toasts;
+    assert.equal(store().dismissAllErrors(), 0, 'no error up');
+    assert.ok(store().toasts === kept, 'nothing was set');
+    time.advance(TOAST_MS);
+    assert.deepEqual(store().toasts, [], 'and it went at its time');
+    assert.equal(time.live, 0);
+  }));
+
+  test('TO-14: Escape through the keybinding table takes down the newest error outside a terminal — not from a terminal, not over the palette (which closes instead, its own Escape first), a dialog or a menu, and not once another handler took the key; never preventDefault-ed by the command', cleanly(() => {
+    onFakeTime();
+    const errors = () => store().toasts.filter((t) => t.kind === 'error').map((t) => t.text);
+    store().show({ text: 'Path copied' });
+    store().show({ kind: 'error', text: 'A failed' });
+    store().show({ kind: 'error', text: 'B failed' });
+
+    // From a terminal: neither listener takes it, and the error stays.
+    for (const target of [inside('.xterm'), inside('.xterm', '[data-pane-body]')]) {
+      const { e, captured } = pressEscape(target, screen());
+      assert.equal(captured, null, 'not claimed over a terminal');
+      assert.equal(e.defaultPrevented, false);
+      assert.equal(e.stopped, false, 'the terminal keeps its Escape');
+      assert.deepEqual(errors(), ['A failed', 'B failed'], 'Escape from a terminal takes nothing down');
+    }
+
+    // The palette open: it closes, and the error stays — whether the window's
+    // listener still sees it open or already closed by the palette's own
+    // Escape, which comes first and takes the key (CommandPalette.jsx).
+    const paletteField = (closedBeforeTheWindow) => (e) => {
+      e.preventDefault();
+      if (closedBeforeTheWindow) ui.palette = false;
+    };
+    let ui = screen({ palette: true });
+    let pressed = pressEscape(inside(), ui);
+    assert.equal(pressed.fired, 'escape');
+    assert.equal(ui.paletteClosed, 1, 'the palette closes');
+    assert.deepEqual(errors(), ['A failed', 'B failed'], 'and nothing else happens');
+    for (const closedBeforeTheWindow of [false, true]) {
+      ui = screen({ palette: true });
+      pressed = pressEscape(inside(), ui, paletteField(closedBeforeTheWindow));
+      assert.equal(ui.palette, false, 'closed');
+      assert.deepEqual(errors(), ['A failed', 'B failed'], `the palette's Escape takes no toast down (${closedBeforeTheWindow ? 'its state already closed' : 'the listener still sees it open'})`);
+    }
+
+    // A dialog or a menu on screen: it is theirs.
+    for (const extra of [{ dialog: true }, { menu: true }]) {
+      pressed = pressEscape(inside(), screen(extra));
+      assert.equal(pressed.fired, 'escape');
+      assert.equal(pressed.e.defaultPrevented, false);
+      assert.deepEqual(errors(), ['A failed', 'B failed'], JSON.stringify(extra));
+    }
+
+    // Another handler took it first (a field's own Escape).
+    pressed = pressEscape(inside(), screen(), (e) => e.preventDefault());
+    assert.deepEqual(errors(), ['A failed', 'B failed'], 'already default-prevented');
+
+    // Nothing else on screen: the newest error goes, one per press, and the
+    // key is not swallowed — outside any pane, and in the editor.
+    pressed = pressEscape(inside(), screen());
+    assert.equal(pressed.captured, null);
+    assert.equal(pressed.fired, 'escape');
+    assert.equal(pressed.e.defaultPrevented, false, 'never preventDefault-ed by the escape command');
+    assert.deepEqual(errors(), ['A failed'], 'B, the newest, went');
+    pressed = pressEscape(inside('.monaco-editor'), screen());
+    assert.equal(pressed.e.defaultPrevented, false);
+    assert.deepEqual(errors(), [], 'then A, from the editor');
+    pressed = pressEscape(inside(), screen());
+    assert.deepEqual(texts(), ['Path copied'], 'a confirmation is never taken down by Escape');
+
+    // The command stays what it was: not configurable, not preventDefault-ed,
+    // never claimed over a terminal.
+    assert.equal(COMMANDS.escape.configurable, false);
+    assert.equal(COMMANDS.escape.preventDefault, false);
+    assert.equal(Boolean(COMMANDS.escape.overTerminal), false);
+
+    // The hook builds the context these cases use.
+    const hook = readFileSync(new URL('../../src/hooks/useKeybindings.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+    const at = hook.indexOf('const contextFor = (e) => ({');
+    const ctx = hook.slice(at, hook.indexOf('\n    });', at));
+    assert.match(ctx, /^\s+isInTerminal: Boolean\(e\.target\?\.closest\?\.\('\.xterm'\)\),$/m);
+    assert.match(ctx, /^\s+isInMonacoEditor: Boolean\(e\.target\?\.closest\?\.\('\.monaco-editor'\)\),$/m);
+    assert.match(ctx, /^\s+isDialogOpen: \(\) => dialogOnScreen\(\),$/m);
+    assert.match(ctx, /^\s+isMenuOpen: \(\) => menuOnScreen\(\),$/m);
+    assert.match(ctx, /^\s+defaultPrevented: Boolean\(e\.defaultPrevented\),$/m);
+    assert.match(ctx, /^\s+dismissNewestErrorToast: \(\) => useToastStore\.getState\(\)\.dismissNewestError\(\),$/m);
+    assert.match(ctx, /^\s+isCommandPaletteOpen,$/m);
+    assert.match(hook, /import \{ useToastStore \} from '\.\.\/stores\/toastStore\.js';/);
+    assert.match(hook, /const handleKeyDown = \(e\) => \{\n\s+if \(switcherOwnsKey\(e\)\) return;\n\s+dispatchKeydown\(e, contextFor\(e\)\);/);
+    assert.match(hook, /window\.addEventListener\('keydown', handleKeyDown\);/, 'the bubble phase, after the fields');
+    // And the palette's own Escape takes the key before the window sees it.
+    const palette = readFileSync(new URL('../../src/components/command/CommandPalette.jsx', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+    assert.match(palette, /\} else if \(e\.key === 'Escape'\) \{\n\s+e\.preventDefault\(\);\n\s+close\(\);/);
+  }));
+
+  test('TO-15: Escape with the bell\'s list open closes the list and takes no toast down, whichever window listener runs first and whether the list is still in the page then or already gone; the next Escape, the list closed, takes the newest error', cleanly(() => {
+    onFakeTime();
+    const errors = () => store().toasts.filter((t) => t.kind === 'error').map((t) => t.text);
+    store().show({ text: 'Path copied' });
+    store().show({ kind: 'error', text: 'A failed' });
+    store().show({ kind: 'error', text: 'B failed' });
+
+    const orders = [['hook', 'bell'], ['bell', 'hook']];
+    for (const order of orders) {
+      for (const goneAtOnce of [false, true]) {
+        for (const target of [inside(), inside('.monaco-editor'), inside('[data-bell-list]')]) {
+          const ui = screen({ bell: true });
+          const { e, fired } = pressEscapeWithBell(target, ui, order, goneAtOnce);
+          const how = `${order.join(' then ')}, the list ${goneAtOnce ? 'gone at once' : 'still in the page'}`;
+          assert.equal(fired, 'escape', `the table still answers Escape (${how})`);
+          assert.equal(ui.bellClosed, 1, `the list closes, once (${how})`);
+          assert.equal(e.defaultPrevented, true, `the list took the key (${how})`);
+          assert.equal(e.stopped, false, `nobody stops it (${how})`);
+          assert.equal(ui.paletteClosed, 0);
+          assert.deepEqual(errors(), ['A failed', 'B failed'], `the Escape that closes the list takes no error down (${how})`);
+        }
+      }
+    }
+
+    // The list closed: the next Escape is nobody else's, and the newest
+    // error goes, as TO-14 has it — in either order, the list's listener gone
+    // with the list.
+    for (const [order, left] of [[orders[0], ['A failed']], [orders[1], []]]) {
+      const ui = screen({ bell: false });
+      const { e, fired } = pressEscapeWithBell(inside(), ui, order, true);
+      assert.equal(fired, 'escape');
+      assert.equal(ui.bellClosed, 0);
+      assert.equal(e.defaultPrevented, false, 'never preventDefault-ed by the escape command');
+      assert.deepEqual(errors(), left, `the list closed, the newest error went (${order.join(' then ')})`);
+    }
+    assert.deepEqual(texts(), ['Path copied'], 'a confirmation is never taken down by Escape');
+
+    // Each check alone holds: the list in the page with nobody having taken
+    // the key (the hook first), and the key taken with the list gone (the
+    // list first, React's commit in between).
+    store().show({ kind: 'error', text: 'C failed' });
+    const ctxOnly = (bell, prevented) => {
+      const e = escapeOn(inside());
+      if (prevented) e.preventDefault();
+      dispatchKeydown(e, contextFor(e, screen({ bell })));
+    };
+    ctxOnly(true, false);
+    assert.deepEqual(errors(), ['C failed'], 'the list in the page holds Escape off the toasts');
+    ctxOnly(false, true);
+    assert.deepEqual(errors(), ['C failed'], 'the list having taken the key holds Escape off the toasts');
+    ctxOnly(false, false);
+    assert.deepEqual(errors(), [], 'neither: the error goes');
+
+    // bellListOpen: the list in the page, seen or not, and nothing to ask.
+    assert.equal(bellListOpen(docWith(true)), true);
+    assert.equal(bellListOpen(docWith(false)), false);
+    assert.equal(bellListOpen(null), false);
+    assert.equal(bellListOpen(undefined), false, 'no page (this suite has no document)');
+    let asked = null;
+    bellListOpen({ querySelector: (selector) => ((asked = selector), null) });
+    assert.equal(asked, '[data-bell-list]');
+    // And dialogOnScreen and menuOnScreen still do not count it (attention
+    // AT pins the jump past it): only Escape asks.
+    // (`closest` is asked with a list of selectors; the list is in it.)
+    const listEl = { isConnected: true, getClientRects: () => [{}], closest: (s) => (s.split(',').map((x) => x.trim()).includes('[data-bell-list]') ? {} : null) };
+    assert.equal(dialogOnScreen({ querySelectorAll: () => [listEl] }), false);
+    assert.equal(dialogOnScreen({ querySelectorAll: () => [{ ...listEl, closest: () => null }] }), true, 'the fake counts a dialog that is not the list');
+
+    // The lines these cases stand in for.
+    const hook = readFileSync(new URL('../../src/hooks/useKeybindings.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+    const at = hook.indexOf('const contextFor = (e) => ({');
+    const ctx = hook.slice(at, hook.indexOf('\n    });', at));
+    assert.match(ctx, /^\s+isBellListOpen: \(\) => bellListOpen\(\),$/m);
+    // bellListOpen lives in keybindings.js beside the 'escape' command, so
+    // workspaceFocus.js and the hook's import from it stay as v0.40.0 had
+    // them (attention AT-65 pins that line). The whole import line, as before.
+    assert.match(hook, /import \{ bellListOpen, dispatchKeydown, dispatchKeydownCapture \} from '\.\.\/lib\/keybindings\.js';/);
+    const center = readFileSync(new URL('../../src/components/layout/NotificationCenter.jsx', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+    assert.match(center, /const onKey = \(e\) => \{\n\s+if \(e\.key !== 'Escape'\) return;\n(?:\s+\/\/.*\n)*\s+e\.preventDefault\(\);\n\s+const back = escapeFocusTarget\(/, 'the list takes the key before it closes');
+    assert.match(center, /window\.addEventListener\('keydown', onKey\);/, 'on the window, in the bubble phase, as the hook\'s');
+    assert.match(center, /\sdata-bell-list=""\n/, 'the list says what it is');
+  }));
 
   test('TO-99: teardown — no toast, no timer, the global timers back, the store as it started', cleanly(() => {
     const time = onFakeTime();

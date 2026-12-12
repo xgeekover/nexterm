@@ -124,6 +124,20 @@ describe('Command palette: where the keyboard goes when it closes', () => {
     assert.equal(focusAfterPalette(null), 'opener', 'closed without a choice');
   });
 
+  test('PR-16: About NexTerm is one palette command that opens a dialog (T-20261211-234110-9232, AC7)', () => {
+    const about = paletteCommands().filter((c) => c.id === 'cmd-about');
+    assert.equal(about.length, 1, 'exactly one entry');
+    assert.deepEqual(
+      { type: about[0].type, command: about[0].command, title: about[0].title, opensDialog: about[0].opensDialog },
+      { type: 'command', command: 'about', title: 'About NexTerm', opensDialog: true }
+    );
+    assert.equal(paletteCommands().filter((c) => c.command === 'about').length, 1, 'one row runs about');
+    assert.equal(focusAfterPalette(about[0]), 'dialog', 'the dialog takes the keyboard');
+    assert.ok(!about[0].hint, 'no chord to advertise');
+    const found = buildPaletteGroups({ fileTree: [], query: 'about', mode: 'all' }).find((g) => g.label === 'commands')?.items ?? [];
+    assert.equal(found[0]?.id, 'cmd-about', 'typing "about" finds it first');
+  });
+
   test('PR-12: what had the keyboard has it back while it is on the page — not the page itself, and not a button', () => {
     const body = { tagName: 'BODY' };
     const terminal = { tagName: 'TEXTAREA' };

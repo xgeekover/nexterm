@@ -19,9 +19,12 @@ import { useEditorStore } from '../../src/stores/editorStore.js';
 const MENU_RS = readFileSync(fileURLToPath(new URL('../../src-tauri/src/menu.rs', import.meta.url)), 'utf8');
 const ACTIONS_JS = readFileSync(fileURLToPath(new URL('../../src/lib/menuActions.js', import.meta.url)), 'utf8');
 
-/** Ids the Rust menu declares, from `custom(...)` / `terminal_safe(...)`. */
+/**
+ * Ids the Rust menu declares, from `custom(...)`, `terminal_safe(...)`,
+ * `per_platform(...)` and `menu_only(...)` (the items with no shortcut).
+ */
 const rustIds = new Set(
-  [...MENU_RS.matchAll(/(?:custom|terminal_safe|per_platform)\("([a-z-]+)"/g)].map((m) => m[1])
+  [...MENU_RS.matchAll(/(?:custom|terminal_safe|per_platform|menu_only)\("([a-z-]+)"/g)].map((m) => m[1])
 );
 
 /** Ids `runMenuAction` actually answers. */
@@ -35,6 +38,9 @@ const barIds = MENU_BAR.flatMap((menu) => menu.items.filter((i) => i.id).map((i)
 describe('Native and in-app menus describe the same commands', () => {
   test('the Rust menu declares ids and they are all handled', () => {
     assert.equal(rustIds.size > 0, true, 'no ids parsed out of menu.rs — the regex has drifted');
+    // About NexTerm is built with `menu_only`; a regex that misses that helper
+    // would leave its id out of every parity check below.
+    assert.equal(rustIds.has('about'), true, 'menu_only(...) ids are not parsed out of menu.rs');
     const unhandled = [...rustIds].filter((id) => !handledIds.has(id));
     assert.deepEqual(unhandled, [], `menu.rs items nothing answers: ${unhandled.join(', ')}`);
   });
@@ -108,6 +114,7 @@ const ACTION_OF = {
   'command-history': 'settings.setCommandPaletteOpen(true,history)',
   'clear-terminal': 'terminal.clearTerminal()',
   'close-window': 'window.close()',
+  about: 'settings.setAboutOpen(true)',
 };
 
 /**

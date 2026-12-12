@@ -178,11 +178,9 @@ mod tests {
 
     /// A folder of this test's own, in the spelling the watcher reports
     /// (macOS reports `/private/var/…` for a temp directory under `/var`).
-    fn temp_folder(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("nexterm-watch-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dunce::canonicalize(&dir).unwrap()
+    /// Removed when the test ends, a failing one too.
+    fn temp_folder(tag: &str) -> crate::test_scratch::Scratch {
+        crate::test_scratch::Scratch::canonical(format!("nexterm-watch-{tag}-{}", std::process::id()))
     }
 
     /// Wait for a change to a path ending in `name`.

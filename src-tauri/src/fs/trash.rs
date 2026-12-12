@@ -596,11 +596,9 @@ pub mod recycle_bin {
             assert!(takes(&unread).is_err());
         }
 
-        fn scratch(tag: &str) -> PathBuf {
-            let dir = std::env::temp_dir().join(format!("nexterm-bin-size-{tag}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&dir);
-            fs::create_dir_all(&dir).unwrap();
-            dir
+        /// Removed when the test ends, a failing one too.
+        fn scratch(tag: &str) -> crate::test_scratch::Scratch {
+            crate::test_scratch::Scratch::new(format!("nexterm-bin-size-{tag}-{}", std::process::id()))
         }
 
         #[test]
@@ -973,12 +971,10 @@ mod tests {
         assert_eq!(LINKS_GO_TO_BIN, cfg!(target_os = "macos"));
     }
 
+    /// Removed when the test ends, a failing one too.
     #[cfg(unix)]
-    fn scratch(tag: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("nexterm-trash-entry-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
+    fn scratch(tag: &str) -> crate::test_scratch::Scratch {
+        crate::test_scratch::Scratch::new(format!("nexterm-trash-entry-{tag}-{}", std::process::id()))
     }
 
     /// Review B2 and the second review's N2: on Windows and Linux a link is

@@ -337,22 +337,20 @@ pub fn root_of(root: Option<PathBuf>) -> Result<PathBuf, String> {
 mod tests {
     use super::*;
     use std::fs;
+    use crate::test_scratch::Scratch;
 
     /// A directory of this test's own.
     ///
     /// `cargo test` runs these in parallel and they all used one name keyed on
     /// the process id, so each one's `remove_dir_all` deleted whichever other
     /// test was mid-walk — the failure moved between cases on every run, which
-    /// is what a shared fixture looks like from the outside.
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir()
-            .join(format!("nexterm-search-{}-{}", std::process::id(), name));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
+    /// is what a shared fixture looks like from the outside. Removed when
+    /// the test ends, a failing one too.
+    fn scratch(name: &str) -> Scratch {
+        Scratch::new(format!("nexterm-search-{}-{}", std::process::id(), name))
     }
 
-    fn fixture(name: &str) -> PathBuf {
+    fn fixture(name: &str) -> Scratch {
         let dir = scratch(name);
         fs::create_dir_all(dir.join("src")).unwrap();
         fs::create_dir_all(dir.join("node_modules/pkg")).unwrap();
@@ -591,7 +589,9 @@ mod tests {
     fn links_are_listed_only_when_they_lead_to_a_file_inside() {
         use std::os::unix::fs::symlink;
         // Canonical, as the open folder always is (`Workspace::set_root`).
-        let dir = dunce::canonicalize(scratch("list-links")).unwrap();
+        let made = scratch("list-links");
+        let canonical = dunce::canonicalize(made.path()).unwrap();
+        let dir = made.seen_as(canonical);
         let outside = scratch("list-links-outside");
         fs::write(outside.join("secret.txt"), "").unwrap();
         fs::create_dir_all(dir.join("src")).unwrap();
@@ -656,7 +656,9 @@ mod tests {
     #[test]
     fn search_never_reads_through_a_link_that_leads_out() {
         use std::os::unix::fs::symlink;
-        let dir = dunce::canonicalize(scratch("search-link-out")).unwrap();
+        let made = scratch("search-link-out");
+        let canonical = dunce::canonicalize(made.path()).unwrap();
+        let dir = made.seen_as(canonical);
         let outside = scratch("search-link-out-outside");
         fs::write(outside.join("credentials"), "TOKEN=hunter2\n").unwrap();
         symlink(outside.join("credentials"), dir.join("notes.txt")).unwrap();
@@ -682,7 +684,9 @@ mod tests {
     #[test]
     fn a_link_to_another_machine_is_never_listed_or_searched() {
         use std::os::unix::fs::symlink;
-        let dir = dunce::canonicalize(scratch("list-link-off-machine")).unwrap();
+        let made = scratch("list-link-off-machine");
+        let canonical = dunce::canonicalize(made.path()).unwrap();
+        let dir = made.seen_as(canonical);
         fs::write(dir.join("real.md"), "TOKEN in the folder\n").unwrap();
         let spelled = format!("/{}", dir.join("real.md").display());
         assert!(spelled.starts_with("//"), "premise: spelled as a network path");

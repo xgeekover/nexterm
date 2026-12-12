@@ -12,7 +12,7 @@
  *
  * Typing into a field is not something it does by default. react-dom is
  * loaded before any page exists (it reads `navigator` when it finds a DOM,
- * which Node 20 lacks), so it takes text input to be IE's and listens for
+ * a Node global only since 21), so it takes text input to be IE's and listens for
  * that, through `attachEvent`. An input here has no `type`, so React leaves
  * it alone. A case that types opts in (`onPage(fn, { typing: true })`): its
  * page's inputs say they are 'text' and have `attachEvent`, and `p.type`

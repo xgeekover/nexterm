@@ -9,7 +9,7 @@ import { imageDataUri } from '../../lib/imagePreview.js';
 import { hyperlinkTitle, openExternal } from '../../lib/openExternal.js';
 import { basename, isInside, samePath } from '../../lib/paths.js';
 import { displayText } from '../../lib/projectCommands.js';
-import { MARKDOWN_MAX_IMAGES, createImageReads, hastPastElements, mapImageReads, markdownTooLargeText, planImageLoads } from '../../lib/markdownPreview.js';
+import { createImageReads, hastPastElements, imagePathsToSize, mapImageReads, markdownTooLargeText, planImageLoads } from '../../lib/markdownPreview.js';
 import { createMarkdownRenderer } from '../../lib/markdownRenderClient.js';
 
 /*
@@ -39,7 +39,13 @@ import { createMarkdownRenderer } from '../../lib/markdownRenderClient.js';
  *        `fs_read_image` read — at most 4 reads at once, counted across
  *        every round of the preview, and never two of one path
  *        (`createImageReads`), within the document's count and byte limits
- *        (`planImageLoads`). Anything
+ *        (`planImageLoads`). Sizes are asked for the images that may still
+ *        be shown (`imagePathsToSize`): one whose size refuses it — none,
+ *        too large, past the bytes left — makes room for the next, whose
+ *        size the same round then asks, up to MARKDOWN_MAX_SIZE_ASKS paths.
+ *        An image past those is a 'count' box, never a box waiting for a
+ *        size nobody asked (follow-up item 3 after v0.40.0: the 51st image
+ *        stayed 'loading' when one of the first 50 had no size). Anything
  *        else, a remote image above all, is a dimmed box naming its
  *        address, and nothing is fetched. What was read is kept, by path,
  *        for as long as the preview is mounted (`newImageCache`): a new
@@ -239,8 +245,9 @@ async function readImageUri(path) {
  * made) and `failed` (the paths whose read failed). `recheck` holds the
  * paths whose size is to be asked again, a folder above them having
  * changed (`forgetChangedImages`): what was read of them stays until the
- * answer says otherwise (`learnSizes`). Only the paths of the document
- * drawn last are kept (`keepImagesOf`), and of those only the pictures its
+ * answer says otherwise (`learnSizes`). Only the paths whose size the
+ * document drawn last asks (`imagePathsToSize`) are kept when a round
+ * starts (`keepImagesOf`), and of those only the pictures its
  * last full plan reads (`keepPlanned`), so it never holds more than the
  * images one document draws. `planReads` holds the paths that plan reads,
  * and `capped` the paths it left out for the caps, with the reason.
@@ -249,12 +256,6 @@ async function readImageUri(path) {
  */
 export function newImageCache(read = readImageUri) {
   return { sizes: new Map(), uris: new Map(), failed: new Set(), recheck: new Set(), capped: new Map(), planReads: new Set(), reads: createImageReads(read) };
-}
-
-/** The distinct local paths the images `list` load, the first MARKDOWN_MAX_IMAGES: the ones whose size is asked. */
-function imagePathsOf(list) {
-  const paths = list.filter((image) => image?.kind === 'load' && typeof image.path === 'string').map((image) => image.path);
-  return [...new Set(paths)].slice(0, MARKDOWN_MAX_IMAGES);
 }
 
 /** What `cache` holds for no path in `paths` goes. */
@@ -268,11 +269,24 @@ function keepImagesOf(cache, paths) {
   for (const path of [...cache.planReads]) if (!kept.has(path)) cache.planReads.delete(path);
 }
 
-/** The plan `planImageLoads` makes for the images `list` from the sizes `cache` knows of `paths`. */
+/**
+ * The plan `planImageLoads` makes for the images `list` from the sizes
+ * `cache` knows of `paths`, the paths whose size is asked
+ * (`imagePathsToSize`). A 'load' image whose path is not one of them is a
+ * 'count' box: past MARKDOWN_MAX_IMAGES, or past MARKDOWN_MAX_SIZE_ASKS
+ * paths. Its size is never asked, so it never waits for one as a loading
+ * box. The plan reads none of them either way: they have no size in it.
+ */
 function planFrom(cache, list, paths) {
+  const sized = new Set(paths);
   const sizes = new Map();
-  for (const path of paths) if (Number.isFinite(cache.sizes.get(path))) sizes.set(path, cache.sizes.get(path));
-  return planImageLoads(list, sizes);
+  for (const path of sized) if (Number.isFinite(cache.sizes.get(path))) sizes.set(path, cache.sizes.get(path));
+  const plan = planImageLoads(list, sizes);
+  const images = plan.images.map((image, i) => {
+    const source = list[i];
+    return source?.kind === 'load' && !sized.has(source.path) ? { kind: 'placeholder', reason: 'count', address: source.address ?? '' } : image;
+  });
+  return { ...plan, images };
 }
 
 /**
@@ -373,12 +387,14 @@ export function learnSizes(cache, paths, answers) {
  * 50 MB — is never read, and turns into its box then. An image the last
  * full plan left out for the caps (`capped`) keeps that box, and its
  * reason, while the size of an image before it is still to come: it does
- * not turn into a loading box and back (reviewer B2 F5).
+ * not turn into a loading box and back (reviewer B2 F5). Only an image
+ * whose size is asked (`imagePathsToSize`) waits: one past those is a
+ * 'count' box (`planFrom`).
  */
 export function imageViewFrom(cache, result) {
   if (result?.status !== 'ok') return NO_IMAGES;
   const list = Array.isArray(result.images) ? result.images : [];
-  const paths = imagePathsOf(list);
+  const paths = imagePathsToSize(list, cache.sizes);
   if (paths.length === 0) return NO_IMAGES;
   const plan = planFrom(cache, list, paths);
   let sizeToCome = false;
@@ -649,12 +665,14 @@ export function MarkdownPreview({ tab, text = tab?.text }) {
   // made the preview forget or size again. The reads go through the cache's
   // `reads`, shared by every round, so a read a stopped round sent is never
   // sent again while it is out, and the next round takes its answer when it
-  // still wants it and its file did not change meanwhile.
+  // still wants it and its file did not change meanwhile. The paths whose
+  // size is asked grow while sizes come in (`imagePathsToSize`): one that
+  // refuses its image makes room for the next, asked in the same round.
   useEffect(() => {
     if (result?.status !== 'ok') return undefined;
     const cache = imageCache.current;
     const list = Array.isArray(result.images) ? result.images : [];
-    const paths = imagePathsOf(list);
+    let paths = imagePathsToSize(list, cache.sizes);
     keepImagesOf(cache, paths);
     setImages({ result, view: imageViewFrom(cache, result) });
     if (paths.length === 0) return undefined;
@@ -665,20 +683,31 @@ export function MarkdownPreview({ tab, text = tab?.text }) {
     };
     (async () => {
       // The sizes not known yet, and the ones to ask again: a folder above them changed.
-      const ask = paths.filter((path) => !cache.sizes.has(path) || cache.recheck.has(path));
-      if (ask.length > 0) {
-        const sized = await mapImageReads(ask, (path) => invoke('fs_file_size', { path }), { signal });
-        if (signal.aborted) return;
-        learnSizes(cache, ask, sized);
-      }
-      // A size forgotten while the others were asked: a change on disk this round has not stopped for yet. The
-      // next round asks it and plans; nothing is read from a plan short of a size, and `keepPlanned` is only
-      // ever given a full one (review-c2 R1).
-      if (!paths.every((p) => cache.sizes.has(p))) return;
+      let ask = paths.filter((path) => !cache.sizes.has(path) || cache.recheck.has(path));
+      const asked = ask.length > 0;
+      do {
+        if (ask.length > 0) {
+          const sized = await mapImageReads(ask, (path) => invoke('fs_file_size', { path }), { signal });
+          if (signal.aborted) return;
+          learnSizes(cache, ask, sized);
+        }
+        // A size forgotten while the others were asked: a change on disk this round has not stopped for yet. The
+        // next round asks it and plans; nothing is read from a plan short of a size, and `keepPlanned` is only
+        // ever given a full one (review-c2 R1).
+        if (!paths.every((p) => cache.sizes.has(p))) return;
+        // Every size asked is in. One that refuses its image (none, too large, past the bytes left) makes room
+        // for an image after it: the paths grow, and only the new ones are asked, here, before anything is
+        // planned (follow-up item 3). They stop growing within MARKDOWN_MAX_SIZE_ASKS paths. A new path is
+        // drawn as loading while its size is out.
+        const before = new Set(paths);
+        paths = imagePathsToSize(list, cache.sizes);
+        ask = paths.filter((path) => !before.has(path) && (!cache.sizes.has(path) || cache.recheck.has(path)));
+        if (ask.length > 0) learned();
+      } while (ask.length > 0);
       // Every size is in: the plan, and what it does not read goes.
       const plan = planFrom(cache, list, paths);
       keepPlanned(cache, list, plan);
-      if (ask.length > 0) learned();
+      if (asked) learned();
       // The paths this round has a read out for: one at a time each.
       const out = new Set();
       const readOne = async (path) => {

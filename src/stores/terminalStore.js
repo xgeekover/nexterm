@@ -4,11 +4,6 @@ import { forgetOutput, startPtyOutputBus } from '../lib/ptyOutputBus.js';
 import { forgetScrollback, startScrollbackSession } from '../lib/scrollbackSession.js';
 import { notifyTerminal } from '../lib/terminalNotice.js';
 import { parseSize, restartsShell, sessionIsGone } from '../lib/shellExit.js';
-// `loadState` is deliberately NOT used for reads any more: it treats any older
-// schema as absent, which for this store's keys would mean silently bootstrapping
-// over the user's workspace. Reads go through `loadVersionedState` + an explicit
-// version branch; writes still use `saveState` (always the current version).
-import { saveState, loadVersionedState, SCHEMA_VERSION } from '../lib/persistence.js';
 import { isViewShown, programStatusEnabled, useSettingsStore } from './settingsStore.js';
 import { useSystemStore } from './systemStore.js';
 import { notificationFor, submitsLine } from '../lib/tabActivity.js';
@@ -26,7 +21,7 @@ import {
 } from '../lib/attention.js';
 import { isWindows } from '../lib/platform.js';
 import { isWindows10Conpty, windowsPtyFor, withoutVerbatimPrefix } from '../lib/terminalCompat.js';
-import { resolveStartDir, splitStartFor, startableCwd } from '../lib/terminalCwd.js';
+import { resolveStartDir, startableCwd } from '../lib/terminalCwd.js';
 import { createClosedTerminals, reopenPlacement } from '../lib/closedTerminals.js';
 import { createBatchJobReplies } from '../lib/batchJobReply.js';
 import { shellKindFor } from '../lib/dropPaths.js';
@@ -88,11 +83,7 @@ import { stripTrailingSep, toPosix } from '../lib/paths.js';
 import {
   EDITOR_KIND,
   TERMINAL_KIND,
-  equalizeAll,
-  equalizeLineOf,
-  leafKind,
   projectTree,
-  swapChoices,
 } from '../components/terminal/splitLayout.js';
 import { typingHidden, withoutSecret } from '../lib/secretInput.js';
 import {
@@ -119,12 +110,35 @@ import { isNetworkPath } from '../lib/terminalLinks.js';
 import { displayTitle, nexTermTitle } from '../lib/tabTitle.js';
 import {
   followCommandLine,
-  normalizeSlotCommand,
   sanitizeStartupCommand,
   startupCommandOf,
   suggestStartupCommand,
-  withStartupCommands,
 } from '../lib/startupCommands.js';
+import { withholdConsoleDetails } from '../lib/diagnostics.js';
+import {
+  activePaneOf, addTabToPane, bumpGroupCounter, bumpNodeCounters, bumpTabCounter, collectLeaves,
+  editorBridge, editorFocus, editorIdsHeld, editorTabIds, emptyEditorLeaf, emptyPane, firstLeafId,
+  groupOfPane, groupOfTab, isEditorLeaf, leafHoldingTab, makeGroup, makeGroupId, makePaneId,
+  makeTabId, mapTree, moveToSlot, neighbourEditorLeaf, normalizeTree, pruneEditorLeavesIn,
+  pruneTerminalLeaves, pruneTree, removePane, removeTabFromTree, replaceNode, resolveGroup,
+  sameOrder, settle, splitAt, survivingNeighbourEditorLeaf, tabOnScreen, terminalFocus, updateGroup,
+  waitingEditorLeaves, walkNodes, withLeafKind, withoutZoom, wrapWithEditorLeaf,
+} from './terminalLayout.js';
+export {
+  EDITOR_WRAP_SIZES, __editorBridge, __settleLayout, __waitingEditorLeaves, activeKindOf,
+  activePaneOf, hiddenTabIdsOf, isWaitingEditorLeaf, newWorkbenchId, panesOnScreen, setEditorBridge,
+  swapBlockedReason, treeOnScreen, zoomedPaneOf,
+} from './terminalLayout.js';
+import {
+  buildPersistedPayload, collectRawLeaves, editorsPersisted, flushPersist, keepTabsMadeMeanwhile,
+  loadSavedGroups, loadSavedWorkspaces, loadWorkspacePayload, regeneratePaneIds, remapTreeTabIds,
+  removeLeaves, sanitizeRestoredTree, schedulePersist,
+} from './terminalPersistence.js';
+export {
+  PERSIST_BACKUP_KEY, PERSIST_KEY, SAVED_GROUPS_KEY, SAVED_WORKSPACES_KEY, migrateV1Workspace,
+} from './terminalPersistence.js';
+import { createGroupActions, createSavedGroupActions } from './terminalGroupActions.js';
+import { createPaneActions } from './terminalPaneActions.js';
 
 /**
  * How long a terminal's size has to hold still before the shell is told about
@@ -166,1367 +180,11 @@ const pendingResizes = new Map();
 /** How many renames have been asked for from outside a pane — each request's `seq`. */
 let renameRequests = 0;
 
-let paneCounter = 1;
-const makePaneId = () => `pane-${paneCounter++}`;
-
-let groupCounter = 1;
-const makeGroupId = () => `group-${groupCounter++}`;
-
-// Split ids are counter-based, not `Date.now()`-based: two splits created in
-// the same millisecond used to share an id, and `setPaneSizes` addresses a
-// split by id.
-let splitCounter = 1;
-const makeSplitId = () => `split-${splitCounter++}`;
-
-// Same reason, and the same bug: tab ids used to be
-// `tab-term-${Date.now()}-${tabs.length + 1}`. `tabs.length` REWINDS when a
-// terminal is closed, so a terminal spawned in the same millisecond as an
-// earlier one could inherit its id — and everything that keys on a tab id
-// (the xterm registry, `settle`'s placement sweep, `closeTab`, PTY reaping)
-// then acts on the wrong terminal. Counters do not rewind.
-let tabCounter = 1;
-const makeTabId = () => `tab-term-${tabCounter++}`;
-
-function bumpTabCounter(tabId) {
-  const match = /^tab-term-(\d+)$/.exec(typeof tabId === 'string' ? tabId : '');
-  if (!match) return;
-  const next = Number(match[1]) + 1;
-  if (next > tabCounter) tabCounter = next;
-}
-
-/**
- * Push the id counters past anything that came back from disk (or out of a
- * saved group), so a freshly created pane/split can never collide with a
- * restored one.
- */
-function bumpNodeCounters(node) {
-  walkNodes(node, (n) => {
-    const match = /^(pane|split)-(\d+)$/.exec(typeof n.id === 'string' ? n.id : '');
-    if (!match) return;
-    const next = Number(match[2]) + 1;
-    if (match[1] === 'pane') {
-      if (next > paneCounter) paneCounter = next;
-    } else if (next > splitCounter) {
-      splitCounter = next;
-    }
-  });
-}
-
-function bumpGroupCounter(groupId) {
-  const match = /^group-(\d+)$/.exec(typeof groupId === 'string' ? groupId : '');
-  if (!match) return;
-  const next = Number(match[1]) + 1;
-  if (next > groupCounter) groupCounter = next;
-}
-
-// --- The editor bridge (editor placement, sibling B) ----------------------
-//
-// A group's tree is the workbench: besides terminal leaves it holds editor
-// leaves (`kind: 'editor'`, see splitLayout.js), whose tab ids are file tabs
-// of editorStore. This store never imports editorStore — editorStore imports
-// this one — so it learns which editor tab ids exist, and closes the ones a
-// layout change leaves in no leaf, through a bridge editorStore registers at
-// load (the pattern of `setAgentLaunchObserver`). With no bridge there are no
-// editor tabs: editor leaves are kept, empty.
-
-const NO_EDITOR_IDS = new Set();
-const NO_EDITORS = Object.freeze({
-  /** The editor tab ids that exist, as a Set (or any iterable). */
-  tabIds: () => NO_EDITOR_IDS,
-  /** Close these editor tabs, with no prompt: they are in no leaf any more. */
-  closeTabs: () => {},
-  /** The ids among `tabIds` with unsaved changes. */
-  dirtyTabIds: () => [],
-  /**
-   * Ask Save / Don't Save / Cancel about the dirty tabs among `tabIds` before
-   * `kind` closes them; resolves true to go on, false to leave everything as
-   * it is. Null: nothing is ever dirty, go on.
-   */
-  confirmClose: null,
-});
-let editorBridge = NO_EDITORS;
-
-/** Register (or, with null, remove) the editor bridge — editorStore does, at load. */
-export function setEditorBridge(bridge) {
-  editorBridge = bridge && typeof bridge === 'object' ? { ...NO_EDITORS, ...bridge } : NO_EDITORS;
-}
-
-/** The registered bridge — what the test harness puts back between cases. */
-export function __editorBridge() {
-  return editorBridge;
-}
-
-/** The editor tab ids that exist right now, as a Set. */
-function editorTabIds() {
-  try {
-    const ids = editorBridge.tabIds();
-    return ids instanceof Set ? ids : new Set(ids || []);
-  } catch {
-    return NO_EDITOR_IDS;
-  }
-}
-
-/**
- * Editor leaves waiting for the editor restore (sibling B, FB8): a saved
- * layout's editor leaves come back empty and are kept until the editor
- * session of the open folder fills them — or the deadline passes. Transient:
- * never persisted. Empty editor leaves are pruned by the editor actions that
- * empty them; a waiting leaf is never one of those.
- */
-const waitingEditorLeaves = new Set();
-
 /** Releases the waiting editor leaves however long the editor restore takes. */
 let editorWaitTimer = null;
 
 /** How long waiting editor leaves are kept at most: editorStore's RESTORE_DEADLINE_MS, through the bridge. */
 const DEFAULT_EDITOR_WAIT_MS = 15000;
-
-/** Whether editor leaf `paneId` is waiting for the editor restore. */
-export function isWaitingEditorLeaf(paneId) {
-  return waitingEditorLeaves.has(paneId);
-}
-
-/** A fresh workbench id — 'pane' or 'split' — for leaves editorStore builds (the restore). */
-export function newWorkbenchId(kind) {
-  return kind === 'split' ? makeSplitId() : makePaneId();
-}
-
-/** The ids of the editor leaves waiting for the editor restore (a copy). */
-export function __waitingEditorLeaves() {
-  return new Set(waitingEditorLeaves);
-}
-
-const isEditorLeaf = (leaf) => leafKind(leaf) === EDITOR_KIND;
-
-/** `leaf` marked as `kind`: an editor leaf says so, a terminal leaf carries no `kind` at all. */
-function withLeafKind(leaf, kind) {
-  if (kind === EDITOR_KIND) return leaf.kind === EDITOR_KIND ? leaf : { ...leaf, kind: EDITOR_KIND };
-  if (!('kind' in leaf)) return leaf;
-  const { kind: _dropped, ...rest } = leaf;
-  return rest;
-}
-
-/** Which kind of tab `tabId` is: a terminal of `state.tabs`, an editor tab the bridge knows, or null. */
-function kindOfTab(state, tabId) {
-  if (!tabId) return null;
-  if (state.tabs.some((t) => t.id === tabId)) return TERMINAL_KIND;
-  return editorTabIds().has(tabId) ? EDITOR_KIND : null;
-}
-
-/** Where a file opened into a group with no editor leaf goes: a vertical split, editors first. */
-export const EDITOR_WRAP_SIZES = Object.freeze([60, 40]);
-
-/** `tree` wrapped in a vertical split under `leaf`: [leaf 60, tree 40] (FB4). */
-function wrapWithEditorLeaf(tree, leaf) {
-  if (!tree) return leaf;
-  return { type: 'split', id: makeSplitId(), direction: 'vertical', children: [leaf, tree], sizes: [...EDITOR_WRAP_SIZES] };
-}
-
-/** An empty editor leaf, with a pane id from the same counter as terminal panes (ids stay unique across kinds). */
-const emptyEditorLeaf = () => ({ type: 'leaf', kind: EDITOR_KIND, id: makePaneId(), tabIds: [], activeTabId: null });
-
-// --- Tree helpers (all operate on ONE group's tree) ----------------------
-
-/** Visit every node (splits included) of a tree. */
-function walkNodes(node, fn) {
-  if (!node || typeof node !== 'object') return;
-  fn(node);
-  if (node.type === 'split' && Array.isArray(node.children)) {
-    for (const child of node.children) walkNodes(child, fn);
-  }
-}
-
-/**
- * The id of a tree's first pane of `kind` in DOM order — a terminal pane
- * unless asked otherwise, because every caller hands it to `activePaneId`,
- * which names a terminal leaf (sibling B, FB2). Null when there is none.
- */
-function firstLeafId(node, kind = TERMINAL_KIND) {
-  return collectLeaves(node).find((leaf) => leafKind(leaf) === kind)?.id ?? null;
-}
-
-/** Collects every pane of a tree, in DOM order. */
-function collectLeaves(node, acc = []) {
-  if (!node) return acc;
-  if (node.type === 'leaf') {
-    acc.push(node);
-    return acc;
-  }
-  for (const child of node.children) collectLeaves(child, acc);
-  return acc;
-}
-
-/** Collects every split node of a tree, in DOM order. */
-function collectSplits(node, acc = []) {
-  if (!node || node.type !== 'split') return acc;
-  acc.push(node);
-  for (const child of node.children) collectSplits(child, acc);
-  return acc;
-}
-
-/**
- * Rebuild a tree, letting `fn` replace any node. A leaf that `fn` turns into a
- * split is returned as-is (we must not recurse into the replacement, which
- * still contains the original leaf).
- */
-function mapTree(node, fn) {
-  if (!node) return null;
-  if (node.type === 'leaf') return fn(node);
-  const replaced = fn(node);
-  if (replaced !== node) return replaced;
-  return { ...node, children: node.children.map((child) => mapTree(child, fn)) };
-}
-
-/**
- * Replace exactly the node carrying `id`. Unlike `mapTree` this keeps
- * recursing past non-matching splits, so it is safe for nested layouts.
- */
-function replaceNode(node, id, fn) {
-  if (!node) return null;
-  if (node.id === id) return fn(node);
-  if (node.type !== 'split') return node;
-  return { ...node, children: node.children.map((child) => replaceNode(child, id, fn)) };
-}
-
-const round2 = (value) => Math.round(value * 100) / 100;
-
-/** An even percentage split across `count` children, summing to exactly 100. */
-function evenSizes(count) {
-  if (count <= 0) return [];
-  const each = round2(100 / count);
-  const sizes = new Array(count).fill(each);
-  sizes[count - 1] = round2(100 - each * (count - 1));
-  return sizes;
-}
-
-/**
- * Coerce `values` into `count` positive percentages summing to 100. Anything
- * missing, non-finite or non-positive makes the whole row fall back to an even
- * split — a zero-width pane is never a layout the user asked for.
- */
-function normalizeSizes(values, count = values?.length ?? 0) {
-  if (!Array.isArray(values) || values.length !== count || count === 0) return evenSizes(count);
-  if (!values.every((v) => typeof v === 'number' && Number.isFinite(v) && v > 0)) return evenSizes(count);
-  const total = values.reduce((a, b) => a + b, 0);
-  const scaled = values.map((v) => round2((v / total) * 100));
-  scaled[count - 1] = round2(100 - scaled.slice(0, -1).reduce((a, b) => a + b, 0));
-  return scaled;
-}
-
-/** The sizes of `node` restricted to the children at `keptIndexes`, renormalized. */
-function keepSizes(node, keptIndexes) {
-  const has = Array.isArray(node.sizes) && node.sizes.length === node.children.length;
-  return normalizeSizes(has ? keptIndexes.map((i) => node.sizes[i]) : null, keptIndexes.length);
-}
-
-/**
- * Enforce the structural invariants of a tree: a split has ≥2 children (one
- * child collapses into it, none removes it), `sizes` has exactly one entry per
- * child, and a pane's `activeTabId` is one of its own `tabIds` (null iff empty).
- */
-function normalizeTree(node) {
-  if (!node || typeof node !== 'object') return null;
-  if (node.type === 'leaf') {
-    const tabIds = Array.isArray(node.tabIds) ? node.tabIds : [];
-    const activeTabId = tabIds.includes(node.activeTabId) ? node.activeTabId : tabIds[0] ?? null;
-    if (tabIds === node.tabIds && activeTabId === node.activeTabId) return node;
-    return { ...node, tabIds, activeTabId };
-  }
-  if (node.type !== 'split' || !Array.isArray(node.children)) return null;
-  const kept = [];
-  node.children.forEach((child, i) => {
-    const next = normalizeTree(child);
-    if (next) kept.push({ node: next, i });
-  });
-  if (kept.length === 0) return null;
-  if (kept.length === 1) return kept[0].node;
-  return {
-    ...node,
-    id: typeof node.id === 'string' && node.id ? node.id : makeSplitId(),
-    direction: node.direction === 'vertical' ? 'vertical' : 'horizontal',
-    children: kept.map((k) => k.node),
-    sizes: keepSizes(node, kept.map((k) => k.i)),
-  };
-}
-
-/** The pane that currently hosts `tabId` inside one tree, or null. */
-function leafHoldingTab(node, tabId) {
-  return collectLeaves(node).find((leaf) => leaf.tabIds.includes(tabId)) || null;
-}
-
-// --- The one active pane (sibling C, FC1) ----------------------------------
-//
-// A group has ONE active pane of either kind. B's two fields keep their
-// meaning — `activePaneId` the last active terminal leaf, which every
-// terminal command and reader acts on, and `editorPaneId` the last active
-// editor leaf, whose shown tab is editorStore's `activeTabId` — and the
-// optional `activeKind: 'editor'` says the editor one is THE active pane.
-// Absent, the terminal one is. Coexisting fields rather than one merged id:
-// `activePaneId` is read as a terminal leaf throughout this file and beyond
-// (createTab, closeActivePane, workspaceFocus, controlDispatcher), and each
-// of those stays right untouched.
-
-/**
- * The fields that make terminal leaf `paneId` its group's active pane.
- * `activeKind: undefined` is dropped by `settle`, which every writer of
- * these goes through.
- */
-const terminalFocus = (paneId) => ({ activePaneId: paneId, activeKind: undefined });
-
-/** The fields that make editor leaf `paneId` its group's active pane. */
-const editorFocus = (paneId) => ({ editorPaneId: paneId, activeKind: EDITOR_KIND });
-
-/**
- * The id of `group`'s one active pane, of either kind: its editor pane while
- * `activeKind` is 'editor' and that leaf is in the tree, else its terminal
- * active pane. Read defensively, as `zoomedPaneOf` is, so a hand-made or
- * half-restored group never names a pane that is not there. Null without a
- * group.
- */
-export function activePaneOf(group) {
-  if (!group) return null;
-  if (group.activeKind === EDITOR_KIND && group.editorPaneId) {
-    const leaf = collectLeaves(group.tree).find((l) => l.id === group.editorPaneId);
-    if (leaf && isEditorLeaf(leaf)) return leaf.id;
-  }
-  return group.activePaneId ?? null;
-}
-
-/**
- * The kind of `group`'s one active pane: 'editor' or 'terminal'. 'editor'
- * only when the group says so and its editor pane is the one `activePaneOf`
- * names (C1 review M-02): compared with `activePaneId` instead, a group
- * with no terminal active pane yet (`activePaneId` undefined, `activePaneOf`
- * null) answered 'editor' with no editor pane in it.
- */
-export function activeKindOf(group) {
-  if (!group) return TERMINAL_KIND;
-  return group.activeKind === EDITOR_KIND && group.editorPaneId != null && activePaneOf(group) === group.editorPaneId
-    ? EDITOR_KIND
-    : TERMINAL_KIND;
-}
-
-// --- Zoom ----------------------------------------------------------------
-
-/**
- * The pane `group` is zoomed on — the one filling the group's whole area while
- * its siblings are hidden — or null when it is not zoomed.
- *
- * Read defensively rather than trusted: a zoom only means something on a pane
- * that is still in the tree, in a tree that still has other panes to hide. A
- * group whose zoom outlived either is shown whole. `settle` drops such a zoom
- * as well; this is what keeps a group that never went through it — a test's
- * hand-made state, a render from an arranged store — from drawing nothing.
- */
-export function zoomedPaneOf(group) {
-  const id = group?.zoomedPaneId;
-  if (!id) return null;
-  const leaves = collectLeaves(group.tree);
-  if (leaves.length < 2) return null;
-  return leaves.find((leaf) => leaf.id === id) || null;
-}
-
-/**
- * What of `group`'s tree is drawn: the zoomed pane alone, or the whole tree.
- *
- * The one place that decides which panes are on screen. TerminalSplitContainer
- * renders exactly this, so a hidden pane is not mounted at all — its terminal
- * stays alive in the registry, as the terminals of a group that is not on
- * screen do, and its program keeps running.
- */
-export function treeOnScreen(group) {
-  return zoomedPaneOf(group) ?? group?.tree ?? null;
-}
-
-/** The panes of `group` that are drawn, in DOM order — see `treeOnScreen`. */
-export function panesOnScreen(group) {
-  return collectLeaves(treeOnScreen(group));
-}
-
-/**
- * The TERMINAL tab ids a zoom of `group` hides — what the zoom chip counts
- * unread attention over (FC8). A zoom hides panes of both kinds now, but
- * attention is a terminal's alone, and a file tab id is no terminal's.
- * Empty when the group is not zoomed.
- */
-export function hiddenTabIdsOf(group) {
-  const zoomed = zoomedPaneOf(group);
-  if (!zoomed) return [];
-  return collectLeaves(group.tree)
-    .filter((leaf) => leaf.id !== zoomed.id && !isEditorLeaf(leaf))
-    .flatMap((leaf) => leaf.tabIds);
-}
-
-/**
- * Why `group`'s panes cannot be swapped right now, in words for the palette
- * and the pane menu — or null when they can.
- *
- * A zoomed group refuses (spec P3): the other panes are hidden, so there is
- * nothing on screen to choose from or to see change, and a swap made blind
- * would only show itself when the zoom ended. Unzooming first is one key.
- */
-export function swapBlockedReason(group, kind = null) {
-  if (!group?.tree) return 'No group is on screen';
-  if (zoomedPaneOf(group)) return 'Unavailable while a pane is zoomed: the other panes are hidden. Unzoom it first (Toggle Pane Zoom).';
-  // `kind`: count only panes of that kind — what a view of one kind offers (sibling B).
-  const panes = collectLeaves(group.tree).filter((leaf) => !kind || leafKind(leaf) === kind);
-  if (panes.length < 2) return 'This group has one pane: there is no other pane to swap it with.';
-  return null;
-}
-
-/** `group` with no zoom: the key goes, rather than staying behind as null. */
-function withoutZoom(group) {
-  if (!group || !('zoomedPaneId' in group)) return group;
-  const { zoomedPaneId: _unzoomed, ...rest } = group;
-  return rest;
-}
-
-/**
- * Whether `tabId` is drawn right now: the tab a pane of the group on screen
- * is showing. Every pane shows its active tab, so a split shows several — and
- * a zoomed group only the zoomed pane's.
- */
-function tabOnScreen(state, tabId) {
-  const group = state.groups.find((g) => g.id === state.activeGroupId);
-  return Boolean(group) && panesOnScreen(group).some((leaf) => leaf.activeTabId === tabId);
-}
-
-/** Remove a tab from whichever pane holds it, keeping that pane's active tab valid. */
-function removeTabFromTree(node, tabId) {
-  return mapTree(node, (n) => {
-    if (n.type !== 'leaf' || !n.tabIds.includes(tabId)) return n;
-    const tabIds = n.tabIds.filter((id) => id !== tabId);
-    return {
-      ...n,
-      tabIds,
-      activeTabId: n.activeTabId === tabId ? tabIds[0] ?? null : n.activeTabId,
-    };
-  });
-}
-
-/**
- * Drop panes that hold no tabs and collapse splits left with a single child,
- * carrying the surviving children's `sizes` through. Returns null when the
- * whole tree is empty.
- */
-function pruneTree(node, keepEmpty = null) {
-  if (!node) return null;
-  if (node.type === 'leaf') return node.tabIds.length > 0 || keepEmpty?.(node) ? node : null;
-  const kept = [];
-  node.children.forEach((child, i) => {
-    const pruned = pruneTree(child, keepEmpty);
-    if (pruned) kept.push({ node: pruned, i });
-  });
-  if (kept.length === 0) return null;
-  if (kept.length === 1) return kept[0].node;
-  return {
-    ...node,
-    children: kept.map((k) => k.node),
-    sizes: keepSizes(node, kept.map((k) => k.i)),
-  };
-}
-
-/** Remove one pane by id, collapsing the split it leaves behind. */
-function removePane(node, paneId) {
-  if (!node) return null;
-  if (node.type === 'leaf') return node.id === paneId ? null : node;
-  const kept = [];
-  node.children.forEach((child, i) => {
-    const next = removePane(child, paneId);
-    if (next) kept.push({ node: next, i });
-  });
-  if (kept.length === 0) return null;
-  if (kept.length === 1) return kept[0].node;
-  return {
-    ...node,
-    children: kept.map((k) => k.node),
-    sizes: keepSizes(node, kept.map((k) => k.i)),
-  };
-}
-
-/**
- * Append a tab of `kind` to a pane of that kind (falling back to the first
- * pane of that kind) and make it active there. A tree with no pane of the
- * kind gets one: an editor leaf wrapped above it (FB4), a terminal leaf below.
- */
-function addTabToPane(node, paneId, tabId, kind = TERMINAL_KIND) {
-  let placed = false;
-  const next = replaceNode(node, paneId, (n) => {
-    if (n.type !== 'leaf' || leafKind(n) !== kind) return n;
-    placed = true;
-    return { ...n, tabIds: [...n.tabIds, tabId], activeTabId: tabId };
-  });
-  if (placed) return next;
-  const first = collectLeaves(node).find((leaf) => leafKind(leaf) === kind);
-  if (!first) {
-    const leaf = withLeafKind({ type: 'leaf', id: node ? makePaneId() : paneId || makePaneId(), tabIds: [tabId], activeTabId: tabId }, kind);
-    if (!node) return leaf;
-    if (kind === EDITOR_KIND) return wrapWithEditorLeaf(node, leaf);
-    return { type: 'split', id: makeSplitId(), direction: 'vertical', children: [node, leaf], sizes: [...EDITOR_WRAP_SIZES] };
-  }
-  return replaceNode(node, first.id, (n) => ({
-    ...n,
-    tabIds: [...n.tabIds, tabId],
-    activeTabId: tabId,
-  }));
-}
-
-/** Turn the pane `paneId` into a split of itself and `newLeaf`. */
-function splitAt(node, paneId, newLeaf, direction, insertFirst) {
-  return replaceNode(node, paneId, (n) => ({
-    type: 'split',
-    id: makeSplitId(),
-    direction,
-    children: insertFirst ? [newLeaf, n] : [n, newLeaf],
-    sizes: evenSizes(2),
-  }));
-}
-
-/**
- * `tree` after a split that made pane `newPaneId`: with "Equal Splits" on
- * (`terminalEqualizeOnSplit`), the line that split belongs to at equal shares
- * (`equalizeLineOf`); off, as it was — the split pane halved, the rest of
- * the line keeping the sizes the user gave it. Every way of making a split
- * goes through here: Split Right/Down, a pane's buttons, a tab dropped on a
- * pane's edge, Move to New Pane.
- */
-function equalizedAfterSplit(tree, newPaneId) {
-  if (useSettingsStore.getState().terminalEqualizeOnSplit !== true) return tree;
-  const parent = collectSplits(tree).find((split) => split.children.some((child) => child.id === newPaneId));
-  return parent ? equalizeLineOf(tree, parent.id) : tree;
-}
-
-/**
- * `ids` with `id` moved to SLOT `index`, or null when `index` is not a number.
- *
- * A slot is counted in `ids` as it is BEFORE the move, `id` included: slot i
- * is "just before whatever is at position i now", and slot `ids.length` is
- * "after the last". That is the number a drag produces — the dragged chip
- * stays in its row, faded, until it is let go, so the pointer is measured
- * against the row as it stands — and it means the slots either side of `id`
- * both leave it where it is, and one place to the right is two slots on.
- *
- * `id` need not be in `ids` (a tab dropped on another pane's strip); it is
- * then simply inserted at the slot. A slot outside the row is clamped into it
- * and a fraction rounds down. Anything that is not a number is refused rather
- * than read as "the end": a caller that lost track of where the pointer was
- * must not move something to a place the user never pointed at.
- */
-function moveToSlot(ids, id, index) {
-  if (typeof index !== 'number' || Number.isNaN(index)) return null;
-  const from = ids.indexOf(id);
-  const slot = Math.min(Math.max(Math.floor(index), 0), ids.length);
-  // Lifting `id` out of the row first shifts everything after it one place left.
-  const at = from !== -1 && slot > from ? slot - 1 : slot;
-  const rest = from === -1 ? ids : ids.filter((x) => x !== id);
-  return [...rest.slice(0, at), id, ...rest.slice(at)];
-}
-
-/** Whether two id lists hold the same ids in the same order. */
-const sameOrder = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
-
-/** An empty pane, used when the last group loses its last terminal. */
-const emptyPane = () => ({ type: 'leaf', id: makePaneId(), tabIds: [], activeTabId: null });
-
-/** A brand-new single-pane group holding `tabIds`. */
-/**
- * `tree` with its empty terminal leaves pruned and every editor leaf kept,
- * empty or not (FB1) — except that a tree with editor leaves keeps one
- * terminal leaf (FB2): `preferredPaneId` when it is one, else the first, and
- * when it has none at all an empty one is put below the editors. So the
- * terminal view, New Terminal, Ctrl+W and the control API always have a
- * terminal pane to act on in a group that shows files.
- */
-function pruneTerminalLeaves(tree, preferredPaneId) {
-  const pruned = pruneTree(tree, isEditorLeaf);
-  if (!pruned || collectLeaves(pruned).some((leaf) => !isEditorLeaf(leaf))) return pruned;
-  const terminals = collectLeaves(tree).filter((leaf) => !isEditorLeaf(leaf));
-  const keep = terminals.find((leaf) => leaf.id === preferredPaneId) ?? terminals[0];
-  if (keep) return pruneTree(tree, (leaf) => isEditorLeaf(leaf) || leaf.id === keep.id);
-  return { type: 'split', id: makeSplitId(), direction: 'vertical', children: [pruned, emptyPane()], sizes: [...EDITOR_WRAP_SIZES] };
-}
-
-/**
- * `tree` without its empty editor leaves, except the waiting ones and those
- * `keepIds` names — what closing or moving a file does to the leaves it
- * empties (FB5). Terminal leaves are left to `settle`.
- */
-function pruneEditorLeaves(tree, keepIds = []) {
-  const keep = new Set(keepIds);
-  return pruneTree(tree, (leaf) => !isEditorLeaf(leaf) || waitingEditorLeaves.has(leaf.id) || keep.has(leaf.id));
-}
-
-/** `pruneEditorLeaves` on the groups `groupIds` names, a fresh array. */
-function pruneEditorLeavesIn(groups, groupIds, keepIds = []) {
-  const touched = new Set(groupIds.filter(Boolean));
-  return groups.map((g) => {
-    if (!touched.has(g.id)) return g;
-    const tree = pruneEditorLeaves(g.tree, keepIds);
-    return tree === g.tree ? g : { ...g, tree };
-  });
-}
-
-/**
- * The editor leaf that becomes a group's editor pane when `paneId` closes:
- * the next editor leaf in DOM order, else the one before — the neighbour the
- * editor area always handed focus to. Undefined when it was the only one.
- */
-function neighbourEditorLeaf(tree, paneId) {
-  const editors = collectLeaves(tree).filter(isEditorLeaf);
-  const i = editors.findIndex((l) => l.id === paneId);
-  if (i === -1) return undefined;
-  return (editors[i + 1] ?? editors[i - 1])?.id;
-}
-
-/**
- * The editor leaf of `after` that takes over from editor leaf `paneId` of
- * `before` once it is gone: the nearest one after it in DOM order that is
- * still there, else the nearest before it — `neighbourEditorLeaf` when
- * several leaves went at once. Undefined when none is left.
- */
-function survivingNeighbourEditorLeaf(before, after, paneId) {
-  const order = collectLeaves(before).filter(isEditorLeaf).map((l) => l.id);
-  const left = new Set(collectLeaves(after).filter(isEditorLeaf).map((l) => l.id));
-  const i = order.indexOf(paneId);
-  if (i === -1) return undefined;
-  return order.slice(i + 1).find((id) => left.has(id)) ?? order.slice(0, i).reverse().find((id) => left.has(id));
-}
-
-/**
- * `groups` with every file tab of `state`'s groups moved into group
- * `targetGroupId` as ONE editor leaf, wrapped above its tree (FB4, FB6) —
- * what replacing the groups that held them does. Nothing is closed and
- * nothing asked. The file shown is the one the group on screen showed.
- */
-function editorsMovedInto(state, groups, targetGroupId) {
-  const ids = [...editorIdsHeld(state.groups)];
-  if (ids.length === 0) return groups;
-  const activeOld = state.groups.find((g) => g.id === state.activeGroupId);
-  const shownLeaf = activeOld && collectLeaves(activeOld.tree).find((l) => l.id === activeOld.editorPaneId);
-  const shown = shownLeaf && ids.includes(shownLeaf.activeTabId) ? shownLeaf.activeTabId : ids[0];
-  const leaf = { ...emptyEditorLeaf(), tabIds: ids, activeTabId: shown };
-  return groups.map((g) => (g.id === targetGroupId ? { ...g, tree: wrapWithEditorLeaf(g.tree, leaf), editorPaneId: leaf.id } : g));
-}
-
-/** Every editor tab id the groups hold. */
-function editorIdsHeld(groups) {
-  return new Set(groups.flatMap((g) => collectLeaves(g.tree).filter(isEditorLeaf).flatMap((l) => l.tabIds)));
-}
-
-function makeGroup({ name, tabIds = [], createdAt = Date.now() } = {}) {
-  const paneId = makePaneId();
-  return {
-    id: makeGroupId(),
-    name: name || 'Group',
-    createdAt,
-    tree: { type: 'leaf', id: paneId, tabIds: [...tabIds], activeTabId: tabIds[0] ?? null },
-    activePaneId: paneId,
-  };
-}
-
-// --- Group-level helpers -------------------------------------------------
-
-/**
- * Replace one group, ALWAYS returning a brand-new `groups` array.
- *
- * The persist subscription at the bottom of this file compares `groups` by
- * reference; an action that rebuilt a group's tree but handed back the same
- * array would silently stop being saved. Every group write goes through here
- * (or through `settle`, which also rebuilds the array) so that cannot happen.
- * Accepts either the store state or a bare groups array, so two group edits in
- * one action can be chained.
- */
-function updateGroup(stateOrGroups, groupId, fn) {
-  const groups = Array.isArray(stateOrGroups) ? stateOrGroups : stateOrGroups.groups;
-  return groups.map((group) => (group.id === groupId ? fn(group) || group : group));
-}
-
-/** The group that owns `paneId` (pane ids are unique across all groups), or null. */
-function groupOfPane(state, paneId) {
-  if (!paneId) return null;
-  return state.groups.find((g) => collectLeaves(g.tree).some((l) => l.id === paneId)) || null;
-}
-
-/** The group whose tree currently holds `tabId`, or null. */
-function groupOfTab(state, tabId) {
-  if (!tabId) return null;
-  return state.groups.find((g) => leafHoldingTab(g.tree, tabId)) || null;
-}
-
-/**
- * Which group an action should act on: an explicit `groupId` wins, else the
- * group that owns `paneId`, else the active group. Every pane-addressed action
- * takes an optional trailing `groupId` for callers that already know it.
- */
-function resolveGroup(state, groupId, paneId) {
-  if (groupId) return state.groups.find((g) => g.id === groupId) || null;
-  const byPane = groupOfPane(state, paneId);
-  if (byPane) return byPane;
-  return state.groups.find((g) => g.id === state.activeGroupId) || state.groups[0] || null;
-}
-
-/**
- * Repair the whole layout slice so every invariant holds, whatever the caller
- * did. EVERY structural action funnels through here.
- *
- *  - a tab id lives in exactly one pane of exactly one group (duplicates and
- *    ids with no matching tab are dropped — so removing a tab from `tabs` is
- *    enough to sweep it out of all groups)
- *  - empty panes are pruned; a group that prunes to nothing is removed, except
- *    the last group, which is emptied instead
- *  - a split has ≥2 children and one `sizes` entry per child
- *  - `pane.activeTabId ∈ pane.tabIds` (null iff empty)
- *  - `group.activePaneId` names a pane in THAT group's tree
- *  - a group is zoomed on its ACTIVE pane or not at all, and only while it
- *    has more than one pane (see below)
- *  - `activeGroupId` names an existing group
- *  - `activeTabId` is real and lives in the ACTIVE group
- *
- * The zoom rule is how a zoom ends whenever it would stop being true, without
- * every action having to remember it — tmux's behaviour, stated once:
- *
- *  - the zoomed pane closed, or lost its last tab and was pruned: the active
- *    pane moves to one that survived, so the zoom goes;
- *  - focus moved to another pane — Focus Next/Previous Pane, a click on a
- *    hidden pane's terminal in the TERMINALS panel, a tab moved into a hidden
- *    pane: the active pane is no longer the zoomed one, so the zoom goes, and
- *    the user sees the whole layout with the pane they went to;
- *  - the other panes all closed: there is nothing left to hide.
- *
- * A split is the one thing this cannot see — the active pane may stay where
- * it was — so `splitPane` and `dropTabOnPane` drop the zoom themselves.
- *
- * Returns a partial state ready to hand to `set()`. `groups` is always a fresh
- * array, so the persist subscription always sees the change.
- */
-function settle(state, patch = {}) {
-  const tabs = patch.tabs ?? state.tabs;
-  const inputGroups = patch.groups ?? state.groups;
-  const validTabIds = new Set(tabs.map((t) => t.id));
-  // Each leaf is checked against the ids of ITS kind (sibling B, FB1): a
-  // terminal id in an editor leaf, or a file tab in a terminal leaf, is
-  // dropped like an id with no tab at all.
-  const validEditorIds = editorTabIds();
-  const claimed = new Set();
-
-  let groups = inputGroups.map((group) => {
-    let tree = mapTree(group.tree, (n) => {
-      if (n.type !== 'leaf') return n;
-      const valid = isEditorLeaf(n) ? validEditorIds : validTabIds;
-      const tabIds = (Array.isArray(n.tabIds) ? n.tabIds : []).filter((id) => {
-        if (!valid.has(id) || claimed.has(id)) return false;
-        claimed.add(id);
-        return true;
-      });
-      if (tabIds.length === n.tabIds?.length) return n;
-      return { ...n, tabIds, activeTabId: tabIds.includes(n.activeTabId) ? n.activeTabId : tabIds[0] ?? null };
-    });
-    // Empty editor leaves are never pruned here: they exist on purpose (a
-    // split made to receive a file, a leaf waiting for the editor restore).
-    tree = normalizeTree(pruneTerminalLeaves(tree, group.activePaneId));
-    return tree === group.tree ? group : { ...group, tree };
-  });
-
-  const wantedActiveGroupId = patch.activeGroupId ?? state.activeGroupId;
-
-  // A group with nothing left in it disappears — unless it is the only one,
-  // which is emptied so there is always somewhere to put a terminal.
-  const surviving = groups.filter((g) => g.tree);
-  if (surviving.length === 0) {
-    const foundIdx = groups.findIndex((g) => g.id === wantedActiveGroupId);
-    const idx = foundIdx === -1 ? 0 : foundIdx;
-    const base = groups[idx];
-    // Reuse the pane that is already sitting there (it pruned away precisely
-    // because it is empty) rather than minting a fresh pane id on every settle.
-    const existing = inputGroups[idx] ? collectLeaves(inputGroups[idx].tree).find((l) => !isEditorLeaf(l)) : null;
-    const pane = existing && existing.tabIds?.length === 0 ? { ...existing, activeTabId: null } : emptyPane();
-    groups = [base ? { ...base, tree: pane, activePaneId: pane.id } : makeGroup({ name: 'Group 1' })];
-  } else {
-    groups = surviving;
-  }
-
-  groups = groups.map((group) => {
-    const leaves = collectLeaves(group.tree);
-    // `activePaneId` names a TERMINAL leaf (FB2): every terminal command and
-    // reader acts on it. `editorPaneId` names the group's last active editor
-    // leaf, and goes when the group has none.
-    const terminalLeaves = leaves.filter((l) => !isEditorLeaf(l));
-    const editorLeaves = leaves.filter(isEditorLeaf);
-    const activePaneId = terminalLeaves.some((l) => l.id === group.activePaneId)
-      ? group.activePaneId
-      : terminalLeaves[0]?.id ?? firstLeafId(group.tree);
-    const editorPaneId = editorLeaves.some((l) => l.id === group.editorPaneId)
-      ? group.editorPaneId
-      : editorLeaves[0]?.id;
-    const editorSettled = editorPaneId === undefined ? !('editorPaneId' in group) : editorPaneId === group.editorPaneId;
-    // The editor pane is THE active pane only while there is one (FC1):
-    // 'editor' or nothing — any other value, a restored or hand-made one
-    // included, means the terminal pane is.
-    const activeKind = group.activeKind === EDITOR_KIND && editorPaneId !== undefined ? EDITOR_KIND : undefined;
-    const kindSettled = activeKind === undefined ? !('activeKind' in group) : group.activeKind === activeKind;
-    const name = typeof group.name === 'string' && group.name ? group.name : 'Group';
-    // Checked against the REPAIRED active pane: a zoomed pane that was pruned
-    // has just handed the active pane to a survivor, which it is not. One
-    // tree draws both kinds (sibling C, FC8), so a zoom hides every other
-    // pane of either kind, and holds while there is any other pane to hide.
-    const shownActive = activeKind === EDITOR_KIND ? editorPaneId : activePaneId;
-    const zoomHolds = Boolean(group.zoomedPaneId) && group.zoomedPaneId === shownActive && leaves.length > 1;
-    const zoomSettled = zoomHolds || !('zoomedPaneId' in group);
-    if (activePaneId === group.activePaneId && name === group.name && zoomSettled && editorSettled && kindSettled) return group;
-    const next = { ...group, name, activePaneId };
-    if (editorPaneId === undefined) delete next.editorPaneId;
-    else next.editorPaneId = editorPaneId;
-    if (activeKind === undefined) delete next.activeKind;
-    else next.activeKind = activeKind;
-    return zoomHolds ? next : withoutZoom(next);
-  });
-
-  const activeGroupId = groups.some((g) => g.id === wantedActiveGroupId) ? wantedActiveGroupId : groups[0].id;
-  const activeGroup = groups.find((g) => g.id === activeGroupId);
-
-  // The active tab must be one the active group actually shows — switching
-  // group therefore moves it.
-  const activeLeaves = collectLeaves(activeGroup.tree).filter((l) => !isEditorLeaf(l));
-  const inActiveGroup = new Set(activeLeaves.flatMap((l) => l.tabIds));
-  let activeTabId = patch.activeTabId !== undefined ? patch.activeTabId : state.activeTabId;
-  if (!activeTabId || !inActiveGroup.has(activeTabId)) {
-    const activePane = activeLeaves.find((l) => l.id === activeGroup.activePaneId);
-    activeTabId = activePane?.activeTabId ?? activeLeaves.find((l) => l.tabIds.length > 0)?.tabIds[0] ?? null;
-  }
-
-  const next = { tabs, groups, activeGroupId, activeTabId };
-  if (patch.cwd !== undefined) next.cwd = patch.cwd;
-  return next;
-}
-
-/** `settle`, for tests that check its repairs on a hand-made state. */
-export const __settleLayout = (state, patch = {}) => settle(state, patch);
-
-// --- Persistence ---------------------------------------------------------
-//
-// We persist only what can be meaningfully restored: every group (id, name,
-// creation time, its split tree's shape — pane ids, tab order, each pane's
-// active tab, each split's direction and `sizes`) plus each tab's
-// `title`/`cwd` and the agent it was running. PTY sessions and scrollback are
-// process state and cannot survive a relaunch — `init()` spawns a *fresh* PTY
-// per saved tab.
-export const PERSIST_KEY = 'nexterm.terminal.workspace';
-/** The pre-upgrade payload, kept once so a failed migration is recoverable. */
-export const PERSIST_BACKUP_KEY = 'nexterm.terminal.workspace.v1.bak';
-/** Named group snapshots the user saves explicitly (separate from the live layout). */
-export const SAVED_GROUPS_KEY = 'nexterm.terminal.savedGroups';
-/** Snapshots of the WHOLE workspace — every group, its layout and its cwds. */
-export const SAVED_WORKSPACES_KEY = 'nexterm.terminal.savedWorkspaces';
-
-const PERSIST_DEBOUNCE_MS = 300;
-/** However busy the terminals are, the layout is never more than this stale. */
-const PERSIST_MAX_WAIT_MS = 2000;
-
-let persistTimer = null;
-let persistDeadline = null;
-let pendingPersistState = null;
-
-/**
- * Whether editor placement is saved and restored at all: Settings ▸ Editor ▸
- * Restore Open Files. Off, no editor leaf is written or restored (FB8).
- */
-const editorsPersisted = () => useSettingsStore.getState().editorRestoreTabs !== false;
-
-/**
- * Strip a tree node down to the fields worth persisting.
- *
- * An editor leaf is written with `kind` and NO tab ids (sibling B, FB8):
- * which files it shows is the editor session's to save (`pane` there names
- * this leaf), so a file opened, closed or typed into never changes this
- * payload — it is also the persist subscription's key — and a v0.31.0 build
- * reading it prunes the leaf as an empty pane, losing nothing else. A
- * terminal leaf is written exactly as before, without `kind`.
- */
-function serializeTreeForPersist(node) {
-  if (!node) return null;
-  if (node.type === 'leaf' && isEditorLeaf(node)) {
-    return { type: 'leaf', kind: EDITOR_KIND, id: node.id, tabIds: [], activeTabId: null };
-  }
-  if (node.type === 'leaf') {
-    return {
-      type: 'leaf',
-      id: node.id,
-      tabIds: [...node.tabIds],
-      activeTabId: node.activeTabId,
-    };
-  }
-  return {
-    type: 'split',
-    id: node.id,
-    direction: node.direction,
-    children: node.children.map(serializeTreeForPersist),
-    ...(Array.isArray(node.sizes) ? { sizes: [...node.sizes] } : {}),
-  };
-}
-
-/**
- * Field by field, on purpose. `zoomedPaneId` is left out: a relaunch comes back
- * with every pane in view rather than with panes nobody remembers hiding, and
- * since this payload is also the persist subscription's key, zooming and
- * unzooming never schedule a write.
- */
-function serializeGroupForPersist(group, withEditors = editorsPersisted()) {
-  // Without editor restore the terminal projection is written: the layout a
-  // v0.31.0 build would have saved for these terminals.
-  const tree = withEditors ? group.tree : projectTree(group.tree, TERMINAL_KIND) ?? group.tree;
-  const out = {
-    id: group.id,
-    name: group.name,
-    createdAt: group.createdAt,
-    activePaneId: group.activePaneId,
-    tree: serializeTreeForPersist(tree),
-  };
-  if (withEditors && group.editorPaneId) out.editorPaneId = group.editorPaneId;
-  // Additive (FC1): which of the two is THE active pane. Older readers
-  // build each group field by field and never look at it.
-  if (withEditors && group.editorPaneId && group.activeKind === EDITOR_KIND) out.activeKind = EDITOR_KIND;
-  return out;
-}
-
-function buildPersistedPayload(state) {
-  const withEditors = editorsPersisted();
-  return {
-    workspaceName: state.workspaceName,
-    groups: state.groups.map((group) => serializeGroupForPersist(group, withEditors)),
-    activeGroupId: state.activeGroupId,
-    // `agent` rides along so a restored terminal can offer to pick the
-    // conversation back up. `serializeAgent` drops anything unrecognised — an
-    // unknown agent, a session id that is not a UUID — so a payload from
-    // another build cannot put a command on a shell.
-    //
-    // A terminal's startup command does NOT ride along, nor the line it last
-    // ran: a relaunch brings the shells back and runs nothing in them, as it
-    // offers an agent rather than starting one. Templates are opened on
-    // purpose (`loadSavedGroup`, `loadWorkspace`).
-    tabs: state.tabs.map((t) => ({
-      id: t.id,
-      title: t.title,
-      cwd: t.cwd,
-      agent: serializeAgent(t.agent),
-    })),
-  };
-}
-
-/**
- * Debounced write-behind, with a ceiling.
- *
- * A plain restart-on-every-change debounce is starvable, and a terminal was
- * exactly the thing that starved it: `pty-output` used to rebuild `state.tabs`
- * on every chunk, so a shell printing more often than the debounce (a dev
- * server, `tail -f`, a test watcher) pushed the save out forever. Renaming a
- * group or rearranging panes then never reached disk until the output stopped
- * — and if the app was quit while it was still streaming, all of it was lost.
- *
- * So: coalesce bursts as before, but never go longer than PERSIST_MAX_WAIT_MS
- * without writing.
- */
-function schedulePersist(state) {
-  pendingPersistState = state;
-  clearTimeout(persistTimer);
-  if (persistDeadline === null) persistDeadline = Date.now() + PERSIST_MAX_WAIT_MS;
-  const wait = Math.max(0, Math.min(PERSIST_DEBOUNCE_MS, persistDeadline - Date.now()));
-  persistTimer = setTimeout(flushPersist, wait);
-}
-
-/** Write whatever is pending right now. Safe to call when nothing is. */
-function flushPersist() {
-  clearTimeout(persistTimer);
-  persistTimer = null;
-  persistDeadline = null;
-  const state = pendingPersistState;
-  pendingPersistState = null;
-  if (state) saveState(PERSIST_KEY, buildPersistedPayload(state));
-}
-
-/** Tolerantly collect the leaves of an untrusted (possibly hand-edited) tree. */
-function collectRawLeaves(node, acc = []) {
-  if (!node || typeof node !== 'object') return acc;
-  if (node.type === 'split' && Array.isArray(node.children)) {
-    for (const child of node.children) collectRawLeaves(child, acc);
-    return acc;
-  }
-  if (node.type === 'leaf') acc.push(node);
-  return acc;
-}
-
-/**
- * v1 → v2 workspace migration.
- *
- * v1 persisted ONE split tree whose leaves WERE the groups, all rendered side
- * by side, plus a `groupViewMode`/`focusedPaneId` pair that faked showing only
- * one of them. Because a v1 leaf already was a group, the migration is total:
- * every leaf becomes a v2 group with a single pane — the leaf's `name` becomes
- * the group's name, the leaf's id stays the pane id (so ids keep matching what
- * was saved), and sibling order is preserved so the group switcher lists the
- * groups exactly as they were laid out left-to-right.
- *
- * The split nodes BETWEEN v1 leaves are dropped: with groups never rendered
- * side by side they have no referent any more.
- *
- * The active group is the old focus target (only meaningful when v1 was in
- * 'focus' mode), else the group holding `activePaneId`, else the first.
- *
- * Returns a v2 workspace payload (`{ groups, activeGroupId, tabs }`) — i.e.
- * exactly what `restoreSavedLayout` consumes — or null when there is nothing
- * worth restoring.
- */
-export function migrateV1Workspace(v1) {
-  if (!v1 || typeof v1 !== 'object') return null;
-
-  const tabs = (Array.isArray(v1.tabs) ? v1.tabs : [])
-    .filter((t) => t && typeof t.id === 'string' && t.id)
-    .map((t) => ({ id: t.id, title: t.title, cwd: t.cwd }));
-  const leaves = collectRawLeaves(v1.splitTree);
-  if (tabs.length === 0 || leaves.length === 0) return null;
-
-  const createdAt = Date.now();
-  const groups = leaves.map((leaf, i) => {
-    const paneId = typeof leaf.id === 'string' && leaf.id ? leaf.id : `pane-migrated-${i + 1}`;
-    const tabIds = (Array.isArray(leaf.tabIds) ? leaf.tabIds : []).filter((id) => typeof id === 'string');
-    return {
-      // A distinct prefix keeps migrated ids clear of every `group-N` the
-      // counter will ever mint.
-      id: `group-migrated-${i + 1}`,
-      name: (typeof leaf.name === 'string' && leaf.name.trim()) || `Group ${i + 1}`,
-      createdAt,
-      activePaneId: paneId,
-      tree: {
-        type: 'leaf',
-        id: paneId,
-        tabIds,
-        activeTabId: tabIds.includes(leaf.activeTabId) ? leaf.activeTabId : tabIds[0] ?? null,
-      },
-    };
-  });
-
-  const byPaneId = (paneId) => (paneId ? groups.find((g) => g.tree.id === paneId) : null);
-  const active =
-    (v1.groupViewMode === 'focus' ? byPaneId(v1.focusedPaneId) : null) ||
-    byPaneId(v1.activePaneId) ||
-    groups[0];
-
-  return { groups, activeGroupId: active.id, tabs };
-}
-
-/**
- * Copy the pre-upgrade payload aside before this version can write over it.
- *
- * The upgrade launch is the one launch where the saved workspace is
- * irreplaceable: if the restore fails for any reason the write-behind replaces
- * it with a fresh single-terminal v2 payload, and rolling back does not help
- * because the older build rejects v2. Cheap insurance, written once.
- */
-function backUpPreUpgradePayload() {
-  try {
-    if (typeof localStorage === 'undefined' || localStorage === null) return;
-    if (localStorage.getItem(PERSIST_BACKUP_KEY) != null) return;
-    const raw = localStorage.getItem(PERSIST_KEY);
-    if (raw != null) localStorage.setItem(PERSIST_BACKUP_KEY, raw);
-  } catch (_) {
-    // storage unavailable or full — the restore still goes ahead
-  }
-}
-
-/**
- * Read the live workspace payload, migrating an older schema instead of
- * throwing it away.
- *
- * `loadState` deliberately returns the fallback for ANY version mismatch,
- * which for this key would mean: bootstrap a single terminal, then let the
- * 300ms write-behind overwrite the user's real workspace. So this goes through
- * `loadVersionedState` and branches on the version explicitly; anything
- * unrecognised (including a *newer* schema written by a future build) returns
- * null, which bootstraps but — because nothing is understood — is the only
- * safe reading.
- */
-function loadWorkspacePayload() {
-  const stored = loadVersionedState(PERSIST_KEY);
-  if (!stored) return null;
-  if (stored.version === SCHEMA_VERSION) {
-    return stored.data && typeof stored.data === 'object' ? stored.data : null;
-  }
-  if (stored.version === 1) {
-    backUpPreUpgradePayload();
-    return migrateV1Workspace(stored.data);
-  }
-  return null;
-}
-
-/** Give a v1 saved group (a flat tab list, no layout) the single-pane tree v2 expects. */
-function migrateV1SavedGroup(entry, index) {
-  const tabs = (Array.isArray(entry.tabs) ? entry.tabs : [])
-    .filter(Boolean)
-    .map((t, i) => ({ slotId: `slot-${i}`, title: t.title, cwd: t.cwd }));
-  if (tabs.length === 0) return null;
-  const paneId = `saved-pane-${index + 1}`;
-  return {
-    id: entry.id,
-    name: typeof entry.name === 'string' && entry.name ? entry.name : 'Saved group',
-    savedAt: typeof entry.savedAt === 'number' ? entry.savedAt : Date.now(),
-    tabs,
-    activePaneId: paneId,
-    tree: {
-      type: 'leaf',
-      id: paneId,
-      tabIds: tabs.map((t) => t.slotId),
-      activeTabId: tabs[0].slotId,
-    },
-  };
-}
-
-/**
- * A saved group carries a layout but cannot carry live tab ids, so its tree
- * references stable SLOT ids (`slot-0`, `slot-1`, …) that `loadSavedGroup`
- * maps onto freshly spawned tabs. `tabs` stays a flat array — the Terminals
- * panel renders `entry.tabs.length`.
- *
- * A slot may carry a startup command (`command`, see src/lib/startupCommands.js
- * — what makes a saved group a layout template). It is optional, so every
- * entry saved before it existed reads exactly as it did, and it is cleaned on
- * the way in: a command a hand edit made multi-line is dropped here, never
- * typed into a shell.
- */
-function normalizeSavedEntry(entry, index) {
-  if (!entry || typeof entry !== 'object') return null;
-  if (typeof entry.id !== 'string' || !Array.isArray(entry.tabs) || entry.tabs.length === 0) return null;
-  const hasSlots = entry.tabs.every((t) => t && typeof t.slotId === 'string' && t.slotId);
-  if (!hasSlots || !entry.tree) return migrateV1SavedGroup(entry, index);
-  const slotIds = new Set(entry.tabs.map((t) => t.slotId));
-  const tree = normalizeTree(pruneTree(sanitizeRestoredTree(entry.tree, slotIds, new Set())));
-  if (!tree) return migrateV1SavedGroup(entry, index);
-  return { ...entry, tabs: entry.tabs.map(normalizeSlotCommand), tree };
-}
-
-/** The same cleaning for every group a saved workspace holds. */
-function normalizeWorkspaceCommands(workspace) {
-  return {
-    ...workspace,
-    groups: workspace.groups.map((group) =>
-      group && Array.isArray(group.tabs) ? { ...group, tabs: group.tabs.map(normalizeSlotCommand) } : group
-    ),
-  };
-}
-
-/**
- * Read the saved-group list, tolerating a corrupt or stale payload.
- *
- * v1 entries are migrated on READ and deliberately not written back: the
- * on-disk payload is only rewritten when the user next saves, renames or
- * deletes a group, so a bad migration can never eat the list on its own.
- */
-function loadSavedWorkspaces() {
-  const stored = loadVersionedState(SAVED_WORKSPACES_KEY);
-  if (!stored || stored.version !== SCHEMA_VERSION) return [];
-  const list = Array.isArray(stored.data) ? stored.data : [];
-  return list
-    .filter((w) => w && typeof w.id === 'string' && Array.isArray(w.groups) && w.groups.length > 0)
-    .map(normalizeWorkspaceCommands);
-}
-
-function loadSavedGroups() {
-  const stored = loadVersionedState(SAVED_GROUPS_KEY);
-  if (!stored) return [];
-  if (stored.version !== SCHEMA_VERSION && stored.version !== 1) return [];
-  const list = Array.isArray(stored.data) ? stored.data : [];
-  return list.map(normalizeSavedEntry).filter(Boolean);
-}
-
-/**
- * Rebuild a saved tree, dropping any reference to a tab that failed to restore
- * and to any tab already claimed by an earlier group (a tab lives in exactly
- * one pane of exactly one group). `pruneTree` then removes any pane that ends
- * up empty and collapses single-child splits.
- */
-function sanitizeRestoredTree(node, validTabIds, claimed, withEditors = editorsPersisted()) {
-  if (!node || typeof node !== 'object') return null;
-  if (node.type === 'leaf' && node.kind === EDITOR_KIND) {
-    // An editor leaf comes back EMPTY, whatever a hand-edited payload put in
-    // it: its files are the editor session's to restore (FB8, FB9).
-    if (!withEditors) return null;
-    return { type: 'leaf', kind: EDITOR_KIND, id: typeof node.id === 'string' && node.id ? node.id : makePaneId(), tabIds: [], activeTabId: null };
-  }
-  if (node.type === 'leaf') {
-    const tabIds = (Array.isArray(node.tabIds) ? node.tabIds : []).filter((id) => {
-      if (!validTabIds.has(id) || claimed.has(id)) return false;
-      claimed.add(id);
-      return true;
-    });
-    const activeTabId = tabIds.includes(node.activeTabId) ? node.activeTabId : tabIds[0] ?? null;
-    return {
-      type: 'leaf',
-      id: typeof node.id === 'string' && node.id ? node.id : makePaneId(),
-      tabIds,
-      activeTabId,
-    };
-  }
-  if (node.type === 'split' && Array.isArray(node.children)) {
-    const children = node.children
-      .map((c) => sanitizeRestoredTree(c, validTabIds, claimed, withEditors))
-      .filter(Boolean);
-    return {
-      type: 'split',
-      id: typeof node.id === 'string' && node.id ? node.id : makeSplitId(),
-      direction: node.direction === 'vertical' ? 'vertical' : 'horizontal',
-      children,
-      // Sizes only survive intact when nothing was dropped; `normalizeTree`
-      // and `pruneTree` renormalize whenever a child disappears.
-      ...(Array.isArray(node.sizes) && node.sizes.length === children.length
-        ? { sizes: [...node.sizes] }
-        : {}),
-    };
-  }
-  return null;
-}
-
-/** Rewrite every tabId in a tree through `map`, dropping unmapped ones. */
-function remapTreeTabIds(node, map) {
-  if (!node) return null;
-  if (node.type === 'leaf') {
-    const tabIds = node.tabIds.map((id) => map.get(id)).filter(Boolean);
-    return {
-      ...node,
-      tabIds,
-      activeTabId: map.get(node.activeTabId) && tabIds.includes(map.get(node.activeTabId))
-        ? map.get(node.activeTabId)
-        : tabIds[0] ?? null,
-    };
-  }
-  return { ...node, children: node.children.map((c) => remapTreeTabIds(c, map)) };
-}
-
-/**
- * The layout a start puts in place — the restored one, or a fresh start's
- * first terminal — with every terminal already in the store kept in it.
- *
- * A start begins with no terminals, and its layout used to replace `tabs`
- * along with the placeholder group: a terminal made while it ran vanished
- * from the screen with its shell still running. New terminals now wait for
- * the start (see `spawnTab`); this keeps one made before it began, or any
- * that gets past that wait, rather than dropping it. It goes into the active
- * pane of the group on screen and is shown, as a new terminal is.
- *
- * A restore keeps the tab ids it saved, and the counter starts from one on
- * every launch, so a terminal made before the restore can hold an id a
- * restored one is about to take. Two tabs with one id would share one xterm
- * (the registry keys on it), so the restored terminal takes a new id instead.
- *
- * `layout` is `{ tabs, groups, activeGroupId, activeTabId }`; so is what
- * comes back, ready for `set()`. `heldAtStart`: the file tabs some leaf
- * already held when this start began (see `carryEditorLeaves`).
- */
-function keepTabsMadeMeanwhile(state, layout, heldAtStart = NO_EDITOR_IDS) {
-  const kept = state.tabs;
-  const carried = carryEditorLeaves(state, layout, heldAtStart);
-  if (kept.length === 0) return carried === layout ? layout : settle(state, carried);
-  layout = carried;
-
-  const taken = new Set(kept.map((t) => t.id));
-  const ids = new Map(layout.tabs.map((t) => [t.id, taken.has(t.id) ? makeTabId() : t.id]));
-  const layoutTabs = layout.tabs.map((t) => ({ ...t, id: ids.get(t.id) }));
-  const groups = layout.groups.map((g) => ({ ...g, tree: remapTreeTabIds(g.tree, ids) }));
-  const active = groups.find((g) => g.id === layout.activeGroupId) || groups[0];
-  const tree = kept.reduce((t, tab) => addTabToPane(t, active.activePaneId, tab.id), active.tree);
-  return settle(state, {
-    tabs: [...layoutTabs, ...kept],
-    groups: groups.map((g) => (g === active ? { ...g, tree } : g)),
-    activeGroupId: active.id,
-    activeTabId: kept[kept.length - 1].id,
-  });
-}
-
-/**
- * `layout` with the files placed before it landed kept in it (sibling B,
- * FB8): an editor leaf of the layout being replaced (`state.groups`) that
- * holds files fills the layout's editor leaf of the same id — how a session
- * restored before the terminal restore finds its groups — and the rest are
- * wrapped, splits and all, above the active group of `layout` at [60, 40].
- * Nothing is closed. The same `layout` comes back when there is nothing to
- * carry.
- *
- * Only files placed while this start ran: those that exist (the bridge), and
- * not among `heldAtStart`, what some leaf held when the start began. In the
- * app that is nothing — the start runs once a page, from App's mount effect,
- * before the editor's init and before anything can open a file — but a
- * start run again on a store that still holds an earlier run's leaves (the
- * suites' relaunches) must not take that run's files for new ones.
- */
-function carryEditorLeaves(state, layout, heldAtStart = NO_EDITOR_IDS) {
-  const exists = editorTabIds();
-  const live = (id) => exists.has(id) && !heldAtStart.has(id);
-  const placed = (tree) =>
-    mapTree(tree, (n) => {
-      if (n.type !== 'leaf' || !isEditorLeaf(n)) return n;
-      const tabIds = n.tabIds.filter(live);
-      return tabIds.length === n.tabIds.length ? n : { ...n, tabIds, activeTabId: tabIds.includes(n.activeTabId) ? n.activeTabId : tabIds[0] ?? null };
-    });
-  const sources = state.groups.map((g) => ({ ...g, tree: placed(g.tree) }));
-  const before = sources
-    .flatMap((g) => collectLeaves(g.tree).filter(isEditorLeaf))
-    .filter((l) => l.tabIds.length > 0);
-  if (before.length === 0) return layout;
-  const into = new Map();
-  for (const g of layout.groups) for (const l of collectLeaves(g.tree)) if (isEditorLeaf(l)) into.set(l.id, g.id);
-  const matched = new Map(before.filter((l) => into.has(l.id)).map((l) => [l.id, l]));
-  let groups = layout.groups.map((g) => {
-    let tree = g.tree;
-    let changed = false;
-    for (const [id, leaf] of matched) {
-      if (into.get(id) !== g.id) continue;
-      tree = replaceNode(tree, id, (n) => ({ ...n, tabIds: [...leaf.tabIds], activeTabId: leaf.activeTabId ?? leaf.tabIds[0] }));
-      waitingEditorLeaves.delete(id);
-      changed = true;
-    }
-    return changed ? { ...g, tree } : g;
-  });
-  // What did not match keeps its own arrangement: each old group's editor
-  // projection without the matched leaves, one block per group.
-  // Fresh ids for them: one minted before the restore could be an id the
-  // restored layout gives a pane of its own.
-  const renamed = new Map();
-  const blocks = sources
-    .map((g) => projectTree(removeLeaves(g.tree, matched), EDITOR_KIND))
-    .map((tree) => (tree ? regeneratePaneIds(pruneTree(tree), renamed) : null))
-    .filter(Boolean);
-  if (blocks.length > 0) {
-    const block = blocks.length === 1
-      ? blocks[0]
-      : { type: 'split', id: makeSplitId(), direction: 'horizontal', children: blocks, sizes: evenSizes(blocks.length) };
-    const activeId = layout.groups.some((g) => g.id === layout.activeGroupId) ? layout.activeGroupId : layout.groups[0]?.id;
-    // The editor pane the group on screen had stays the editor pane, under
-    // its new id: an editor restore that landed first set it (`activePane`).
-    const shownBefore = state.groups.find((g) => g.id === state.activeGroupId)?.editorPaneId;
-    const editorPaneId = renamed.get(shownBefore) ?? collectLeaves(block).find(isEditorLeaf)?.id;
-    groups = groups.map((g) => (g.id === activeId ? { ...g, tree: wrapWithEditorLeaf(g.tree, block), editorPaneId } : g));
-  }
-  return { ...layout, groups };
-}
-
-/** `tree` without the leaves whose ids are keys of `ids`. */
-function removeLeaves(tree, ids) {
-  let out = tree;
-  for (const id of ids.keys()) out = out ? removePane(out, id) : null;
-  return out;
-}
-
-/** Give every pane in a tree a brand-new id, so the same layout can be loaded twice. */
-function regeneratePaneIds(node, idMap = new Map()) {
-  if (!node) return null;
-  if (node.type === 'leaf') {
-    const id = makePaneId();
-    idMap.set(node.id, id);
-    return { ...node, id };
-  }
-  return {
-    ...node,
-    id: makeSplitId(),
-    children: node.children.map((c) => regeneratePaneIds(c, idMap)),
-  };
-}
 
 let unlisteners = [];
 let listening = false;
@@ -1648,6 +306,22 @@ export const FORK_HIDDEN_NOTE =
 
 /** What it says when something was running in it by the time the fork was to be typed. */
 export const FORK_BUSY_NOTE = 'Not forked — something is running in this terminal, and the fork would have been typed into it. Fork the conversation again.';
+
+// The console lines below carry the user's own text — a command line, a
+// folder, a tab's or a conversation's title — as a further argument after a
+// fixed message. The console shows it all; Copy Diagnostics' page ring keeps
+// the fixed message alone (`withholdConsoleDetails`, src/lib/diagnostics.js),
+// so none of that text is ever in a report.
+/** A project command's notice no terminal could show (`runProjectCommand`): it quotes the line. */
+const PROJECT_COMMAND_NOT_SHOWN = withholdConsoleDetails('[TerminalStore] A project command was not typed, and no terminal could show why:');
+/** A Resume's note no terminal could show (`resumeAgent`): it names the folder or the conversation's title. */
+const RESUME_NOTE_NOT_SHOWN = withholdConsoleDetails('[TerminalStore] A resume continues the most recent conversation, and no terminal could show why:');
+/** A new terminal's folder its shell could not start in (`createTab`). */
+const START_DIR_REFUSED = withholdConsoleDetails('[TerminalStore] Could not start a terminal in its folder — using the default directory:');
+/** The first terminal's folder its shell could not start in (`init`). */
+const FIRST_DIR_REFUSED = withholdConsoleDetails('[TerminalStore] Could not start the first terminal in its folder — using the open folder:');
+/** A saved terminal that could not be restored (`restoreSavedLayout`): the detail is its title. */
+const RESTORE_SKIPPED = withholdConsoleDetails('[TerminalStore] Could not restore a terminal — skipping it:');
 
 /**
  * Who wants to hear that a Resume started a NEW conversation in place of the
@@ -2038,19 +712,56 @@ export function __setSubmitInfersRunning(on) {
 }
 
 /**
- * How long a new shell has to draw its first prompt before an agent is typed
- * into it anyway (see `startAgent`).
+ * How long a new shell has to draw its first prompt before a line NexTerm
+ * types on its own — an agent, a resume, a fork, a startup or project
+ * command — goes in anyway, or, for a shell that reports its first prompt,
+ * is held (see `untilPromptReady`).
  *
- * The prompt is recognised by its OSC 133 "D": every shell NexTerm integrates
- * sends one with every prompt, the first included. One with no integration —
- * fish, sh — never will, and is typed into once this is up, as it always was.
- * Counted from when the shell started, so it is only ever waited out on a
- * terminal that has just opened. Long enough for most shells to load their rc
- * files and a PowerShell its profile; one slower than that is typed into
- * early, which is how every agent was typed before there was a wait.
+ * The prompt is recognised by its OSC 133 "D". Every shell NexTerm
+ * integrates sends one with every prompt, the first included, and the
+ * backend says which shell will (`reports_prompt` on the spawn result,
+ * kept as the tab's `reportsPrompt`): zsh, bash, PowerShell, cmd. One with
+ * no integration — fish, sh, WSL's launcher — never will, and is typed into
+ * once this is up, as it always was. Counted from when the shell started, so
+ * it is only ever waited out on a terminal that has just opened.
+ *
+ * A shell that reports but has not drawn its prompt by then is not typed
+ * into early any more: an rc file that is slow, or that is asking something
+ * (compinit's insecure-directories question, a `read`), would take the line
+ * as its answer. The line is held instead, with no time limit, until the D
+ * comes, the user picks Type Now or Cancel (`typeHeldNow`,
+ * `cancelHeldTyping`), or the terminal closes or its shell exits.
  */
 export const AGENT_PROMPT_WAIT_MS = 3000;
 let agentPromptWaitMs = AGENT_PROMPT_WAIT_MS;
+
+/**
+ * Lines held for a shell's first prompt (`untilPromptReady`), by tab id:
+ * `{ sessionId, since, waiters }`, each waiter `{ label, release }`. Kept
+ * here rather than in the store, as `typingOwnLine` and `resolveTimers`
+ * are: what it holds are callbacks. The store shows only what the strip
+ * needs (`tab.promptHold`, `{ since, items }`, never saved). Every waiter on
+ * a tab shares one decision: the D, Type Now, Cancel, or the terminal gone.
+ */
+const promptHolds = new Map();
+
+/**
+ * Tabs whose user picked Type Now (`typeHeldNow`), by tab id: the session
+ * it was picked for. That shell has said nothing in time once, and the user
+ * chose to type into it anyway: a later wait in the same shell — the second
+ * look after Resume's or a fork's lookup, the next agent started there — is
+ * not held again but goes by the prompt wait, as for a shell that never
+ * reports. A new shell (`restartShell`) is held again.
+ */
+const typedWithoutPrompt = new Map();
+
+/** How many waits for a prompt are subscribed to the store right now (`__typingWaitCount`). */
+let typingWaits = 0;
+
+/** Test hook: how many waits for a prompt, or for a password prompt to go, are subscribed to the store. */
+export function __typingWaitCount() {
+  return typingWaits;
+}
 
 /** How often the typing guard asks the backend again while a terminal is asking for a password (`untilTypingSafe`). */
 const HIDDEN_RECHECK_MS = 250;
@@ -2129,44 +840,6 @@ function nextDefaultTitle(tabs, preferred = null) {
   let n = 1;
   while (taken.has(n)) n += 1;
   return `Terminal ${n}`;
-}
-
-/**
- * The default name for group `groupId` when its name is cleared: a "Group N"
- * no OTHER group is called, the way `nextDefaultTitle` numbers terminals.
- *
- * It used to be `Group ${position + 1}`, which reads its number off where the
- * group sits now — and groups move. Drag "Group 3" to the front, clear the
- * name of the group now second, and there were two "Group 2"s.
- *
- * A group already called "Group N" keeps N when nothing else uses it, so
- * clearing a default name leaves it as it was; otherwise it gets the lowest
- * number nobody uses.
- *
- * A group being made has no id yet (`null`), so every group there is counts
- * and it gets the lowest free number. New groups were numbered by how many
- * groups there were, which reused a number the moment one in the middle
- * closed: with Group 1, 2 and 3, close Group 2, make a new one, and there
- * were two "Group 3"s.
- */
-function nextDefaultGroupName(groups, groupId) {
-  const numberIn = (name) => {
-    const match = /^Group (\d+)$/.exec(name || '');
-    return match ? Number(match[1]) : null;
-  };
-
-  const taken = new Set();
-  let own = null;
-  for (const group of groups || []) {
-    const n = numberIn(group?.name);
-    if (group?.id === groupId) own = n;
-    else if (n !== null) taken.add(n);
-  }
-
-  if (own !== null && !taken.has(own)) return `Group ${own}`;
-  let n = 1;
-  while (taken.has(n)) n += 1;
-  return `Group ${n}`;
 }
 
 // The bootstrap still running, shared by every init() until it settles — see init.
@@ -2945,7 +1618,7 @@ export const useTerminalStore = create((set, get, api) => {
         // directory already falls back; an unusable one does the same, rather
         // than a setting pointing there costing every new terminal.
         if (startDir === null || strictCwd) throw err;
-        console.warn(`[TerminalStore] Could not start a terminal in "${startDir}" — using the default directory:`, err);
+        console.warn(START_DIR_REFUSED, startDir, err);
         ptySession = await spawnAt(null);
       }
 
@@ -2979,6 +1652,10 @@ export const useTerminalStore = create((set, get, api) => {
         // When this shell started: how long an agent waits for its first
         // prompt is counted from here (see `untilPromptReady`).
         spawnedAt: Date.now(),
+        // Whether this shell will say when its first prompt is up (a D):
+        // then a line typed on the user's behalf is held for it rather than
+        // typed at the prompt wait (`untilPromptReady`). Missing means no.
+        reportsPrompt: ptySession.reports_prompt === true,
       };
 
       set((state) => ({ tabs: [...state.tabs, newTab] }));
@@ -3013,16 +1690,78 @@ export const useTerminalStore = create((set, get, api) => {
     }
   };
 
+  /** Show `tabId`'s hold as it is now (`tab.promptHold`), or none: what the strip draws. */
+  const showPromptHold = (tabId) => {
+    const hold = promptHolds.get(tabId);
+    const shown = hold ? { since: hold.since, items: [...hold.waiters].map((w) => w.label) } : null;
+    const tab = get().tabs.find((t) => t.id === tabId);
+    if (!tab || (!shown && !tab.promptHold)) return;
+    set((state) => ({ tabs: state.tabs.map((t) => (t.id === tabId ? { ...t, promptHold: shown } : t)) }));
+  };
+
+  /** Join `tabId`'s hold for `sessionId`, starting one if there is none. Returns the waiter. */
+  const joinPromptHold = (tabId, sessionId, label, release) => {
+    let hold = promptHolds.get(tabId);
+    if (!hold || hold.sessionId !== sessionId) {
+      hold = { sessionId, since: Date.now(), waiters: new Set() };
+      promptHolds.set(tabId, hold);
+    }
+    const waiter = { label: typeof label === 'string' && label ? label : 'a command', release };
+    hold.waiters.add(waiter);
+    showPromptHold(tabId);
+    return waiter;
+  };
+
+  /** A waiter is done, however it ended. The last one out ends the hold, and the strip goes. */
+  const leavePromptHold = (tabId, waiter) => {
+    const hold = promptHolds.get(tabId);
+    if (!hold || !hold.waiters.delete(waiter)) return;
+    if (hold.waiters.size === 0) promptHolds.delete(tabId);
+    showPromptHold(tabId);
+  };
+
+  /**
+   * End `tabId`'s hold with one decision for every waiter on it: 'timeout'
+   * (Type Now — typed as at the prompt wait, unwatched) or 'cancelled'.
+   * Returns whether there was a hold.
+   */
+  const releasePromptHold = (tabId, result) => {
+    const hold = promptHolds.get(tabId);
+    if (!hold) return false;
+    if (result === 'timeout') typedWithoutPrompt.set(tabId, hold.sessionId);
+    for (const waiter of [...hold.waiters]) waiter.release(result);
+    return true;
+  };
+
   /**
    * Wait until `tabId`'s shell has drawn its first prompt, which it says with
    * the first OSC 133 "D" its session reports. Resolves with:
    *
-   *   'ready'   it has, now or earlier
-   *   'timeout' it has not, AGENT_PROMPT_WAIT_MS after the shell started —
-   *             for fish or sh, which send no D, that is every time
-   *   'gone'    the tab closed, or its shell exited or was replaced, first
+   *   'ready'     it has, now or earlier
+   *   'timeout'   it has not, AGENT_PROMPT_WAIT_MS after the shell started,
+   *               and it never will: fish, sh, WSL's launcher (no
+   *               `reportsPrompt`). Also what Type Now (`typeHeldNow`) ends
+   *               a hold with: typed the same way, unwatched
+   *   'cancelled' the user picked Cancel on the hold (`cancelHeldTyping`)
+   *   'starting'  `deadline` came first (see below)
+   *   'gone'      the tab closed, or its shell exited or was replaced, first
+   *
+   * A shell that reports its first prompt (`reportsPrompt`) and has not by
+   * the end of the prompt wait is HELD rather than typed into: its rc file
+   * is still running, and may be asking something (compinit's
+   * insecure-directories question, a `read`) that would take the line as
+   * its answer. The waiter joins the tab's hold (`promptHolds`), the strip
+   * shows it (`tab.promptHold`, with `label`), and it waits with no time
+   * limit for the D ('ready', typed watched as ever), Type Now, Cancel, or
+   * the terminal going. After a Type Now in this shell
+   * (`typedWithoutPrompt`) it is not held again.
+   *
+   * With `deadline` (an absolute time) the wait never holds and never joins
+   * a hold: `typeForProgram` has to answer within its request, so a shell
+   * that would hold is 'starting' at the deadline. Every way out clears the
+   * timer, unsubscribes, and leaves the hold.
    */
-  const untilPromptReady = (tabId) =>
+  const untilPromptReady = (tabId, { label = null, deadline = null } = {}) =>
     new Promise((resolve) => {
       const tab = get().tabs.find((t) => t.id === tabId);
       const sessionId = tab?.sessionId;
@@ -3032,21 +1771,48 @@ export const useTerminalStore = create((set, get, api) => {
         return endsOf(sessionId) > 0 ? 'ready' : null;
       };
       const already = readiness(get());
-      const left = (tab?.spawnedAt ?? 0) + agentPromptWaitMs - Date.now();
-      if (already || left <= 0) {
-        resolve(already || 'timeout');
+      if (already) {
+        resolve(already);
         return;
       }
+      const reports = Boolean(tab?.reportsPrompt) && typedWithoutPrompt.get(tabId) !== sessionId;
+      const waitEnds = (tab?.spawnedAt ?? 0) + agentPromptWaitMs;
+      // When this wait is up, and what it does then: resolve 'timeout' (a
+      // shell that never reports), hold (one that does), or resolve
+      // 'starting' (a deadline that comes first, or would end a hold).
+      let ends = waitEnds;
+      let atEnd = reports ? 'hold' : 'timeout';
+      if (deadline !== null && (reports || deadline < waitEnds)) {
+        ends = deadline;
+        atEnd = 'starting';
+      }
+      const left = ends - Date.now();
+      if (left <= 0 && atEnd !== 'hold') {
+        resolve(atEnd);
+        return;
+      }
+      let done = false;
+      let timer = null;
+      let waiter = null;
       const finish = (result) => {
+        if (done) return;
+        done = true;
         clearTimeout(timer);
         unsubscribe();
+        typingWaits -= 1;
+        if (waiter) leavePromptHold(tabId, waiter);
         resolve(result);
       };
-      const timer = setTimeout(() => finish('timeout'), left);
       const unsubscribe = api.subscribe((state) => {
         const result = readiness(state);
         if (result) finish(result);
       });
+      typingWaits += 1;
+      const hold = () => {
+        if (!done) waiter = joinPromptHold(tabId, sessionId, label, finish);
+      };
+      if (left <= 0) hold();
+      else timer = setTimeout(() => (atEnd === 'hold' ? hold() : finish(atEnd)), left);
     });
 
   /**
@@ -3057,19 +1823,24 @@ export const useTerminalStore = create((set, get, api) => {
    * key's passphrase, a `read -s` — takes whatever is typed as the password,
    * shown nowhere, and a command typed there would be sent as one.
    *
-   * The wait is the one there already was, no longer: until the prompt wait
-   * is up (AGENT_PROMPT_WAIT_MS after the shell started). Resolves with what
-   * `untilPromptReady` did — 'ready', 'timeout' or 'gone' — or with 'hidden'
-   * when the terminal was still asking for a password when the wait was up:
-   * then nothing may be typed, and the caller says so in the terminal.
+   * The password wait is the one there already was, no longer: until the
+   * prompt wait is up (AGENT_PROMPT_WAIT_MS after the shell started). A
+   * shell that reports its first prompt may have been held longer than that
+   * for it (`untilPromptReady`, with `label` and `deadline` passed on); a
+   * line released late — by its D or by Type Now — is checked once more and
+   * not waited for. Resolves with what `untilPromptReady` did — 'ready',
+   * 'timeout', 'cancelled', 'starting' or 'gone' — or with 'hidden' when the
+   * terminal was still asking for a password when the wait was up: then
+   * nothing may be typed, and the caller says so in the terminal. Each
+   * caller handles 'cancelled' as it does 'gone' or 'hidden': nothing typed.
    *
    * What the USER types and pastes is never held: answering the prompt is
    * the whole point, and pasting from a password manager is how most people
    * do it.
    */
-  const untilTypingSafe = async (tabId) => {
-    const readiness = await untilPromptReady(tabId);
-    if (readiness === 'gone') return readiness;
+  const untilTypingSafe = async (tabId, wait = {}) => {
+    const readiness = await untilPromptReady(tabId, wait);
+    if (readiness === 'gone' || readiness === 'cancelled' || readiness === 'starting') return readiness;
     const tab = get().tabs.find((t) => t.id === tabId);
     const sessionId = tab?.sessionId;
     const deadline = (tab?.spawnedAt ?? 0) + agentPromptWaitMs;
@@ -3106,9 +1877,14 @@ export const useTerminalStore = create((set, get, api) => {
         const unsubscribe = api.subscribe((state) => {
           if (gone(state) || typingHidden(state, tabId) !== told) done();
         });
+        typingWaits += 1;
+        let over = false;
         function done() {
+          if (over) return;
+          over = true;
           clearTimeout(timer);
           unsubscribe();
+          typingWaits -= 1;
           resolve();
         }
       });
@@ -3132,19 +1908,26 @@ export const useTerminalStore = create((set, get, api) => {
    *   - a read-only terminal (src/lib/readOnly.js), before the wait and
    *     right before the write: nothing, and the terminal says why
    *     (`readOnly`);
+   *   - held for the first prompt of a shell that reports it (`label` names
+   *     the line on the strip) and the user picked Cancel: nothing, and the
+   *     terminal says so (`cancelled`, the line in the terminal only);
    *   - else `writeRaw`, exactly what pressing the keys would send.
    *
    * Resolves with whether it was typed.
    */
-  const typeWhenSafe = async (tabId, data, { hidden, busy, readOnly, check = null }) => {
+  const typeWhenSafe = async (tabId, data, { hidden, busy, readOnly, cancelled, label = null, check = null }) => {
     const refusedReadOnly = () => {
       if (!isReadOnly(get(), tabId)) return false;
       notifyTerminal(tabId, readOnly);
       return true;
     };
     if (refusedReadOnly()) return false;
-    const readiness = await untilTypingSafe(tabId);
+    const readiness = await untilTypingSafe(tabId, { label });
     if (readiness === 'gone') return false;
+    if (readiness === 'cancelled') {
+      notifyTerminal(tabId, cancelled);
+      return false;
+    }
     if (readiness === 'hidden') {
       notifyTerminal(tabId, hidden);
       return false;
@@ -3651,6 +2434,7 @@ export const useTerminalStore = create((set, get, api) => {
     forgetAgentTitle(tabId);
     opencodeResumers.delete(tabId);
     continuedLatest.delete(tabId);
+    typedWithoutPrompt.delete(tabId);
   };
 
   /** Forget a terminal's conversation bookkeeping: it closed, or its agent ended. */
@@ -4127,10 +2911,7 @@ export const useTerminalStore = create((set, get, api) => {
           // abandoned the ENTIRE restore and the write-behind then replaced the
           // saved workspace with a single fresh terminal — one flaky ConPTY
           // call costing the user every group they had.
-          console.error(
-            `[TerminalStore] Could not restore terminal "${savedTab.title || savedTab.id}" — skipping it:`,
-            err
-          );
+          console.error(RESTORE_SKIPPED, savedTab.title || savedTab.id, err);
           continue;
         }
       }
@@ -4158,6 +2939,8 @@ export const useTerminalStore = create((set, get, api) => {
         agent: serializeAgent(savedTab.agent),
         agentResumeOffered: Boolean(serializeAgent(savedTab.agent)),
         spawnedAt: Date.now(),
+        // As `spawnTab`: the NEW shell's, never saved.
+        reportsPrompt: ptySession.reports_prompt === true,
       });
     }
 
@@ -4996,6 +3779,26 @@ export const useTerminalStore = create((set, get, api) => {
     },
 
     /**
+     * Type Now, on the strip of a terminal whose lines are held for its
+     * shell's first prompt (`untilPromptReady`): every held line goes in now,
+     * as it would have at the prompt wait — unwatched, since nothing says
+     * where the line stands — after its caller's own checks, the password
+     * prompt first (`untilTypingSafe`). Later waits in this shell are not held
+     * again (`typedWithoutPrompt`). Resolves nothing; returns whether there
+     * was a hold. Nothing at all without one.
+     */
+    typeHeldNow: (tabId) => releasePromptHold(tabId, 'timeout'),
+
+    /**
+     * Cancel, on the same strip: nothing held is typed, and each caller ends
+     * as it does when its terminal goes — an agent not started and not
+     * recorded, a resume offered again, a fork left untyped, a startup or
+     * project command said not typed in the terminal. Returns whether there
+     * was a hold. Nothing at all without one.
+     */
+    cancelHeldTyping: (tabId) => releasePromptHold(tabId, 'cancelled'),
+
+    /**
      * Type `data` — keys or text a program sent with `nexterm-cli send`
      * (stage 7, spec D4), already encoded for this terminal's modes — into
      * `tabId`, the way the user's own keys go (`writeRaw`: the line followed
@@ -5007,7 +3810,10 @@ export const useTerminalStore = create((set, get, api) => {
      * the command is for. A shell started a moment ago is waited for until
      * its first prompt, as a startup command is — but only `waitMs`, as the
      * answer has to be back within the request's 3 s; past that it is
-     * 'starting', and the caller can ask again.
+     * 'starting', and the caller can ask again. The wait has that deadline
+     * of its own, so it never holds for a shell that reports its first
+     * prompt and never joins a hold (`untilPromptReady`): such a shell that
+     * has not drawn it is 'starting', and no strip goes up for a program.
      *
      * The caller's own checks come last: `ask()` (may wait: the backend's
      * word on who owns the foreground) and then `check()` (must not: the
@@ -5041,7 +3847,7 @@ export const useTerminalStore = create((set, get, api) => {
       if (typeof data !== 'function' && (typeof data !== 'string' || data === '')) return { status: 'typed' };
       let timer = null;
       const readiness = await Promise.race([
-        untilTypingSafe(tabId),
+        untilTypingSafe(tabId, { deadline: Date.now() + waitMs }),
         new Promise((resolve) => {
           timer = setTimeout(() => resolve('starting'), waitMs);
         }),
@@ -5346,418 +4152,7 @@ export const useTerminalStore = create((set, get, api) => {
     /** A chunk of `tabId`'s output is on `term`'s screen: answer cmd's question if that is what it shows. Returns whether it did. */
     answerBatchJobPrompt: (tabId, term) => batchJobReplies.afterOutput(tabId, term),
 
-    // ---- Reading the layout -------------------------------------------
-    getActiveGroup: () => {
-      const { groups, activeGroupId } = get();
-      return groups.find((g) => g.id === activeGroupId) || groups[0] || null;
-    },
-
-    /** The active pane of the active group — what keyboard shortcuts act on. */
-    getActivePaneId: () => get().getActiveGroup()?.activePaneId ?? null,
-
-    // ---- Focus ---------------------------------------------------------
-    /**
-     * Mark a pane as the active one (called on click/focus of a pane). The
-     * pane's own visible tab becomes the active tab, and if the pane belongs
-     * to another group that group is brought on screen. A pane hidden by a
-     * zoom can only be reached from outside the terminal area (the TERMINALS
-     * panel); going to it unzooms its group, as selecting a pane does in tmux
-     * — see `settle`.
-     */
-    setActivePane: (paneId, groupId = null) =>
-      set((state) => {
-        const group = resolveGroup(state, groupId, paneId);
-        if (!group) return {};
-        const pane = collectLeaves(group.tree).find((l) => l.id === paneId);
-        if (!pane) return {};
-        // An editor leaf is the group's editor pane, never its terminal one
-        // (FB2), and becomes THE active pane (FC1).
-        if (isEditorLeaf(pane)) {
-          if (activePaneOf(group) === paneId && state.activeGroupId === group.id) return state;
-          return settle(state, {
-            groups: updateGroup(state, group.id, (g) => ({ ...g, ...editorFocus(paneId) })),
-            activeGroupId: group.id,
-          });
-        }
-        return settle(state, {
-          groups: updateGroup(state, group.id, (g) => ({ ...g, ...terminalFocus(paneId) })),
-          activeGroupId: group.id,
-          activeTabId: pane.activeTabId ?? state.activeTabId,
-        });
-      }),
-
-    /** Rename the session you are working in. */
-    renameWorkspace: (name) => {
-      const trimmed = (name || '').trim();
-      if (trimmed) set({ workspaceName: trimmed });
-    },
-
-    /**
-     * Bring a group on screen. Its arrangement is exactly as it was last left;
-     * the active tab moves with it (an inactive group's terminals keep
-     * running, so this is purely a view/focus change).
-     */
-    setActiveGroup: (groupId) =>
-      set((state) => {
-        const group = state.groups.find((g) => g.id === groupId);
-        if (!group) return {};
-        const leaves = collectLeaves(group.tree).filter((l) => !isEditorLeaf(l));
-        const pane = leaves.find((l) => l.id === group.activePaneId) || leaves[0];
-        const nextTabId = pane?.activeTabId ?? pane?.tabIds?.[0] ?? null;
-        const tab = state.tabs.find((t) => t.id === nextTabId);
-        return settle(state, {
-          activeGroupId: groupId,
-          activeTabId: nextTabId,
-          cwd: tab?.cwd ?? state.cwd,
-        });
-      }),
-
-    /**
-     * Move pane focus by `delta` (±1) through the ACTIVE group's panes in DOM
-     * order, wrapping around at the ends. Other groups are off screen, so they
-     * are never part of the cycle.
-     *
-     * In a zoomed group the cycle still runs over every pane, hidden ones
-     * included, and landing on another pane unzooms the group (`settle`):
-     * tmux's next-pane does the same, and it is the only way the keyboard
-     * could ever reach a hidden pane.
-     */
-    focusNextPane: (delta = 1) =>
-      set((state) => {
-        const group = state.groups.find((g) => g.id === state.activeGroupId);
-        if (!group) return {};
-        // Panes of both kinds, as one tree draws them (FC1), from the one
-        // active pane; landing on an editor leaf makes it THE active pane.
-        const leaves = collectLeaves(group.tree);
-        if (leaves.length === 0) return {};
-        const currentIdx = leaves.findIndex((l) => l.id === activePaneOf(group));
-        const fromIdx = currentIdx === -1 ? 0 : currentIdx;
-        const next = leaves[(fromIdx + delta + leaves.length) % leaves.length];
-        if (isEditorLeaf(next)) {
-          return settle(state, { groups: updateGroup(state, group.id, (g) => ({ ...g, ...editorFocus(next.id) })) });
-        }
-        return settle(state, {
-          groups: updateGroup(state, group.id, (g) => ({ ...g, ...terminalFocus(next.id) })),
-          activeTabId: next.activeTabId ?? state.activeTabId,
-        });
-      }),
-
-    /**
-     * Zoom a pane — make it fill its group's whole area, hiding the others —
-     * or, when the group is already zoomed, unzoom it. tmux's `Prefix z`,
-     * iTerm2's "Maximize Active Pane".
-     *
-     * `paneId` defaults to THE active pane of the active group (`activePaneOf`), which is what
-     * the keyboard, the menu and the palette act on; a pane's own button
-     * passes its id. Zooming makes that pane the active one, of whichever
-     * kind (FC1), and brings its group on screen. A group of one pane has
-     * nothing to hide, and is left as it is.
-     *
-     * The hidden panes are not closed or moved: the tree does not change at
-     * all, so unzooming gives back the very layout that was zoomed, sizes
-     * included. Their terminals stay alive in the registry — TerminalSplit-
-     * Container simply does not mount them (see `treeOnScreen`) — and every
-     * group keeps its own zoom across group switches. What ends a zoom besides
-     * this toggle is listed at `settle`.
-     *
-     * Returns whether the group is zoomed afterwards.
-     */
-    togglePaneZoom: (paneId = null, groupId = null) => {
-      const target = resolveGroup(get(), groupId, paneId);
-      if (!target) return false;
-      set((state) => {
-        const group = state.groups.find((g) => g.id === target.id);
-        if (!group) return {};
-        if (zoomedPaneOf(group)) {
-          // Nothing structural changes, so there is nothing for `settle` to
-          // repair: the same tree, shown whole again.
-          return { groups: updateGroup(state, group.id, withoutZoom) };
-        }
-        const leaves = collectLeaves(group.tree);
-        const pane = leaves.find((l) => l.id === (paneId ?? activePaneOf(group)));
-        if (!pane) return {};
-        // Every pane counts, of either kind, as `settle` counts them (FC8):
-        // one tree draws both, so zooming one hides all the others. B
-        // counted the pane's own kind only (review K-04), when each kind had
-        // a view of its own.
-        if (leaves.length < 2) return {};
-        // The zoomed pane is THE active pane, of whichever kind it is.
-        const focus = isEditorLeaf(pane) ? editorFocus(pane.id) : terminalFocus(pane.id);
-        return settle(state, {
-          groups: updateGroup(state, group.id, (g) => ({ ...g, ...focus, zoomedPaneId: pane.id })),
-          activeGroupId: group.id,
-          activeTabId: isEditorLeaf(pane) ? state.activeTabId : pane.activeTabId ?? state.activeTabId,
-        });
-      });
-      return Boolean(zoomedPaneOf(get().groups.find((g) => g.id === target.id)));
-    },
-
-    // ---- Groups --------------------------------------------------------
-    /**
-     * Create a new group with one terminal in it and switch to it.
-     * Returns the new group (or null if the PTY could not be spawned).
-     *
-     * Without a `cwd` the terminal starts where the setting says, as New
-     * Terminal and Split do. It used to be handed the store's `cwd` — the
-     * active terminal's directory — as though that had been asked for, and an
-     * asked-for directory beats the setting, so New Group never saw it.
-     * Starting beside the active terminal is what the `active` setting is for.
-     */
-    createGroup: async ({ name = null, cwd = null } = {}) => {
-      const tab = await spawnTab(null, cwd);
-      if (!tab) return null;
-      const group = makeGroup({
-        name: (typeof name === 'string' && name.trim()) || nextDefaultGroupName(get().groups, null),
-        tabIds: [tab.id],
-      });
-      set((state) =>
-        settle(state, {
-          groups: [...state.groups, group],
-          activeGroupId: group.id,
-          activeTabId: tab.id,
-        })
-      );
-      return group;
-    },
-
-    /**
-     * Close a whole group: every terminal it owns (and no other group shows)
-     * is killed. The last group is emptied rather than removed.
-     */
-    closeGroup: async (groupId) => {
-      const asked = get().groups.find((g) => g.id === groupId);
-      if (!asked) return false;
-      // Files shown in the group are closed with it — through editorStore, so
-      // its unsaved prompt (kind 'group', every dirty file of the group) can
-      // stop the whole close: Cancel changes nothing, no PTY is killed (FB7).
-      const filesAsked = collectLeaves(asked.tree).filter(isEditorLeaf).flatMap((l) => l.tabIds);
-      if (filesAsked.length > 0 && typeof editorBridge.confirmClose === 'function') {
-        const go = await editorBridge.confirmClose('group', filesAsked, { groupId, name: asked.name });
-        if (!go) return false;
-      }
-      const group = get().groups.find((g) => g.id === groupId);
-      if (!group) return false;
-      const leaves = collectLeaves(group.tree);
-      const owned = leaves.filter((l) => !isEditorLeaf(l)).flatMap((l) => l.tabIds);
-      const files = leaves.filter(isEditorLeaf).flatMap((l) => l.tabIds);
-      for (const leaf of leaves) waitingEditorLeaves.delete(leaf.id);
-      // Its terminals can be reopened (A5-4): taken now, while they still
-      // stand in the group; their shells die below, once they have left it.
-      rememberClosed(owned);
-
-      set((state) => {
-        const idx = state.groups.findIndex((g) => g.id === groupId);
-        if (idx === -1) return {};
-        if (state.groups.length === 1) {
-          return settle(state, {
-            groups: updateGroup(state, groupId, (g) => ({ ...g, tree: emptyPane() })),
-          });
-        }
-        const groups = state.groups.filter((g) => g.id !== groupId);
-        const activeGroupId =
-          state.activeGroupId === groupId
-            ? groups[Math.min(idx, groups.length - 1)].id
-            : state.activeGroupId;
-        return settle(state, { groups, activeGroupId });
-      });
-
-      const held = editorIdsHeld(get().groups);
-      const closedFiles = files.filter((id) => !held.has(id));
-      if (closedFiles.length > 0) editorBridge.closeTabs(closedFiles);
-      for (const tabId of owned) await killTabIfOrphaned(tabId);
-      return true;
-    },
-
-    /**
-     * Name (or rename) a group — reachable from a right-click on the group
-     * switcher. A blank name resets it to a default "Group N" that no other
-     * group is called (see `nextDefaultGroupName`).
-     */
-    renameGroup: (groupId, name) =>
-      set((state) => {
-        const idx = state.groups.findIndex((g) => g.id === groupId);
-        if (idx === -1) return {};
-        const trimmed = typeof name === 'string' ? name.trim() : '';
-        return {
-          groups: updateGroup(state, groupId, (g) => ({
-            ...g,
-            name: trimmed || nextDefaultGroupName(state.groups, groupId),
-          })),
-        };
-      }),
-
-    /**
-     * Drop a group's chip along the switcher: put group `groupId` at slot
-     * `index` of `groups` — the order the switcher shows, and the order that
-     * is saved and comes back on relaunch.
-     *
-     * `index` is a slot counted the way `moveTabInStrip` counts one: among the
-     * groups AS THEY ARE BEFORE THE MOVE, the dragged one included, so slot i
-     * is "just before the group now at position i" and slot `groups.length`
-     * is "after the last" (see `moveToSlot`).
-     *
-     * Only the order changes. Reordering is not switching: the group on
-     * screen stays on screen wherever it now sits, so tidying the row never
-     * swaps the whole terminal area out from under the user, and every group
-     * keeps its panes, its focus and its name. A drop that leaves the order as
-     * it is changes no state at all. An unknown group, or an index that is not
-     * a number, is ignored.
-     */
-    reorderGroup: (groupId, index) =>
-      set((state) => {
-        const ids = state.groups.map((g) => g.id);
-        if (!ids.includes(groupId)) return state;
-        const order = moveToSlot(ids, groupId, index);
-        if (!order || sameOrder(order, ids)) return state;
-        // Not through `settle`: a new order cannot break anything it repairs —
-        // no tree, pane or focus changes — so the very same group objects are
-        // handed back, resequenced. The array is new, which is what schedules
-        // the save (see the persist subscription at the bottom of this file).
-        const byId = new Map(state.groups.map((g) => [g.id, g]));
-        return { groups: order.map((id) => byId.get(id)) };
-      }),
-
-    /**
-     * Persist the pane sizes of one split (percentages, one per child) so a
-     * group's proportions survive being switched away from and relaunched.
-     *
-     * NOTE for the renderer: this is only the store half. `react-resizable-
-     * panels` keeps layout in component state, and under the two-level model
-     * EVERY group switch unmounts a tree, so the panel group must read these
-     * back on mount (an `id` per Panel plus `defaultSize` from `sizes`, or an
-     * `autoSaveId`) and call `setPaneSizes` on layout change. Without that
-     * half, sizes are stored faithfully and still reset on screen.
-     */
-    setPaneSizes: (groupId, splitId, sizes) => {
-      if (!Array.isArray(sizes) || sizes.length < 2) return;
-      set((state) => {
-        const group = resolveGroup(state, groupId, null);
-        if (!group) return {};
-        const target = collectSplits(group.tree).find((s) => s.id === splitId);
-        if (!target || target.children.length !== sizes.length) return {};
-        const next = normalizeSizes(sizes, sizes.length);
-        if (
-          Array.isArray(target.sizes) &&
-          target.sizes.length === next.length &&
-          target.sizes.every((v, i) => v === next[i])
-        ) {
-          return {};
-        }
-        return {
-          groups: updateGroup(state, group.id, (g) => ({
-            ...g,
-            tree: replaceNode(g.tree, splitId, (n) => ({ ...n, sizes: next })),
-          })),
-        };
-      });
-    },
-
-    /**
-     * Equalize Splits (spec P2): every split of a group — the one on screen
-     * unless `groupId` says otherwise — at equal shares, nested splits
-     * included, counted in panes so that three panes side by side come out
-     * a third each however the splits nest (see `equalizeAll` in
-     * splitLayout.js). The same sizes a drag would leave, so they are saved
-     * and restored like any other; `ResizableSplit` puts the live panels to
-     * them. A zoomed group is equalized too — out of sight, ready for when
-     * the zoom ends. Returns whether anything changed; when nothing did,
-     * nothing is written.
-     */
-    equalizeSplits: (groupId = null) => {
-      let changed = false;
-      set((state) => {
-        const group = resolveGroup(state, groupId, null);
-        if (!group) return {};
-        const tree = equalizeAll(group.tree);
-        if (tree === group.tree) return {};
-        changed = true;
-        return { groups: updateGroup(state, group.id, (g) => ({ ...g, tree })) };
-      });
-      return changed;
-    },
-
-    /**
-     * Swap Pane With… (spec P3): pane `paneId` and pane `otherPaneId` of one
-     * group trade contents — every terminal each holds, and which one each
-     * shows. The panes themselves stay where they are, with their ids and
-     * their sizes, so the layout keeps its shape; only the terminals move,
-     * and the terminal being typed into keeps the keyboard: the active pane
-     * follows it to its new place.
-     *
-     * Nothing is remounted for it: a terminal's xterm lives in the registry,
-     * and a pane showing another terminal just attaches that one's element
-     * (TerminalView), so the programs, their scrollback and their screens are
-     * the same objects after the swap. Each is refitted to its new pane's
-     * size, as after any move.
-     *
-     * Refused — returning false, writing nothing — for the same pane twice, a
-     * pane that is not in the group, and a zoomed group (`swapBlockedReason`).
-     */
-    swapPanes: (paneId, otherPaneId, groupId = null) => {
-      let swapped = false;
-      set((state) => {
-        if (!paneId || !otherPaneId || paneId === otherPaneId) return {};
-        const group = resolveGroup(state, groupId, paneId);
-        if (!group || swapBlockedReason(group)) return {};
-        const leaves = collectLeaves(group.tree);
-        const a = leaves.find((l) => l.id === paneId);
-        const b = leaves.find((l) => l.id === otherPaneId);
-        if (!a || !b) return {};
-        // The contents carry their kind (sibling B): a pane that takes a file
-        // becomes an editor leaf, one that takes terminals a terminal leaf.
-        const contentsOf = (leaf) => ({ tabIds: [...leaf.tabIds], activeTabId: leaf.activeTabId, kind: leafKind(leaf) });
-        const filled = (n, { kind, ...contents }) => withLeafKind({ ...n, ...contents }, kind);
-        let tree = replaceNode(group.tree, a.id, (n) => filled(n, contentsOf(b)));
-        tree = replaceNode(tree, b.id, (n) => filled(n, contentsOf(a)));
-        const followed = { [a.id]: b.id, [b.id]: a.id };
-        const activePaneId = followed[group.activePaneId] ?? group.activePaneId;
-        const editorPaneId = followed[group.editorPaneId] ?? group.editorPaneId;
-        swapped = true;
-        return settle(state, {
-          groups: updateGroup(state, group.id, (g) => ({ ...g, tree, activePaneId, ...(editorPaneId ? { editorPaneId } : {}) })),
-        });
-      });
-      return swapped;
-    },
-
-    /**
-     * What "Swap Pane With…" offers from the active pane of a group (the one
-     * on screen by default): `panes`, the other panes by the terminal each
-     * shows and where it is (`swapChoices`), and `note`, why there are none
-     * to offer (`swapBlockedReason`) — a zoomed group offers none. `files`:
-     * the editor's tabs, which name the editor panes (this store does not
-     * hold them).
-     */
-    swapTargets: (groupId = null, files = []) => {
-      const state = get();
-      const group = resolveGroup(state, groupId, null);
-      // From THE active pane, of either kind, to every other pane of the
-      // group, placed and counted as the one tree draws them (FC11). An
-      // editor pane is named by the file it shows, so the files are looked
-      // up beside the terminals.
-      const from = activePaneOf(group);
-      const note = swapBlockedReason(group);
-      if (note) return { panes: [], note, fromPaneId: from };
-      return {
-        // A file tab is named by its file name, as its chip is.
-        panes: swapChoices(
-          group.tree,
-          [...state.tabs, ...(Array.isArray(files) ? files : []).map((f) => ({ id: f.id, title: f.fileName ?? f.title }))],
-          from
-        ),
-        note: null,
-        fromPaneId: from,
-      };
-    },
-
-    /** `swapPanes` from the active pane of the group on screen — what the palette's pick does. */
-    swapActivePane: (otherPaneId) => {
-      const group = get().getActiveGroup();
-      if (!group) return false;
-      // From THE active pane, of either kind (FC11): its contents keep the
-      // keyboard's place, as `swapPanes` has the active pane follow them.
-      return get().swapPanes(activePaneOf(group), otherPaneId, group.id);
-    },
+    ...createGroupActions(set, get, { spawnTab, rememberClosed, killTabIfOrphaned }),
 
     /**
      * A rename asked for from outside the pane — "Rename Terminal…" in the
@@ -5817,729 +4212,9 @@ export const useTerminalStore = create((set, get, api) => {
       return request;
     },
 
-    // ---- Tab management used by the Terminals panel's context menus ----
-    /** Close every other terminal in the pane that holds `tabId`. */
-    closeOthersInGroup: async (tabId) => {
-      const group = groupOfTab(get(), tabId);
-      const pane = group && leafHoldingTab(group.tree, tabId);
-      if (!pane) return;
-      for (const id of pane.tabIds.filter((x) => x !== tabId)) {
-        await get().closeTab(id);
-      }
-    },
+    ...createSavedGroupActions(set, get, { spawnTab, snapshotGroup, materializeGroup, runStartupCommands, killTabIfOrphaned }),
 
-    /** Close the terminals that sit after `tabId` in its pane. */
-    closeTabsToTheRight: async (tabId) => {
-      const group = groupOfTab(get(), tabId);
-      const pane = group && leafHoldingTab(group.tree, tabId);
-      if (!pane) return;
-      const idx = pane.tabIds.indexOf(tabId);
-      if (idx === -1) return;
-      for (const id of pane.tabIds.slice(idx + 1)) {
-        await get().closeTab(id);
-      }
-    },
-
-    /**
-     * Split a terminal out of its pane into a new pane beside it, inside the
-     * same group. (This is what `moveTabToNewGroup` used to do, despite its
-     * name.) Returns the new pane's id, or null when the tab is already alone.
-     */
-    moveTabToNewPane: (tabId, direction = 'horizontal') => {
-      const state = get();
-      const group = groupOfTab(state, tabId);
-      const source = group && leafHoldingTab(group.tree, tabId);
-      // A pane's only tab already "is" its own pane.
-      if (!source || source.tabIds.length <= 1) return null;
-      get().dropTabOnPane(tabId, source.id, direction === 'vertical' ? 'bottom' : 'right', group.id);
-      // The pane the tab is in now, of whichever kind (FC11): reading
-      // `activePaneId` gave the terminal pane for a file moved out of its
-      // editor pane.
-      const after = get().groups.find((g) => g.id === group.id);
-      const moved = after ? leafHoldingTab(after.tree, tabId) : null;
-      return moved && moved.id !== source.id ? moved.id : null;
-    },
-
-    /**
-     * Move a terminal into a brand-new group of its own and switch to it.
-     * Returns the new group's id, or null when the tab already is a group's
-     * only terminal (moving it would just rename that group).
-     */
-    moveTabToNewGroup: (tabId, { name = null } = {}) => {
-      const state = get();
-      if (!state.tabs.some((t) => t.id === tabId)) return null;
-      const source = groupOfTab(state, tabId);
-      if (source) {
-        const leaves = collectLeaves(source.tree);
-        if (leaves.length === 1 && leaves[0].tabIds.length === 1) return null;
-      }
-      const group = makeGroup({
-        name: (typeof name === 'string' && name.trim()) || nextDefaultGroupName(state.groups, null),
-        tabIds: [tabId],
-      });
-      set((s) => {
-        const groups = source
-          ? [...updateGroup(s, source.id, (g) => ({ ...g, tree: removeTabFromTree(g.tree, tabId) })), group]
-          : [...s.groups, group];
-        return settle(s, { groups, activeGroupId: group.id, activeTabId: tabId });
-      });
-      return group.id;
-    },
-
-    /**
-     * Move a terminal into another group — onto `targetPaneId` when given,
-     * otherwise that group's active pane — and switch to it. The tab is
-     * removed from its old group in the same update, so it is never listed in
-     * two panes at once.
-     */
-    moveTabToGroup: (tabId, targetGroupId, targetPaneId = null) => {
-      // A file goes to the group's editor leaf `targetPaneId`, else its
-      // editor pane, else a new editor leaf above its terminals (FB6).
-      if (kindOfTab(get(), tabId) === EDITOR_KIND) {
-        if (get().groups.some((g) => g.id === targetGroupId)) {
-          get().placeEditorTab(tabId, { groupId: targetGroupId, paneId: targetPaneId });
-        }
-        return;
-      }
-      get().moveTerminalToGroup(tabId, targetGroupId, targetPaneId);
-    },
-
-    /** `moveTabToGroup` for a terminal. */
-    moveTerminalToGroup: (tabId, targetGroupId, targetPaneId = null) =>
-      set((state) => {
-        if (!state.tabs.some((t) => t.id === tabId)) return {};
-        const target = state.groups.find((g) => g.id === targetGroupId);
-        if (!target) return {};
-        const source = groupOfTab(state, tabId);
-
-        const paneId =
-          targetPaneId && collectLeaves(target.tree).some((l) => l.id === targetPaneId && !isEditorLeaf(l))
-            ? targetPaneId
-            : target.activePaneId;
-
-        let groups = state.groups;
-        if (source) {
-          groups = updateGroup(groups, source.id, (g) => ({
-            ...g,
-            tree: removeTabFromTree(g.tree, tabId),
-          }));
-        }
-        groups = updateGroup(groups, target.id, (g) => ({
-          ...g,
-          tree: addTabToPane(g.tree, paneId, tabId),
-          ...terminalFocus(paneId),
-        }));
-
-        return settle(state, { groups, activeGroupId: target.id, activeTabId: tabId });
-      }),
-
-    // ---- Saved groups -------------------------------------------------
-    /**
-     * Snapshot a whole group — its terminals (titles + their live cwd) AND its
-     * pane layout — under a name. A snapshot cannot hold live tab ids, so each
-     * terminal gets a stable slot id and the saved tree references those.
-     */
-    saveGroup: (groupId, name) => {
-      const state = get();
-      const group = state.groups.find((g) => g.id === groupId) || state.getActiveGroup();
-      if (!group) return null;
-
-      const snapshot = snapshotGroup(state, group);
-      if (!snapshot) return null;
-
-      const entry = {
-        ...snapshot,
-        id: `saved-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        // The caller's name wins over the group's own — snapshotGroup carries
-        // `name` too, so the spread has to come first.
-        name: (name || '').trim() || group.name || 'Saved group',
-        savedAt: Date.now(),
-      };
-
-      const savedGroups = [...state.savedGroups, entry];
-      set({ savedGroups });
-      saveState(SAVED_GROUPS_KEY, savedGroups);
-      return entry;
-    },
-
-    renameSavedGroup: (savedId, name) => {
-      const next = get().savedGroups.map((g) =>
-        g.id === savedId ? { ...g, name: (name || '').trim() || g.name } : g
-      );
-      set({ savedGroups: next });
-      saveState(SAVED_GROUPS_KEY, next);
-    },
-
-    deleteSavedGroup: (savedId) => {
-      const next = get().savedGroups.filter((g) => g.id !== savedId);
-      set({ savedGroups: next });
-      saveState(SAVED_GROUPS_KEY, next);
-    },
-
-    /**
-     * Set the startup commands of a saved group's terminals — "Edit Startup
-     * Commands…". `commands` maps a slot id to its command; a slot it leaves
-     * out keeps what it had, and '' makes it just a shell again.
-     *
-     * All or nothing, and written through like a rename: if any command is
-     * more than one line, nothing changes and `{ ok: false, errors }` says
-     * which, by slot id, for the dialog to show beside each field. Otherwise
-     * `{ ok: true, entry }`. See src/lib/startupCommands.js for what a command
-     * may be.
-     */
-    setStartupCommands: (savedId, commands = {}) => {
-      const entry = get().savedGroups.find((g) => g.id === savedId);
-      if (!entry) return { ok: false, errors: {} };
-      const result = withStartupCommands(entry, commands);
-      if (!result.ok) return result;
-      const next = get().savedGroups.map((g) => (g.id === savedId ? result.snapshot : g));
-      set({ savedGroups: next });
-      saveState(SAVED_GROUPS_KEY, next);
-      return { ok: true, entry: result.snapshot };
-    },
-
-    /**
-     * Snapshot EVERY group at once — each one's layout and each terminal's
-     * current directory — under a single name. Saving groups one at a time
-     * loses which arrangement they were part of; this keeps the whole desk.
-     */
-    saveWorkspace: (name) => {
-      const state = get();
-      const groups = state.groups
-        .map((g) => snapshotGroup(state, g))
-        .filter(Boolean);
-      if (groups.length === 0) return null;
-
-      const activeIndex = Math.max(
-        0,
-        state.groups.findIndex((g) => g.id === state.activeGroupId)
-      );
-      const entry = {
-        id: `ws-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        name: (name || '').trim() || state.workspaceName || `Workspace ${state.savedWorkspaces.length + 1}`,
-        savedAt: Date.now(),
-        groups,
-        activeIndex: Math.min(activeIndex, groups.length - 1),
-      };
-
-      const savedWorkspaces = [...state.savedWorkspaces, entry];
-      set({ savedWorkspaces });
-      saveState(SAVED_WORKSPACES_KEY, savedWorkspaces);
-      return entry;
-    },
-
-    renameSavedWorkspace: (savedId, name) => {
-      const trimmed = (name || '').trim();
-      const next = get().savedWorkspaces.map((w) =>
-        w.id === savedId ? { ...w, name: trimmed || w.name } : w
-      );
-      set({ savedWorkspaces: next });
-      saveState(SAVED_WORKSPACES_KEY, next);
-    },
-
-    deleteSavedWorkspace: (savedId) => {
-      const next = get().savedWorkspaces.filter((w) => w.id !== savedId);
-      set({ savedWorkspaces: next });
-      saveState(SAVED_WORKSPACES_KEY, next);
-    },
-
-    /**
-     * `setStartupCommands` for a saved workspace: the same per-terminal
-     * commands, one map per group — `commandsByGroup[i]` is slot id → command
-     * for `entry.groups[i]`, as slot ids only name a terminal within its own
-     * group. All or nothing across every group; `errors` comes back the same
-     * shape, one object per group.
-     */
-    setWorkspaceStartupCommands: (savedId, commandsByGroup = []) => {
-      const entry = get().savedWorkspaces.find((w) => w.id === savedId);
-      if (!entry) return { ok: false, errors: [] };
-      const results = entry.groups.map((group, i) => withStartupCommands(group, commandsByGroup?.[i] ?? {}));
-      if (results.some((r) => !r.ok)) {
-        return { ok: false, errors: results.map((r) => (r.ok ? {} : r.errors)) };
-      }
-      const updated = { ...entry, groups: results.map((r) => r.snapshot) };
-      const next = get().savedWorkspaces.map((w) => (w.id === savedId ? updated : w));
-      set({ savedWorkspaces: next });
-      saveState(SAVED_WORKSPACES_KEY, next);
-      return { ok: true, entry: updated };
-    },
-
-    /**
-     * Bring a whole workspace back.
-     *
-     * `replace` puts the session back the way it was — every saved group, and
-     * the ones currently open are closed and their shells reaped. `append`
-     * adds the saved groups alongside what is already there.
-     *
-     * Everything is spawned BEFORE anything is closed, so a failure partway
-     * through leaves the user with what they already had rather than nothing.
-     *
-     * A workspace is a template of the whole desk: every terminal that has a
-     * startup command types it once its shell is ready, in either mode (see
-     * `typeStartupCommand`).
-     */
-    loadWorkspace: async (savedId, { mode = 'replace' } = {}) => {
-      const entry = get().savedWorkspaces.find((w) => w.id === savedId);
-      if (!entry || !Array.isArray(entry.groups) || entry.groups.length === 0) return null;
-
-      const made = [];
-      for (const snapshot of entry.groups) {
-        const result = await materializeGroup(snapshot, `Group ${made.length + 1}`);
-        if (result) made.push(result);
-      }
-      if (made.length === 0) return null;
-
-      // Terminals of the replaced groups are killed; their files move into
-      // the new active group (FB6), so nothing unsaved is lost and no prompt
-      // is needed.
-      const doomed =
-        mode === 'replace'
-          ? get().groups.flatMap((g) => collectLeaves(g.tree).filter((l) => !isEditorLeaf(l)).flatMap((l) => l.tabIds))
-          : [];
-
-      const newGroups = made.map((m) => m.group);
-      const active = newGroups[Math.min(entry.activeIndex ?? 0, newGroups.length - 1)];
-
-      set((state) => ({
-        ...settle(state, {
-          groups: mode === 'replace' ? editorsMovedInto(state, newGroups, active.id) : [...state.groups, ...newGroups],
-          activeGroupId: active.id,
-          activeTabId: collectLeaves(active.tree)[0]?.activeTabId ?? null,
-        }),
-        // Replacing the session means you are now IN that workspace. Beside
-        // `settle`, not through it: it hands back the layout and nothing else,
-        // so a name in its patch was dropped and the session kept its old one.
-        ...(mode === 'replace' && entry.name ? { workspaceName: entry.name } : {}),
-      }));
-
-      runStartupCommands(made.flatMap((m) => m.startups));
-      for (const tabId of doomed) await killTabIfOrphaned(tabId);
-      return active.id;
-    },
-
-    /**
-     * Re-open a saved group. `mode: 'new-group'` (default) rebuilds it as a
-     * brand-new group, layout and all; `'replace'` drops its terminals into
-     * the active group's active pane. Each terminal respawns at its saved cwd,
-     * falling back to the workspace root when that directory is gone.
-     *
-     * Either way, a terminal whose slot has a startup command types it as soon
-     * as its shell is ready — a saved group with commands is a layout
-     * template. One without is just shells, as it always was.
-     *
-     * Returns the id of the group the terminals landed in, as soon as they are
-     * on screen: the commands follow on their own (`runStartupCommands`).
-     */
-    loadSavedGroup: async (savedId, { mode = 'new-group' } = {}) => {
-      const entry = get().savedGroups.find((g) => g.id === savedId);
-      if (!entry || !Array.isArray(entry.tabs) || entry.tabs.length === 0) return null;
-
-      // Merge into the group on screen: one shell per saved slot, dropped into
-      // the active pane. The saved LAYOUT is deliberately ignored here — the
-      // user asked for these terminals inside the arrangement they are looking
-      // at, not for that arrangement to be replaced.
-      if (mode === 'replace') {
-        const spawned = [];
-        const startups = [];
-        for (const saved of entry.tabs) {
-          const command = startupCommandOf(saved);
-          // As in `materializeGroup`: a slot with a command is typed into (P1).
-          const tab = await spawnTab(saved.title, saved.cwd, null, { autoTyped: Boolean(command) });
-          if (!tab) continue;
-          spawned.push(tab);
-          if (command) startups.push({ tabId: tab.id, command });
-        }
-        if (spawned.length === 0) return null;
-
-        const groupId = get().activeGroupId;
-        set((state) => {
-          const group = state.groups.find((g) => g.id === groupId);
-          if (!group) return {};
-          const paneId = group.activePaneId;
-          let tree = group.tree;
-          for (const t of spawned) tree = addTabToPane(tree, paneId, t.id);
-          return settle(state, {
-            groups: updateGroup(state, groupId, (g) => ({ ...g, tree, ...terminalFocus(paneId) })),
-            activeGroupId: groupId,
-            activeTabId: spawned[0].id,
-          });
-        });
-        runStartupCommands(startups);
-        return groupId;
-      }
-
-      const made = await materializeGroup(entry);
-      if (!made) return null;
-
-      set((state) =>
-        settle(state, {
-          groups: [...state.groups, made.group],
-          activeGroupId: made.group.id,
-          activeTabId: made.spawned[0].id,
-        })
-      );
-      runStartupCommands(made.startups);
-      return made.group.id;
-    },
-
-    // ---- Panes ---------------------------------------------------------
-    /**
-     * Split a pane into two (horizontal or vertical) inside its group. The new
-     * tab is spawned directly into the new pane, never into the pane being
-     * split, so the same tab can never end up listed in two panes at once.
-     * Returns the new pane's id (or null if the split could not be created).
-     *
-     * A split unzooms the group: a pane made only to be hidden at once would
-     * be a terminal the user cannot see, which is why tmux unzooms too.
-     */
-    splitPane: async (paneId, direction = 'horizontal', groupId = null, { cwd = null, sourceTabId = null, autoTyped = false } = {}) => {
-      const group = resolveGroup(get(), groupId, paneId);
-      if (!group) return null;
-      const targetPaneId = collectLeaves(group.tree).some((l) => l.id === paneId)
-        ? paneId
-        : group.activePaneId;
-
-      // The split continues the terminal shown in the pane being split — its
-      // directory and its shell — unless the Split Directory setting says to
-      // start a new terminal like any other (`splitStartFor`). A directory
-      // asked for (`cwd`: `nexterm-cli new-split --cwd`, checked by the
-      // caller to be a local folder) wins over the inherited one; the shell
-      // is still the split's. `sourceTabId` names the terminal continued
-      // when it is not the one the pane shows: a program's split continues
-      // the terminal the program runs in (stage 7), which may be a tab
-      // behind another in its pane. `autoTyped`: the caller will type into
-      // the new shell on its own (`spawnTab`).
-      const sourceLeaf = collectLeaves(group.tree).find((l) => l.id === targetPaneId);
-      const sourceId = sourceTabId && get().tabs.some((t) => t.id === sourceTabId) ? sourceTabId : sourceLeaf?.activeTabId;
-      const source = get().tabs.find((t) => t.id === sourceId) ?? null;
-      const start = splitStartFor(source, {
-        mode: useSettingsStore.getState().terminalSplitCwd,
-        os: useSystemStore.getState().os,
-      });
-      const newTab = await spawnTab(null, cwd || start.cwd, start.shell, { autoTyped });
-      if (!newTab) return null;
-
-      const newPaneId = makePaneId();
-      set((state) => {
-        // What was to be split can be gone by the time the shell is up: the
-        // pane closed, its group with it, or — asked for while the store was
-        // starting — the placeholder layout replaced by the restore. The split
-        // then goes where it would with nothing asked for: beside the active
-        // pane of that group, or of the group on screen once the group is
-        // gone. Splitting a pane that was not there any more changed nothing
-        // and left the new terminal in no pane, its shell running unseen.
-        const target = state.groups.find((g) => g.id === group.id) ?? resolveGroup(state, null, null);
-        if (!target) return {};
-        const at = collectLeaves(target.tree).some((l) => l.id === targetPaneId)
-          ? targetPaneId
-          : target.activePaneId;
-        const newLeaf = { type: 'leaf', id: newPaneId, tabIds: [newTab.id], activeTabId: newTab.id };
-        return settle(state, {
-          groups: updateGroup(state, target.id, (g) =>
-            withoutZoom({
-              ...g,
-              tree: equalizedAfterSplit(splitAt(g.tree, at, newLeaf, direction, false), newPaneId),
-            })
-          ),
-        });
-      });
-      return newPaneId;
-    },
-
-    /**
-     * Split the active group's active pane and focus the newly created one —
-     * by the pane alone, which names its group: a split whose group went away
-     * while its shell started lands in another one (see `splitPane`).
-     */
-    splitActivePane: async (direction = 'horizontal') => {
-      const group = get().getActiveGroup();
-      if (!group) return null;
-      const newPaneId = await get().splitPane(group.activePaneId, direction, group.id);
-      if (newPaneId) get().setActivePane(newPaneId);
-      return newPaneId;
-    },
-
-    /**
-     * Close a pane inside its group. The sibling takes over the parent split.
-     * Kills the pane's PTYs and drops those tabs UNLESS another pane — in ANY
-     * group — still references the same tab id.
-     */
-    closePane: async (paneId, groupId = null) => {
-      const group = resolveGroup(get(), groupId, paneId);
-      if (!group) return;
-      const closing = collectLeaves(group.tree).find((l) => l.id === paneId);
-      if (!closing) return;
-      const closingTabIds = [...closing.tabIds];
-      const editorPane = isEditorLeaf(closing);
-      if (editorPane) waitingEditorLeaves.delete(paneId);
-      // Its terminals can be reopened (A5-4): taken before the pane goes, as
-      // `killTabIfOrphaned` sees them only after.
-      else rememberClosed(closingTabIds);
-
-      set((state) => {
-        const idx = state.groups.findIndex((g) => g.id === group.id);
-        if (idx === -1) return {};
-        const others = collectLeaves(state.groups[idx].tree).filter((l) => l.id !== paneId);
-        if (!editorPane && others.some(isEditorLeaf) && !others.some((l) => !isEditorLeaf(l))) {
-          // The last terminal pane of a group showing files: emptied in place,
-          // the group keeps a terminal pane (FB2).
-          return settle(state, {
-            groups: updateGroup(state, group.id, (g) => ({
-              ...g,
-              tree: replaceNode(g.tree, paneId, (n) => ({ ...n, tabIds: [], activeTabId: null })),
-            })),
-          });
-        }
-        const nextEditorPane = editorPane ? neighbourEditorLeaf(state.groups[idx].tree, paneId) : null;
-        const tree = removePane(state.groups[idx].tree, paneId);
-        if (tree && editorPane) {
-          return settle(state, {
-            groups: updateGroup(state, group.id, (g) => ({
-              ...g,
-              tree,
-              editorPaneId: g.editorPaneId === paneId ? nextEditorPane : g.editorPaneId,
-            })),
-          });
-        }
-        if (tree) {
-          return settle(state, { groups: updateGroup(state, group.id, (g) => ({ ...g, tree })) });
-        }
-        // That was the group's last pane: the group goes with it, unless it is
-        // the only group — then it is emptied instead.
-        if (state.groups.length === 1) {
-          return settle(state, {
-            groups: updateGroup(state, group.id, (g) => ({ ...g, tree: emptyPane() })),
-          });
-        }
-        const groups = state.groups.filter((g) => g.id !== group.id);
-        const activeGroupId =
-          state.activeGroupId === group.id
-            ? groups[Math.min(idx, groups.length - 1)].id
-            : state.activeGroupId;
-        return settle(state, { groups, activeGroupId });
-      });
-
-      if (editorPane) {
-        // Files are closed through editorStore (its models are disposed
-        // there), and only those no other leaf still shows.
-        const held = editorIdsHeld(get().groups);
-        const orphans = closingTabIds.filter((id) => !held.has(id));
-        if (orphans.length > 0) editorBridge.closeTabs(orphans);
-        return;
-      }
-      for (const tabId of closingTabIds) await killTabIfOrphaned(tabId);
-    },
-
-    /**
-     * Close whichever pane is active in the active group.
-     */
-    closeActivePane: () => {
-      const group = get().getActiveGroup();
-      if (!group) return Promise.resolve();
-      return get().closePane(group.activePaneId, group.id);
-    },
-
-    /**
-     * Make `tabId` the visible tab of `paneId`. If the tab lives in another
-     * pane — or another group — move it here first (clicking a tab chip never
-     * splits).
-     */
-    bindPaneToTab: (paneId, tabId, groupId = null) =>
-      set((state) => {
-        const group = resolveGroup(state, groupId, paneId);
-        const target = group && collectLeaves(group.tree).find((l) => l.id === paneId);
-        if (!target) return {};
-        // One kind per pane (sibling B): a tab is never bound into a pane of the other kind.
-        const kind = kindOfTab(state, tabId) ?? TERMINAL_KIND;
-        if (kind !== leafKind(target)) return {};
-        const focus = kind === EDITOR_KIND ? editorFocus(paneId) : terminalFocus(paneId);
-        const source = groupOfTab(state, tabId);
-        const holder = source ? leafHoldingTab(source.tree, tabId) : null;
-
-        let groups = state.groups;
-        if (!holder || holder.id !== paneId) {
-          if (source) {
-            groups = updateGroup(groups, source.id, (g) => ({
-              ...g,
-              tree: removeTabFromTree(g.tree, tabId),
-            }));
-          }
-          groups = updateGroup(groups, group.id, (g) => ({
-            ...g,
-            tree: addTabToPane(g.tree, paneId, tabId, kind),
-            ...focus,
-          }));
-          // As a file chip's click always did: the editor leaves it empties go.
-          if (kind === EDITOR_KIND) groups = pruneEditorLeavesIn(groups, [source?.id, group.id], [paneId]);
-        } else {
-          groups = updateGroup(groups, group.id, (g) => ({
-            ...g,
-            tree: replaceNode(g.tree, paneId, (n) => ({ ...n, activeTabId: tabId })),
-            ...focus,
-          }));
-        }
-
-        return settle(state, { groups, activeGroupId: group.id, activeTabId: kind === EDITOR_KIND ? state.activeTabId : tabId });
-      }),
-
-    /**
-     * Drag & drop a terminal tab onto a pane — possibly one in another group.
-     *
-     * `zone` is where inside the target pane it was dropped:
-     *   'center'                  → move the tab into that pane
-     *   'left' | 'right'          → split the pane horizontally, tab on that side
-     *   'top'  | 'bottom'         → split the pane vertically, tab on that side
-     *
-     * In a zoomed group only the zoomed pane can be dropped on from the screen.
-     * Into it, the zoom stays: the tab lands where the user is looking. An
-     * edge splits, which unzooms (see `splitPane`); and a tab moved into a
-     * hidden pane by any other route makes that pane the active one, which
-     * unzooms through `settle`.
-     */
-    dropTabOnPane: (tabId, targetPaneId, zone = 'center', targetGroupId = null) => {
-      const state0 = get();
-      const kind = kindOfTab(state0, tabId);
-      if (!kind) return;
-      const targetGroup = resolveGroup(state0, targetGroupId, targetPaneId);
-      if (!targetGroup) return;
-      const targetLeaf = collectLeaves(targetGroup.tree).find((l) => l.id === targetPaneId);
-      if (!targetLeaf) return;
-      // One kind per pane (sibling B, FB3): across kinds only an edge does
-      // anything — it splits the pane with a new leaf of the dragged kind. The
-      // centre would mix kinds in one pane, so it changes nothing.
-      if (leafKind(targetLeaf) !== kind && zone === 'center') return;
-      const focusOn = (paneId) => (kind === EDITOR_KIND ? editorFocus(paneId) : terminalFocus(paneId));
-      const activeTabId = (state) => (kind === EDITOR_KIND ? state.activeTabId : tabId);
-
-      const sourceGroup = groupOfTab(state0, tabId);
-      const sourcePane = sourceGroup ? leafHoldingTab(sourceGroup.tree, tabId) : null;
-
-      // Dropping a tab back on its own pane: just focus it. Splitting a pane
-      // off its only tab would leave the source empty and is a no-op too.
-      if (sourcePane && sourcePane.id === targetPaneId) {
-        if (zone === 'center' || sourcePane.tabIds.length === 1) {
-          get().bindPaneToTab(targetPaneId, tabId, targetGroup.id);
-          return;
-        }
-      }
-
-      set((state) => {
-        let groups = state.groups;
-        if (sourceGroup) {
-          groups = updateGroup(groups, sourceGroup.id, (g) => ({
-            ...g,
-            tree: removeTabFromTree(g.tree, tabId),
-          }));
-        }
-
-        // A file's move prunes the editor leaves it empties, as the editor
-        // area's drop always did; `settle` does the same for terminal panes.
-        const pruned = (list, keep) =>
-          kind === EDITOR_KIND ? pruneEditorLeavesIn(list, [sourceGroup?.id, targetGroup.id], [keep]) : list;
-
-        if (zone === 'center') {
-          groups = updateGroup(groups, targetGroup.id, (g) => ({
-            ...g,
-            tree: addTabToPane(g.tree, targetPaneId, tabId, kind),
-            ...focusOn(targetPaneId),
-          }));
-          return settle(state, { groups: pruned(groups, targetPaneId), activeGroupId: targetGroup.id, activeTabId: activeTabId(state) });
-        }
-
-        const newPaneId = makePaneId();
-        const newLeaf = withLeafKind({ type: 'leaf', id: newPaneId, tabIds: [tabId], activeTabId: tabId }, kind);
-        const direction = zone === 'left' || zone === 'right' ? 'horizontal' : 'vertical';
-        const insertFirst = zone === 'left' || zone === 'top';
-
-        groups = updateGroup(groups, targetGroup.id, (g) =>
-          withoutZoom({
-            ...g,
-            tree: equalizedAfterSplit(splitAt(g.tree, targetPaneId, newLeaf, direction, insertFirst), newPaneId),
-            ...focusOn(newPaneId),
-          })
-        );
-        return settle(state, { groups: pruned(groups, newPaneId), activeGroupId: targetGroup.id, activeTabId: activeTabId(state) });
-      });
-    },
-
-    /**
-     * Drop a terminal tab on a TAB STRIP: put it at slot `index` of pane
-     * `targetPaneId` — its own strip (a reorder) or another pane's, in this
-     * group or another one (a move that lands where it was let go).
-     *
-     * `index` is a slot among the target strip's tabs AS THEY ARE BEFORE THE
-     * MOVE, the dragged tab included when it is already there: slot i is "just
-     * before the tab now at position i", slot `tabIds.length` is "after the
-     * last". In a strip [a, b, c], `a` dropped at slot 2 gives [b, a, c], and
-     * slots 0 and 1 both leave it where it is. Across panes the dragged tab is
-     * not in the target strip, so the slot is simply where it goes. A slot
-     * outside the strip is clamped into it (see `moveToSlot`).
-     *
-     * The tab then shows in that pane, the pane takes focus and its group comes
-     * on screen — what a click on the chip does. A drop that would leave all of
-     * that as it already is changes no state at all: no new `groups` array, so
-     * nothing re-renders and nothing is saved.
-     *
-     * A drop on the strip used to be `dropTabOnPane(…, 'center')`, which always
-     * appends: along its own strip a tab could not move at all, and onto
-     * another one it went to the end wherever it was let go.
-     *
-     * An unknown tab or pane, a pane outside `targetGroupId`, or an index that
-     * is not a number: ignored.
-     */
-    moveTabInStrip: (tabId, targetPaneId, index, targetGroupId = null) =>
-      set((state) => {
-        const kind = kindOfTab(state, tabId);
-        if (!kind) return state;
-        const targetGroup = resolveGroup(state, targetGroupId, targetPaneId);
-        const targetPane = targetGroup && collectLeaves(targetGroup.tree).find((l) => l.id === targetPaneId);
-        if (!targetPane) return state;
-        // A strip holds one kind (sibling B): the other kind's tab changes nothing.
-        if (leafKind(targetPane) !== kind) return state;
-        const editor = kind === EDITOR_KIND;
-        const tabIds = moveToSlot(targetPane.tabIds, tabId, index);
-        if (!tabIds) return state;
-
-        const fromThisStrip = targetPane.tabIds.includes(tabId);
-        if (
-          fromThisStrip &&
-          sameOrder(tabIds, targetPane.tabIds) &&
-          targetPane.activeTabId === tabId &&
-          activePaneOf(targetGroup) === targetPaneId &&
-          state.activeGroupId === targetGroup.id &&
-          (editor || state.activeTabId === tabId)
-        ) {
-          return state;
-        }
-
-        let groups = state.groups;
-        const sourceGroup = fromThisStrip ? null : groupOfTab(state, tabId);
-        if (sourceGroup) {
-          groups = updateGroup(groups, sourceGroup.id, (g) => ({
-            ...g,
-            tree: removeTabFromTree(g.tree, tabId),
-          }));
-        }
-        groups = updateGroup(groups, targetGroup.id, (g) => ({
-          ...g,
-          tree: replaceNode(g.tree, targetPaneId, (n) => ({ ...n, tabIds, activeTabId: tabId })),
-          ...(editor ? editorFocus(targetPaneId) : terminalFocus(targetPaneId)),
-        }));
-        if (editor && sourceGroup) {
-          // A file's strip move prunes only the leaf it left, if that emptied
-          // it — as the editor area's strip always did.
-          const vacated = leafHoldingTab(sourceGroup.tree, tabId)?.id;
-          groups = groups.map((g) => {
-            if (g.id !== sourceGroup.id) return g;
-            const left = collectLeaves(g.tree).find((l) => l.id === vacated);
-            if (!left || left.tabIds.length > 0 || waitingEditorLeaves.has(left.id)) return g;
-            return { ...g, tree: removePane(g.tree, vacated) };
-          });
-        }
-        // `settle` prunes the pane the tab left if that emptied it, exactly as
-        // a drop on a pane's body does.
-        return settle(state, { groups, activeGroupId: targetGroup.id, activeTabId: editor ? state.activeTabId : tabId });
-      }),
+    ...createPaneActions(set, get, { spawnTab, rememberClosed, killTabIfOrphaned }),
 
     // ---- Editor leaves (sibling B) ---------------------------------------
     //
@@ -7291,7 +4966,7 @@ export const useTerminalStore = create((set, get, api) => {
           // none, so it gets the open folder instead — which is all this ever
           // asked for before the setting existed.
           if (firstDir === rootPath) throw err;
-          console.warn(`[TerminalStore] Could not start the first terminal in "${firstDir}" — using the open folder:`, err);
+          console.warn(FIRST_DIR_REFUSED, firstDir, err);
           ptySession = await spawnFirst(rootPath);
         }
 
@@ -7303,6 +4978,7 @@ export const useTerminalStore = create((set, get, api) => {
           sessionId: ptySession.session_id,
           cwd: ptySession.cwd || rootPath,
           spawnedAt: Date.now(),
+          reportsPrompt: ptySession.reports_prompt === true,
         };
         const group = makeGroup({ name: 'Group 1', tabIds: [initialTab.id] });
 
@@ -7587,7 +5263,9 @@ export const useTerminalStore = create((set, get, api) => {
      * again by the line editor. Typed at a prompt, the agent is watched, and
      * its exit ends the record (see `recordAgent`). A shell that never sends
      * a D gets the command once the wait is up and keeps the record, as
-     * every shell did before.
+     * every shell did before. One that sends a D but has not yet is held for
+     * it (`untilPromptReady`); a Cancel there starts nothing and records
+     * nothing (null), and Type Now types it as the wait would have.
      */
     startAgent: async (tabId, kind) => {
       const targetId = tabId || get().activeTabId;
@@ -7601,8 +5279,8 @@ export const useTerminalStore = create((set, get, api) => {
         return null;
       }
 
-      const readiness = await untilTypingSafe(targetId);
-      if (readiness === 'gone') return null;
+      const readiness = await untilTypingSafe(targetId, { label: agentLabel(kind) });
+      if (readiness === 'gone' || readiness === 'cancelled') return null;
       if (readiness === 'hidden') {
         // Not typed into a password prompt, and said where it would have been.
         const label = agentLabel(kind);
@@ -7667,6 +5345,16 @@ export const useTerminalStore = create((set, get, api) => {
      * the terminal says why (NEVER_SAVED_NOTE), and `onAgentConversationReplaced`
      * is told. When it cannot be told — the lookup failed, or took longer
      * than CLAUDE_LOOKUP_TIMEOUT_MS — the resume is typed as it always was.
+     *
+     * The terminal is checked for a password prompt twice: before that
+     * lookup, and again after it (`untilTypingSafe`), as `forkConversation`
+     * does (review A-R4). The lookup can take that long, and sudo in an rc
+     * file or an ssh passphrase may have come up meanwhile; checked only
+     * before it, the resume line was typed into the prompt as the password.
+     * A terminal asking at the second check gets the offer back with the
+     * same notice as at the first, and one closed or restarted meanwhile
+     * gets nothing. The read-only check and the write follow the second
+     * check with nothing awaited in between.
      */
     resumeAgent: async (tabId, choice = null) => {
       const targetId = tabId || get().activeTabId;
@@ -7708,24 +5396,43 @@ export const useTerminalStore = create((set, get, api) => {
       }
       takeOffer(targetId, agent, { continued });
 
-      const readiness = await untilTypingSafe(targetId);
-      if (readiness === 'gone') return false;
-      if (readiness === 'hidden') {
-        // Not typed into a password prompt: the offer comes back, as it was
-        // taken, and the terminal says why nothing happened.
+      // Not typed into a password prompt: the offer comes back, as it was
+      // taken, and the terminal says why nothing happened.
+      const notTypedHidden = () => {
         giveOfferBack(targetId, agent);
         const why = 'Not resumed — this terminal is asking for a password, and typing is hidden. Answer it, then resume.';
         if (!notifyTerminal(targetId, why)) console.warn(`[TerminalStore] ${why}`);
         return false;
-      }
+      };
+      // Cancelled on the hold for the first prompt: the offer comes back,
+      // and nothing is said — the user chose it.
+      const notTypedCancelled = () => {
+        giveOfferBack(targetId, agent);
+        return false;
+      };
+      const waitLabel = `${agentLabel(agent?.kind)} (resume)`;
+      const shell = get().tabs.find((t) => t.id === targetId)?.sessionId;
+      const readiness = await untilTypingSafe(targetId, { label: waitLabel });
+      if (readiness === 'gone') return false;
+      if (readiness === 'cancelled') return notTypedCancelled();
+      if (readiness === 'hidden') return notTypedHidden();
       // Nor into a read-only terminal, before the lookup and right before the write.
       if (resumeRefusedReadOnly(targetId, agent)) return false;
       const typed = await unlessNeverSaved(targetId, agent, command);
       if (!typed) return false;
+      // The lookup can take a while (up to CLAUDE_LOOKUP_TIMEOUT_MS), and a
+      // password prompt may have come up meanwhile: the terminal is checked
+      // again, as the first time, right before anything is typed — as
+      // forkConversation does (review A-R4).
+      const after = get().tabs.find((t) => t.id === targetId);
+      const again = !after || after.sessionId !== shell || after.exited ? 'gone' : await untilTypingSafe(targetId, { label: waitLabel });
+      if (again === 'gone') return false;
+      if (again === 'cancelled') return notTypedCancelled();
+      if (again === 'hidden') return notTypedHidden();
       if (resumeRefusedReadOnly(targetId, agent)) return false;
       const fresh = typed.agent !== agent;
       if (fresh && !notifyTerminal(targetId, NEVER_SAVED_NOTE)) console.warn(`[TerminalStore] ${NEVER_SAVED_NOTE}`);
-      if (note && !notifyTerminal(targetId, note)) console.warn(`[TerminalStore] ${note}`);
+      if (note && !notifyTerminal(targetId, note)) console.warn(RESUME_NOTE_NOT_SHOWN, note);
       recordAgent(targetId, typed.agent, readiness === 'ready');
       noteAgentLaunch(targetId);
       await get().writeRaw(targetId, `${typed.command}\r`);
@@ -7978,8 +5685,10 @@ export const useTerminalStore = create((set, get, api) => {
           return untyped;
         };
         const shell = get().tabs.find((t) => t.id === tab.id)?.sessionId;
-        const readiness = await untilTypingSafe(tab.id);
-        if (readiness === 'gone') return untyped;
+        const waitLabel = 'Claude Code (fork)';
+        const readiness = await untilTypingSafe(tab.id, { label: waitLabel });
+        // Cancelled on the hold for the first prompt: untyped, said nowhere.
+        if (readiness === 'gone' || readiness === 'cancelled') return untyped;
         if (readiness === 'hidden') return notTypedHidden();
         const saved = await claudeConversationSaved(sessionId);
         // The lookup can take a while (up to CLAUDE_LOOKUP_TIMEOUT_MS), and a
@@ -7987,8 +5696,8 @@ export const useTerminalStore = create((set, get, api) => {
         // again, as the first time, right before anything is typed — as
         // startAgent does after its probe (review A-R4).
         const after = get().tabs.find((t) => t.id === tab.id);
-        const again = !after || after.sessionId !== shell || after.exited ? 'gone' : await untilTypingSafe(tab.id);
-        if (again === 'gone') return untyped;
+        const again = !after || after.sessionId !== shell || after.exited ? 'gone' : await untilTypingSafe(tab.id, { label: waitLabel });
+        if (again === 'gone' || again === 'cancelled') return untyped;
         if (again === 'hidden') return notTypedHidden();
         const now = get().tabs.find((t) => t.id === tab.id);
         // Gone, restarted, or an agent typed by hand meanwhile: nothing.
@@ -8119,11 +5828,16 @@ export const useTerminalStore = create((set, get, api) => {
      * The same way, and on the same schedule, as `startAgent` types an agent:
      * nothing until the shell has drawn its first prompt — its first OSC 133
      * "D" (`untilPromptReady`) — or, for a shell that never sends one (fish,
-     * sh), until AGENT_PROMPT_WAIT_MS after it started; then the line and an
-     * Enter, `\r`, through `writeRaw`, exactly what pressing Enter sends. The
-     * same on every platform and in every shell: PowerShell, cmd and the
-     * POSIX shells all run a line on `\r`, and the command is the user's own
-     * text, typed as they would type it — nothing is quoted for a shell.
+     * sh), until AGENT_PROMPT_WAIT_MS after it started. A shell that sends
+     * one but is slower than that (an rc file still loading, or asking
+     * something) is held for it, with the line named on the strip, until the
+     * D, Type Now or Cancel; a Cancel types nothing and the terminal says so
+     * ('cancelled', with the line — in the terminal, nowhere else). Then the
+     * line and an Enter, `\r`, through `writeRaw`, exactly what pressing
+     * Enter sends. The same on every platform and in every shell:
+     * PowerShell, cmd and the POSIX shells all run a line on `\r`, and the
+     * command is the user's own text, typed as they would type it — nothing
+     * is quoted for a shell.
      *
      * Typed earlier, the line would be typeahead, echoed once by the tty and
      * again by the line editor. Not typed at all when the terminal closed
@@ -8149,6 +5863,8 @@ export const useTerminalStore = create((set, get, api) => {
         hidden: `startup command not typed — this terminal is asking for a password, and typing is hidden: ${line}`,
         busy: `startup command not typed — something is already running here: ${line}`,
         readOnly: readOnlyCommandNotice('startup command', line),
+        cancelled: `startup command not typed — cancelled: ${line}`,
+        label: `startup command: ${line}`,
       });
     },
 
@@ -8161,9 +5877,11 @@ export const useTerminalStore = create((set, get, api) => {
      * for this terminal's shell, never cleaned or rewritten here — a line
      * that is not what the dialog showed is not typed at all. It is asked
      * once more to be one line of text (`untypableLine`), then typed as a
-     * startup command is (`typeWhenSafe`): once the shell is ready, never
-     * into a password prompt or a running program — the terminal says why.
-     * Resolves with whether it was typed.
+     * startup command is (`typeWhenSafe`): once the shell is ready — held
+     * for the first prompt of a shell that reports one, as a startup command
+     * is — never into a password prompt or a running program; the terminal
+     * says why, and says so when the user cancelled the hold. Resolves with
+     * whether it was typed.
      */
     typeProjectCommand: async (tabId, line, { enter = true, fresh = false, check = null } = {}) => {
       if (!get().tabs.some((t) => t.id === tabId)) return false;
@@ -8176,6 +5894,8 @@ export const useTerminalStore = create((set, get, api) => {
         hidden: `project command not typed — this terminal is asking for a password, and typing is hidden: ${line}`,
         busy: `project command not typed — something is already running here: ${line}`,
         readOnly: readOnlyCommandNotice('project command', line),
+        cancelled: `project command not typed — cancelled: ${line}`,
+        label: `project command: ${line}`,
         // Asked last, right before the write: text typed at the prompt
         // meanwhile — in a new split while its shell started, too — and
         // whatever the caller asks (the folder's commands still trusted).
@@ -8250,7 +5970,7 @@ export const useTerminalStore = create((set, get, api) => {
     } = {}) => {
       const say = (message) => {
         const at = tabId ?? get().activeTabId;
-        if (!notifyTerminal(at, message)) console.warn(`[TerminalStore] ${message}`);
+        if (!notifyTerminal(at, message)) console.warn(PROJECT_COMMAND_NOT_SHOWN, message);
       };
       const problem = untypableLine(line);
       if (problem) {
@@ -8452,6 +6172,8 @@ export const useTerminalStore = create((set, get, api) => {
         promptLines.delete(tabId);
         typedBeforePrompt.delete(tabId);
         awaitingShell.delete(tabId);
+        // A Type Now picked for the old shell says nothing about this one.
+        typedWithoutPrompt.delete(tabId);
         forgetAgentTitle(tabId);
         // A bar from the shell that exited describes nothing in the new one.
         cancelProgress(tabId);
@@ -8482,6 +6204,10 @@ export const useTerminalStore = create((set, get, api) => {
                   // was never told a size — so `resizePty` sends what differs.
                   lastSize: size ? tab.lastSize : null,
                   spawnedAt: Date.now(),
+                  // The new shell's own; whatever was held for the old one
+                  // ended when it exited (`untilPromptReady`: 'gone').
+                  reportsPrompt: ptySession.reports_prompt === true,
+                  promptHold: null,
                 }
               : t
           ),

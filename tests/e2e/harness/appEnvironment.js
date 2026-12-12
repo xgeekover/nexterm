@@ -23,9 +23,11 @@ import { useTerminalStore } from '../../../src/stores/terminalStore.js';
 import { useEditorStore, registerEditorBridge } from '../../../src/stores/editorStore.js';
 import { useSettingsStore } from '../../../src/stores/settingsStore.js';
 import { usePathDropStore } from '../../../src/stores/pathDropStore.js';
+import { useToastStore } from '../../../src/stores/toastStore.js';
 import { mockBridge } from '../../../src/lib/ipc.js';
 import { attachOutput, resetPtyOutputBus } from '../../../src/lib/ptyOutputBus.js';
 import { buildPaletteGroups } from '../../../src/lib/paletteItems.js';
+import { copyDiagnosticsAndConfirm } from '../../../src/lib/diagnosticsReport.js';
 import { DEFAULT_PROJECT_FILES } from '../../../src/lib/constants.js';
 import { getLanguageFromPath } from '../../../src/lib/utils.js';
 
@@ -423,7 +425,9 @@ export class AppEnvironment {
   /**
    * What the palette would show for `query`, flattened into the two groups the
    * tests name. Backed by `src/lib/paletteItems.js` — the same call the
-   * component makes.
+   * component makes. Whether an error toast is up is read off the toast
+   * store, as the component reads it, so Dismiss Error Toasts is listed only
+   * then (follow-up item 2, TC-PAL-03).
    */
   searchPalette(query) {
     this._paletteQuery = query;
@@ -431,6 +435,7 @@ export class AppEnvironment {
       fileTree: this.editor.fileTree,
       query,
       mode: useSettingsStore.getState().commandPaletteMode,
+      errorToasts: useToastStore.getState().toasts.some((t) => t.kind === 'error'),
     });
     const itemsOf = (label) => groups.find((g) => g.label === label)?.items || [];
     return { files: itemsOf('files'), commands: itemsOf('commands') };
@@ -473,6 +478,10 @@ export class AppEnvironment {
       case 'save_all':
         await this.editor.saveAll();
         return null;
+      case 'copy_diagnostics':
+        // The palette does not await it; awaited here, so a case reads the
+        // clipboard and the toast once it is done. Resolves with its result.
+        return copyDiagnosticsAndConfirm();
       default:
         return null;
     }

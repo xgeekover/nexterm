@@ -34,9 +34,18 @@
 //! region setting and a probe for what exists, so the tests can pin every
 //! case. `lang_for` gathers those inputs, and works the machine's half out
 //! only once: it is the same for every shell the app starts.
+//!
+//! The probe, `locale_exists`, runs one at a time in the whole process
+//! (`LOCALE_PROBE`). A `cargo test` run on macOS once died of SIGTRAP inside
+//! it (2026-11-22): `newlocale` → `__time_load_locale` → the allocator
+//! trapped, on one of the parallel test threads that probe at the same time.
+//! That `newlocale` and `freelocale` racing each other is the cause is the
+//! likely reading of that stack, not a proven one, and the lock costs
+//! nothing: the app probes only inside `lang_for`'s one-time setup, and the
+//! tests are the only callers that ever probe in parallel.
 
 use std::ffi::{CString, OsString};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 /// The variables that decide `LC_CTYPE`, strongest first. No other `LC_*`
 /// variable says anything about the character set.
@@ -199,12 +208,26 @@ impl<'a> LocaleId<'a> {
     }
 }
 
+/// Held while `locale_exists` is inside the C library, so no two probes in
+/// this process run `newlocale`/`freelocale` at once (see the module
+/// header for the crash it is there for).
+///
+/// It serialises this module's probes only. Code elsewhere in the process
+/// that calls `newlocale` on a thread of its own (WebKit, say) does not take
+/// it, and nothing here can make it.
+static LOCALE_PROBE: Mutex<()> = Mutex::new(());
+
 /// Whether the C library can load `name` for every category, which is what
 /// the shell's `setlocale(LC_ALL, "")` will need of it.
 ///
 /// Every category, not just the character set: macOS's bare `UTF-8` has an
 /// `LC_CTYPE` and nothing else, and as a `LANG` it makes that `setlocale`
 /// fail outright.
+///
+/// One probe at a time (`LOCALE_PROBE`). A probe that panicked while it held
+/// the lock leaves nothing half done behind it — the lock guards no data —
+/// so a poisoned lock is taken as it is rather than failing every later
+/// probe.
 fn locale_exists(name: &str) -> bool {
     // An empty name asks for whatever THIS process's environment names,
     // which is not the question.
@@ -222,6 +245,7 @@ fn locale_exists(name: &str) -> bool {
         | libc::LC_MONETARY_MASK
         | libc::LC_NUMERIC_MASK
         | libc::LC_TIME_MASK;
+    let _probe = LOCALE_PROBE.lock().unwrap_or_else(PoisonError::into_inner);
     // SAFETY: `newlocale` reads a NUL-terminated name that outlives the call
     // and, given no base locale, returns a new locale object or NULL. One it
     // returns belongs to us alone and is freed at once.
@@ -588,6 +612,43 @@ mod tests {
             // fail, so it is not a locale for this purpose.
             assert!(!locale_exists("UTF-8"));
         }
+    }
+
+    /// One probe at a time: while `LOCALE_PROBE` is held, a probe started on
+    /// another thread does not reach the C library; once it is released, the
+    /// same probe finishes with the C library's answer.
+    ///
+    /// The probe thread says it has started before it probes, so the wait
+    /// below begins with the probe already on its way. 300 ms with no answer
+    /// is the observation, not the property: an unlocked probe of "C" answers
+    /// in microseconds, and a held lock can never let one answer at all, so
+    /// load cannot turn that check red. The two 30 s waits only keep a broken
+    /// thread or lock from hanging the run; nothing should come near them.
+    #[test]
+    fn a_probe_waits_while_another_one_holds_the_c_library() {
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+        use std::time::Duration;
+
+        let held = LOCALE_PROBE.lock().unwrap_or_else(PoisonError::into_inner);
+        let (started_tx, started) = channel();
+        let (answer_tx, answer) = channel();
+        let probe = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            answer_tx.send(locale_exists("C")).unwrap();
+        });
+        started.recv_timeout(Duration::from_secs(30)).expect("the probe thread never started");
+        assert_eq!(
+            answer.recv_timeout(Duration::from_millis(300)),
+            Err(RecvTimeoutError::Timeout),
+            "a probe ran while another held the lock"
+        );
+        drop(held);
+        assert_eq!(
+            answer.recv_timeout(Duration::from_secs(30)),
+            Ok(true),
+            "the probe did not finish once the lock was free"
+        );
+        probe.join().unwrap();
     }
 
     /// Read without running `defaults`, but it has to be the same value where

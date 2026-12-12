@@ -468,7 +468,7 @@ fn in_directory(listed: Vec<ListedSession>, dir: &Path) -> Vec<AgentSession> {
         })
         .map(|s| AgentSession { id: s.id, title: s.title, updated: s.updated, created: s.created })
         .collect();
-    found.sort_by(|a, b| b.updated.cmp(&a.updated));
+    found.sort_by_key(|s| std::cmp::Reverse(s.updated));
     found.truncate(MAX_RETURNED);
     found
 }
@@ -737,6 +737,8 @@ fn kill_tree(child: &mut Child) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Each test's folder is removed when the test ends, a failing one too.
+    use crate::test_scratch::Scratch;
 
     /// Run a script this test has just written, again while Linux says it is
     /// busy. Writing an executable and starting it at once races every other
@@ -810,7 +812,7 @@ mod tests {
 
     #[test]
     fn only_the_directorys_own_come_back_newest_first() {
-        let dir = std::env::temp_dir().join(format!("nexterm-agent-{}", std::process::id()));
+        let dir = Scratch::at(format!("nexterm-agent-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let here = dir.to_string_lossy().to_string();
         let got = in_directory(
@@ -834,7 +836,7 @@ mod tests {
     fn a_directory_reached_through_a_symlink_is_the_same_directory() {
         // macOS's /tmp is /private/tmp: the shell reports one spelling and
         // opencode, which resolves its cwd, may keep the other.
-        let base = std::env::temp_dir().join(format!("nexterm-agent-link-{}", std::process::id()));
+        let base = Scratch::at(format!("nexterm-agent-link-{}", std::process::id()));
         let real = base.join("real");
         let link = base.join("link");
         std::fs::create_dir_all(&real).unwrap();
@@ -867,7 +869,7 @@ mod tests {
     #[test]
     fn opencode_is_found_on_the_path_only_when_it_can_run() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("nexterm-agent-bin-{}", std::process::id()));
+        let dir = Scratch::at(format!("nexterm-agent-bin-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let bin = dir.join("opencode");
         std::fs::write(&bin, "#!/bin/sh\n").unwrap();
@@ -883,7 +885,7 @@ mod tests {
     #[test]
     fn a_stand_in_cli_is_run_in_the_terminals_folder_and_its_list_narrowed() {
         use std::os::unix::fs::PermissionsExt;
-        let base = std::env::temp_dir().join(format!("nexterm-agent-cli-{}", std::process::id()));
+        let base = Scratch::at(format!("nexterm-agent-cli-{}", std::process::id()));
         let project = base.join("project");
         std::fs::create_dir_all(&project).unwrap();
         let here = project.to_string_lossy().to_string();
@@ -914,7 +916,7 @@ mod tests {
 
     #[test]
     fn a_folder_that_is_gone_lists_from_its_nearest_ancestor_and_one_on_another_machine_never_runs_there() {
-        let base = std::env::temp_dir().join(format!("nexterm-agent-rundir-{}", std::process::id()));
+        let base = Scratch::at(format!("nexterm-agent-rundir-{}", std::process::id()));
         let repo = base.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         assert_eq!(run_dir(&repo), repo);
@@ -930,7 +932,7 @@ mod tests {
     #[test]
     fn a_cli_given_up_on_is_killed_with_what_it_started() {
         use std::os::unix::fs::PermissionsExt;
-        let base = std::env::temp_dir().join(format!("nexterm-agent-tree-{}", std::process::id()));
+        let base = Scratch::at(format!("nexterm-agent-tree-{}", std::process::id()));
         std::fs::create_dir_all(&base).unwrap();
         let pid_file = base.join("grandchild.pid");
         // npm's opencode is a node script that starts the real binary: a
@@ -963,7 +965,7 @@ mod tests {
     #[test]
     fn a_failing_cli_says_why_and_a_hanging_one_is_given_up_on() {
         use std::os::unix::fs::PermissionsExt;
-        let base = std::env::temp_dir().join(format!("nexterm-agent-fail-{}", std::process::id()));
+        let base = Scratch::at(format!("nexterm-agent-fail-{}", std::process::id()));
         std::fs::create_dir_all(&base).unwrap();
         let bin = base.join("opencode");
         std::fs::write(&bin, "#!/bin/sh\necho 'Error: database is locked' >&2\nexit 1\n").unwrap();
@@ -971,12 +973,20 @@ mod tests {
         let err = while_busy(|| opencode_sessions(&bin, None, &base)).unwrap_err();
         assert!(err.contains("database is locked"), "{err}");
 
+        // "The deadline held" is an order: given up on ("gave up": still
+        // running at the deadline) and back before the child would have
+        // ended by itself, so it was killed, not waited for. It was `sleep 5`
+        // against `< 3 s`, a guess at how late a loaded machine may be; now
+        // the child's own end is the bound, a minute away (task D,
+        // T-20261207-212239-9704). The child is killed either way.
+        const OWN_END: Duration = Duration::from_secs(60);
         let mut sleeper = Command::new("sleep");
-        sleeper.arg("5").stdout(Stdio::piped()).stderr(Stdio::piped());
+        sleeper.arg(OWN_END.as_secs().to_string()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let started = Instant::now();
         let err = run_with_deadline(sleeper, Duration::from_millis(200)).unwrap_err();
+        let took = started.elapsed();
         assert!(err.contains("gave up"), "{err}");
-        assert!(started.elapsed() < Duration::from_secs(3), "the deadline held");
+        assert!(took < OWN_END, "the deadline held: back before the child ended by itself ({took:?})");
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -1081,7 +1091,8 @@ Options:
         assert_eq!(last_part(r"C:\Users\me\Proj"), "proj");
         assert_eq!(last_part(r"C:\"), "c:");
         assert_eq!(last_part("/"), "");
-        let dir = std::env::temp_dir().join(format!("nexterm-agent-name-{}", std::process::id())).join("proj");
+        let scratch = Scratch::at(format!("nexterm-agent-name-{}", std::process::id()));
+        let dir = scratch.join("proj");
         std::fs::create_dir_all(&dir).unwrap();
         let here = dir.to_string_lossy().to_string();
         let got = in_directory(
@@ -1112,7 +1123,7 @@ Options:
         // lists is never a link. One that is anyway, under another name, is
         // not followed: resolving every listed directory touched every place
         // a conversation was ever had — up to 500 of them.
-        let base = std::env::temp_dir().join(format!("nexterm-agent-unnamed-{}", std::process::id()));
+        let base = Scratch::at(format!("nexterm-agent-unnamed-{}", std::process::id()));
         let real = base.join("proj");
         let other = base.join("another-name");
         std::fs::create_dir_all(&real).unwrap();
@@ -1127,7 +1138,7 @@ Options:
     #[test]
     fn an_opencode_that_does_not_know_pure_is_asked_again_without_it_and_only_then() {
         use std::os::unix::fs::PermissionsExt;
-        let base = std::env::temp_dir().join(format!("nexterm-agent-retry-{}", std::process::id()));
+        let base = Scratch::at(format!("nexterm-agent-retry-{}", std::process::id()));
         let project = base.join("project");
         std::fs::create_dir_all(&project).unwrap();
         let here = project.to_string_lossy().to_string();
@@ -1190,7 +1201,7 @@ Options:
             ("coloured notice", format!("\u{1b}[33mUpdate available\u{1b}[0m\n{list}")),
             ("bracketed tag", format!("[opencode] update available 1.19.0\n{list}")),
             ("migration counter", format!("Performing one time database migration [1/3]\n{list}")),
-            ("pretty, after a tag", format!("[opencode] hello\n  [\n  {{\"id\": \"ses_xxxxxxxxxxxx\"}}\n]\n")),
+            ("pretty, after a tag", "[opencode] hello\n  [\n  {\"id\": \"ses_xxxxxxxxxxxx\"}\n]\n".to_string()),
             ("coloured list", format!("\u{1b}[0m{list}\u{1b}[0m")),
         ] {
             assert_eq!(parse_list(&out).map(|v| v.len()), Ok(1), "{name}");

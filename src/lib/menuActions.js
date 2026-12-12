@@ -104,6 +104,11 @@ export function runMenuAction(id) {
     case 'close-window':
       windowControls.close();
       break;
+    case 'about':
+      // The in-app About window, from the status bar's version, the palette
+      // and (on macOS) the native NexTerm and Help menus.
+      settings.setAboutOpen?.(true);
+      break;
     default:
       break;
   }
@@ -156,6 +161,12 @@ const MENU_SPEC = [
       { id: 'command-history', label: 'Command History…' },
       { id: 'clear-terminal', label: 'Clear Terminal' },
     ],
+  },
+  // No shortcut: About is reached from here, the palette and the status
+  // bar's version (keybinding_table.test.js names it as the exception).
+  {
+    title: 'Help',
+    items: [{ id: 'about', label: 'About NexTerm' }],
   },
 ];
 

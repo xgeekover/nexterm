@@ -62,6 +62,22 @@ function recentSwitchAllowed(ctx) {
   return !ctx?.isDialogOpen?.() && !ctx?.isMenuOpen?.() && !ctx?.isCommandPaletteOpen;
 }
 
+/**
+ * Whether the bell's list is open (`data-bell-list`), for the 'escape'
+ * command: the list closes on Escape, so Escape takes no error toast down
+ * while it is open. useKeybindings hands it over as `ctx.isBellListOpen`, as
+ * it does the dialog and menu checks.
+ *
+ * It lives here, beside the one command that asks it, and not with
+ * `dialogOnScreen` in workspaceFocus.js: the list is no dialog to the focus
+ * jumps there, which go on past it. In the page is enough, seen or not: the
+ * list's own listener takes the key whenever it is mounted. False with no
+ * document to ask.
+ */
+export function bellListOpen(doc = globalThis.document) {
+  return Boolean(doc?.querySelector?.('[data-bell-list]'));
+}
+
 /** Go to Tab 1 to 8 (A5-2), one command each; see `go-to-last-tab` below. */
 function goToTabCommands() {
   const commands = {};
@@ -523,10 +539,34 @@ export const COMMANDS = {
     menuId: null,
     // Escape belongs to whatever is on screen; closing the palette must not
     // stop a dialog or an inline input from seeing it too.
+    //
+    // With nothing else to close, it takes down the newest error toast: an
+    // error stays until dismissed and never takes focus, so without this its
+    // Dismiss button needed the mouse. Only when the key is nobody else's —
+    // never from a terminal (Claude Code and vim live on Escape, and this
+    // runs in the bubble phase, where xterm may or may not have stopped it),
+    // never over a dialog, a menu or the bell's list, which close on it
+    // themselves, and never once another handler took it (`defaultPrevented`:
+    // the palette's own field, the Explorer's filter, the find bar, the bell's
+    // list). Still not preventDefault-ed, so what is on screen sees the key
+    // either way.
+    //
+    // The bell's list needs both checks. Its listener is on the window too,
+    // and which of the two runs first is the order they were added in. Run
+    // first, it takes the key (`defaultPrevented`) — and React may already
+    // have taken the list out of the page, since a real keypress runs
+    // microtasks between listeners. Run second, the list is still in the
+    // page (`isBellListOpen`, `bellListOpen` above).
     configurable: false,
     preventDefault: false,
     run: (ctx) => {
-      if (ctx.isCommandPaletteOpen) ctx.setCommandPaletteOpen(false);
+      if (ctx.isCommandPaletteOpen) {
+        ctx.setCommandPaletteOpen(false);
+        return;
+      }
+      if (ctx.isInTerminal || ctx.defaultPrevented) return;
+      if (ctx.isDialogOpen?.() || ctx.isMenuOpen?.() || ctx.isBellListOpen?.()) return;
+      ctx.dismissNewestErrorToast?.();
     },
   },
 };

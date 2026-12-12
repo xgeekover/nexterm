@@ -9,6 +9,14 @@
  * mounted with real React on the hand-written page of react_page.js
  * (MIN-13), with a clock of its own. RN-238 (tests/render/runner.js) draws
  * the rows and reads StatusBoard's source.
+ *
+ * Catching up after a sleep (follow-up item 4, after v0.40.0): `sleep(ms)`
+ * moves the wall clock on and every pending timer with it, as a computer
+ * that sleeps holds its timers back; `fakeTargets` stands in for the
+ * document and window the clock listens on. MIN-14 a wake the page is told
+ * of, MIN-15 when the clock listens, MIN-16 a wake nothing tells it of (the
+ * MINUTE_CHECK_MS look). MIN-8 is retargeted to that look and MIN-11 also
+ * counts listeners.
  */
 import React from 'react';
 import { describe, test, assert } from '../e2e/harness/testFramework.js';
@@ -20,7 +28,7 @@ import {
   elapsedWords,
   terminalStatus,
 } from '../../src/lib/terminalStatus.js';
-import { MINUTE_MS, createMinuteClock, minuteClock, msToNextMinute } from '../../src/lib/minuteClock.js';
+import { MINUTE_CHECK_MS, MINUTE_MS, createMinuteClock, minuteClock, msToNextCheck, msToNextMinute } from '../../src/lib/minuteClock.js';
 import { minuteNowSource, useMinuteNow } from '../../src/hooks/useMinuteNow.js';
 
 const SECOND = 1000;
@@ -33,7 +41,10 @@ const T0 = Date.UTC(2026, 10, 22, 10, 0, 0);
  * A wall clock at `start` and timers on it: `live` is how many are set and
  * not yet fired or cleared, `delays` every delay asked for, `to(t)` moves the
  * clock to `t`, firing each timer due on the way, earliest first, at its own
- * time; `fire()` fires the next one now, whatever it was set for.
+ * time; `fire()` fires the next one now, whatever it was set for;
+ * `sleep(ms)` moves the clock on by `ms` and every pending timer with it,
+ * none fired — a computer asleep, its timers held back; `pending()` the
+ * delay left on each timer alive.
  */
 function fakeTime(start = T0) {
   let t = start;
@@ -74,11 +85,50 @@ function fakeTime(start = T0) {
     set: (value) => {
       t = value;
     },
+    sleep(ms) {
+      t += ms;
+      for (const timer of timers.values()) timer.at += ms;
+    },
+    pending: () => [...timers.values()].map((timer) => timer.at - t),
   };
   return time;
 }
 
-const clockOn = (time) => createMinuteClock({ now: time.now, setTimeout: time.setTimeout, clearTimeout: time.clearTimeout });
+/**
+ * A document and a window to listen on, as the clock's `events`: each keeps
+ * its listeners (`listeners`, with whether each is capture) and `fire(type)`
+ * runs those of `type`. The document's `visibilityState` is settable.
+ */
+function fakeTargets() {
+  const target = (extra = {}) => {
+    const listeners = [];
+    return {
+      ...extra,
+      listeners,
+      added: 0,
+      removed: 0,
+      addEventListener(type, fn, options) {
+        this.added += 1;
+        listeners.push({ type, fn, capture: options === true || options?.capture === true });
+      },
+      removeEventListener(type, fn, options) {
+        const capture = options === true || options?.capture === true;
+        const at = listeners.findIndex((l) => l.type === type && l.fn === fn && l.capture === capture);
+        if (at === -1) return;
+        this.removed += 1;
+        listeners.splice(at, 1);
+      },
+      fire(type) {
+        for (const l of [...listeners]) if (l.type === type) l.fn({ type });
+      },
+    };
+  };
+  const doc = target({ visibilityState: 'visible' });
+  const win = target();
+  return { doc, win, count: () => doc.listeners.length + win.listeners.length };
+}
+
+const clockOn = (time, events) => createMinuteClock({ now: time.now, setTimeout: time.setTimeout, clearTimeout: time.clearTimeout, events });
 
 /** A terminal whose agent `kind` is believed to run (`agentRuns`). */
 const agentTab = (id, kind, extra = {}) => ({
@@ -236,7 +286,7 @@ describe('Elapsed time on TERMINALS rows (bundle 3, U5)', () => {
     assert.equal(time.live, 0);
   });
 
-  test('MIN-8: the timer is set for the next minute of the wall clock and tells each subscriber once per minute boundary', () => {
+  test('MIN-8: the timer fires at the next minute of the wall clock, looking every MINUTE_CHECK_MS on the way, and tells each subscriber once per minute boundary', () => {
     assert.equal(msToNextMinute(T0), MINUTE, 'on the boundary: the next one');
     assert.equal(msToNextMinute(T0 + 1), MINUTE - 1);
     assert.equal(msToNextMinute(T0 + 20.5 * SECOND), 39.5 * SECOND);
@@ -251,14 +301,24 @@ describe('Elapsed time on TERMINALS rows (bundle 3, U5)', () => {
         if (i === 0) snapshots.push(clock.getSnapshot());
       })
     );
-    assert.deepEqual(time.delays, [39.5 * SECOND], 'set for 10:01:00');
+    // Retargeted (follow-up item 4, Q2 = B): the timer used to be set for the
+    // boundary alone (39.5 s here, then whole minutes). It now also looks
+    // every MINUTE_CHECK_MS (10 s) while subscribed, so a minute missed in a
+    // sleep or a throttled timer is noticed within 10 s (MIN-16). Pinned as
+    // strongly as before: the exact delays, each landing on a boundary or
+    // 10 s after the last look — no drift, nothing per second.
+    assert.deepEqual(time.delays, [10 * SECOND], 'the first look at 10:00:30.5, on the way to 10:01:00');
     time.to(T0 + MINUTE - 1);
     assert.deepEqual(heard, [0, 0, 0, 0, 0], 'nothing before the minute ends');
     time.to(T0 + MINUTE);
     assert.deepEqual(heard, [1, 1, 1, 1, 1], 'each told once at 10:01:00');
     time.to(T0 + 3 * MINUTE + 30 * SECOND);
     assert.deepEqual(heard, [3, 3, 3, 3, 3], 'once per boundary: 10:02 and 10:03');
-    assert.deepEqual(time.delays.slice(1), [MINUTE, MINUTE, MINUTE], 'each next timer is a whole minute: no drift, nothing per second');
+    assert.deepEqual(
+      time.delays.slice(1),
+      [10 * SECOND, 10 * SECOND, 9.5 * SECOND, ...Array(16).fill(10 * SECOND)],
+      'looks at 10:00:40.5 and 10:00:50.5, then exactly 10:01:00, then every 10 s from the boundary to 10:03:30: no drift, nothing per second'
+    );
     assert.equal(time.live, 1);
     const first = Math.floor(T0 / MINUTE);
     assert.deepEqual(snapshots, [first + 1, first + 2, first + 3], 'the snapshot is the new minute when it is told');
@@ -327,7 +387,7 @@ describe('Elapsed time on TERMINALS rows (bundle 3, U5)', () => {
     assert.equal(time.live, 0);
   });
 
-  test('MIN-11: the app has one clock, and creating it set no timer', () => {
+  test('MIN-11: the app has one clock, and creating it set no timer and added no listener', () => {
     assert.equal(MINUTE_MS, MINUTE);
     for (const name of ['subscribe', 'getSnapshot', 'getServerSnapshot', 'now']) assert.equal(typeof minuteClock[name], 'function', name);
     assert.ok(Object.isFrozen(minuteClock));
@@ -335,6 +395,13 @@ describe('Elapsed time on TERMINALS rows (bundle 3, U5)', () => {
     // The default timers are the global ones, looked up when first used.
     const had = globalThis.setTimeout;
     const hadClear = globalThis.clearTimeout;
+    // And so are the document and window it listens on, looked up as the
+    // first subscriber comes (follow-up item 4): `atCreation` is in place
+    // when the clock is made, `atSubscribe` when it is subscribed to.
+    const pageHad = { window: Object.hasOwn(globalThis, 'window'), document: Object.hasOwn(globalThis, 'document') };
+    const pageBefore = { window: globalThis.window, document: globalThis.document };
+    const atCreation = fakeTargets();
+    const atSubscribe = fakeTargets();
     const set = [];
     const cleared = [];
     globalThis.setTimeout = (fn, ms) => {
@@ -343,16 +410,148 @@ describe('Elapsed time on TERMINALS rows (bundle 3, U5)', () => {
     };
     globalThis.clearTimeout = (id) => cleared.push(id);
     try {
+      globalThis.document = atCreation.doc;
+      globalThis.window = atCreation.win;
       const clock = createMinuteClock();
+      assert.equal(atCreation.doc.added + atCreation.win.added, 0, 'creating a clock adds no listener');
+      globalThis.document = atSubscribe.doc;
+      globalThis.window = atSubscribe.win;
       const off = clock.subscribe(() => {});
+      assert.equal(atSubscribe.count(), 3, 'its first subscriber adds three');
+      assert.equal(atCreation.doc.added + atCreation.win.added, 0, 'on the targets of that moment, not of its creation');
       off();
+      assert.equal(atSubscribe.count(), 0, 'its last subscriber removes them');
       assert.equal(set.length, 1);
-      assert.ok(set[0] > 0 && set[0] <= MINUTE, `waits ${set[0]} ms`);
+      assert.ok(set[0] > 0 && set[0] <= MINUTE_CHECK_MS, `waits ${set[0]} ms`);
       assert.deepEqual(cleared, ['timer-1']);
     } finally {
       globalThis.setTimeout = had;
       globalThis.clearTimeout = hadClear;
+      for (const name of ['window', 'document']) {
+        if (pageHad[name]) globalThis[name] = pageBefore[name];
+        else delete globalThis[name];
+      }
     }
+  });
+
+  test('MIN-14: after a sleep, the page coming back (visible, focus, pageshow) tells the subscriber once of the new minute at once, and leaves one timer set afresh', () => {
+    const start = T0 + 20 * SECOND;
+    const minuteAt = (t) => Math.floor(t / MINUTE);
+    // Each way the page comes back, alone, and the three in a row.
+    const ways = [['visibilitychange'], ['focus'], ['pageshow'], ['visibilitychange', 'focus', 'pageshow']];
+    for (const fired of ways) {
+      const time = fakeTime(start);
+      const page = fakeTargets();
+      const clock = clockOn(time, page);
+      const told = [];
+      const off = clock.subscribe(() => told.push(clock.getSnapshot()));
+      assert.equal(time.live, 1, 'precondition: a timer is pending');
+      time.sleep(5 * MINUTE);
+      assert.deepEqual(told, [], 'asleep: the timer has not fired');
+      assert.equal(time.live, 1);
+      for (const type of fired) (type === 'visibilitychange' ? page.doc : page.win).fire(type);
+      const woke = start + 5 * MINUTE;
+      assert.deepEqual(told, [minuteAt(woke)], `${fired.join(', ')}: told once, of the new minute, before any timer fired`);
+      assert.equal(clock.getSnapshot(), minuteAt(woke));
+      assert.equal(time.live, 1, 'exactly one timer pending: the old one cleared');
+      assert.deepEqual(time.pending(), [msToNextCheck(woke)], 'set afresh from the wall clock of the wake');
+      // The stale timer is gone: nothing more until the next boundary.
+      time.to(woke + msToNextMinute(woke) - 1);
+      assert.equal(told.length, 1, 'nobody told again within that minute');
+      time.to(woke + msToNextMinute(woke));
+      assert.equal(told.length, 2, 'and once more at the next boundary');
+      off();
+    }
+    // Hidden is not a wake: the page going away tells nobody.
+    const time = fakeTime(start);
+    const page = fakeTargets();
+    const clock = clockOn(time, page);
+    let heard = 0;
+    const off = clock.subscribe(() => {
+      heard += 1;
+    });
+    time.sleep(5 * MINUTE);
+    page.doc.visibilityState = 'hidden';
+    page.doc.fire('visibilitychange');
+    assert.equal(heard, 0, 'visibilitychange to hidden');
+    page.doc.visibilityState = 'visible';
+    page.doc.fire('visibilitychange');
+    assert.equal(heard, 1, 'visible again');
+    off();
+  });
+
+  test('MIN-15: the clock listens only while subscribed — none when made, three with the first subscriber, none after the last — and a wake in the same minute tells nobody', () => {
+    const time = fakeTime(T0 + 5 * SECOND);
+    const page = fakeTargets();
+    const clock = clockOn(time, page);
+    assert.equal(page.count(), 0, 'made: no listener');
+    clock.getSnapshot();
+    assert.equal(page.count(), 0, 'read: none');
+    let heard = 0;
+    const one = clock.subscribe(() => {
+      heard += 1;
+    });
+    assert.deepEqual(
+      [...page.doc.listeners, ...page.win.listeners].map((l) => [l.type, l.capture]).sort(),
+      [['focus', false], ['pageshow', false], ['visibilitychange', false]],
+      "the document's visibilitychange, the window's own focus and pageshow — none in capture"
+    );
+    assert.equal(page.doc.listeners[0]?.type, 'visibilitychange', 'visibilitychange on the document');
+    const two = clock.subscribe(() => {});
+    assert.equal(page.count(), 3, 'a second subscriber adds none');
+    assert.equal(page.doc.added + page.win.added, 3);
+    // A wake within the same minute: nobody told, the timer set afresh.
+    time.to(T0 + 7 * SECOND);
+    for (const type of ['focus', 'pageshow']) page.win.fire(type);
+    page.doc.fire('visibilitychange');
+    assert.equal(heard, 0, 'same minute: nobody told');
+    assert.equal(time.live, 1);
+    one();
+    assert.equal(page.count(), 3, 'one left: still listening');
+    two();
+    assert.equal(page.count(), 0, 'the last one left: every listener removed');
+    assert.equal(page.doc.removed + page.win.removed, 3);
+    assert.equal(time.live, 0);
+    // Nobody subscribed: nothing listens, and a wake sets nothing.
+    time.sleep(5 * MINUTE);
+    page.win.fire('focus');
+    assert.equal(time.live, 0, 'not listening: nothing set');
+    assert.equal(heard, 0);
+    // And the next subscriber listens again.
+    const again = clock.subscribe(() => {});
+    assert.equal(page.count(), 3);
+    again();
+    assert.equal(page.count(), 0);
+  });
+
+  test('MIN-16: with no event at all, a 5-minute sleep is noticed within MINUTE_CHECK_MS (10 s) and told once; a normal minute with a look every 10 s is told exactly once, at its boundary', () => {
+    assert.equal(MINUTE_CHECK_MS, 10 * SECOND);
+    assert.equal(msToNextCheck(T0 + 5 * SECOND), 10 * SECOND);
+    assert.equal(msToNextCheck(T0 + 55 * SECOND), 5 * SECOND, 'the boundary when it is nearer');
+    const minuteAt = (t) => Math.floor(t / MINUTE);
+    const time = fakeTime(T0 + 5 * SECOND);
+    const clock = clockOn(time, fakeTargets());
+    const told = [];
+    const off = clock.subscribe(() => told.push(clock.getSnapshot()));
+    // A normal minute: a look every 10 s, nobody told until 10:01:00.
+    time.to(T0 + MINUTE - 1);
+    assert.deepEqual(told, [], 'five looks, nobody told within the minute');
+    assert.deepEqual(time.delays, [10 * SECOND, 10 * SECOND, 10 * SECOND, 10 * SECOND, 10 * SECOND, 5 * SECOND]);
+    time.to(T0 + MINUTE);
+    assert.deepEqual(told, [minuteAt(T0) + 1], 'told once, at the boundary');
+    time.to(T0 + MINUTE + 32 * SECOND);
+    assert.equal(told.length, 1, 'three looks into the next minute, nobody told');
+    assert.ok(time.delays.every((ms) => ms > 0 && ms <= MINUTE_CHECK_MS), 'every timer at most 10 s, none for nothing');
+    // Asleep for 5 minutes at 10:01:32, the timer held back; no event.
+    time.sleep(5 * MINUTE);
+    const woke = time.now();
+    assert.deepEqual(time.pending(), [8 * SECOND], 'the look due at 10:01:40 has 8 s left');
+    time.to(woke + 8 * SECOND - 1);
+    assert.equal(told.length, 1, 'not before the look');
+    time.to(woke + MINUTE_CHECK_MS);
+    assert.deepEqual(told, [minuteAt(T0) + 1, minuteAt(woke)], 'the new minute told once, within 10 s of the wake');
+    off();
+    assert.equal(time.live, 0);
   });
 
   test("MIN-12: a hook that is off subscribes to nothing; on, it is the clock's own functions, the same every time", () => {

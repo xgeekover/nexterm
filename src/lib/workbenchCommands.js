@@ -4,7 +4,7 @@
  *
  * One workbench draws files and terminals side by side, and a group has ONE
  * active pane of either kind (`activePaneOf`, `activeKindOf` in
- * terminalStore.js). Save, Close Pane, Split, Find and Toggle Pane Zoom go to
+ * terminalLayout.js). Save, Close Pane, Split, Find and Toggle Pane Zoom go to
  * that pane: an editor pane's action when it is an editor pane, the
  * terminal's as before when it is a terminal pane. The keyboard decides
  * first: a key pressed inside Monaco is the editor's, and the pane's whose

@@ -115,6 +115,14 @@ pub struct PtySessionInfo {
     /// shows this rather than guessing from what it asked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// The shell will say when its first prompt is drawn (an OSC 133 D, see
+    /// `shell_integration::reports_first_prompt`). The page waits for that D
+    /// before it types a line into a new shell on its own — an agent, a
+    /// resume, a startup command — so as not to type into a question the
+    /// user's rc file is still asking; for a shell that never sends one it
+    /// types after a timeout instead. Always sent, `false` included.
+    #[serde(default)]
+    pub reports_prompt: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -215,12 +223,38 @@ mod tests {
             shell: "/bin/zsh".to_string(),
             created_at: Utc::now(),
             cwd: Some("/Users/test".to_string()),
+            reports_prompt: true,
         };
         let json = serde_json::to_string(&info).unwrap();
         assert!(json.contains("\"id\":\"pty-1\""));
         assert!(json.contains("\"session_id\":\"pty-1\""));
         assert!(json.contains("\"shell\":\"/bin/zsh\""));
         assert!(json.contains("\"cwd\":\"/Users/test\""));
+        // The page reads `ptySession.reports_prompt`, snake_case like the rest.
+        assert!(json.contains("\"reports_prompt\":true"), "{json}");
+    }
+
+    /// A shell that never reports its first prompt says so out loud: the
+    /// field is there as `false`, not left out the way an unknown `cwd` is.
+    /// A payload from before the field existed reads as `false`.
+    #[test]
+    fn a_session_says_whether_its_shell_reports_its_first_prompt() {
+        let info = PtySessionInfo {
+            id: "pty-2".to_string(),
+            session_id: "pty-2".to_string(),
+            shell: "/usr/local/bin/fish".to_string(),
+            created_at: Utc::now(),
+            cwd: None,
+            reports_prompt: false,
+        };
+        let json = serde_json::to_string(&info).unwrap();
+        assert!(json.contains("\"reports_prompt\":false"), "{json}");
+
+        let older: PtySessionInfo = serde_json::from_str(
+            r#"{"id":"pty-3","session_id":"pty-3","shell":"/bin/zsh","created_at":"2026-12-07T00:00:00Z"}"#,
+        )
+        .unwrap();
+        assert!(!older.reports_prompt);
     }
 
     #[test]

@@ -11,7 +11,12 @@
   WebGL renderer is made: `renderer()` says which renderer drew, for the test
   to check. Until `gpu()` (BH-05): it gives the current terminal the app's
   real WebGL renderer through the registry's own `ensureGpuRenderer`, as a
-  pane showing it would, and says where its cells are on the page.
+  pane showing it would, and says where its cells are on the page. Its
+  checks have no side effects on what they check: the WebGL2 probe's
+  throwaway context is lost on purpose at once, and the renderer's canvas
+  is found through the addon itself (`webglInternals`), never by asking a
+  canvas of the screen for a context — which would make one on any canvas
+  that had none.
 
   Row 0 of each terminal is SAMPLE: a bold red `B` (SGR 1;31), a plain red
   `r` (SGR 31) and a bright red `b` (SGR 91). `drawn()` hands back how each
@@ -25,6 +30,8 @@
   (createImageBitmap and an OffscreenCanvas, no PNG library): for each of the
   three cells, the colour most of its inked pixels have. `make(bright, 40)`
   makes the glyphs big enough for their strokes to reach the full colour.
+  How long to wait for a redraw is the test's to decide: it takes
+  screenshots a frame apart (`settle`) until two agree.
 
   `toggle(value)` sets the setting through the store's own `setSetting`, as
   the Settings window does, and writes nothing to the terminal: whatever is
@@ -47,6 +54,7 @@
       import '@xterm/xterm/css/xterm.css';
       import { useSettingsStore } from '../../../src/stores/settingsStore.js';
       import { getOrCreateTerminal, disposeTerminal, ensureGpuRenderer } from '../../../src/components/terminal/terminalRegistry.js';
+      import { webglInternals } from '../../../src/lib/webglLifecycle.js';
 
       const COLS = 40;
       const ROWS = 6;
@@ -124,13 +132,23 @@
        * one, whether this browser can make a WebGL2 context at all (so the
        * test can tell "no WebGL here" from "the renderer did not attach"),
        * and where the screen and its cells are, in CSS px.
+       *
+       * The probe's context is a throwaway: lost on purpose
+       * (WEBGL_lose_context) before the renderer makes its own, so it holds
+       * none of the browser's WebGL contexts; `probeReleased` says it was.
        */
       async function gpu() {
         let webgl2Available = false;
+        let probeReleased = false;
         try {
-          webgl2Available = Boolean(document.createElement('canvas').getContext('webgl2'));
+          const probe = document.createElement('canvas').getContext('webgl2');
+          webgl2Available = Boolean(probe);
+          if (probe) {
+            probe.getExtension('WEBGL_lose_context')?.loseContext();
+            probeReleased = probe.isContextLost();
+          }
         } catch {
-          webgl2Available = false;
+          // No WebGL2 here, or no way to let it go: said by the flags.
         }
         stopShowing = ensureGpuRenderer(entry);
         for (let i = 0; i < 20 && !entry.gpu; i++) await sleep(100);
@@ -144,17 +162,27 @@
           cellWidth: rect.width / entry.term.cols,
           cellHeight: rect.height / entry.term.rows,
         };
+        // The canvas the WebGL addon draws on, from the addon: `webglInternals`
+        // (src/lib/webglLifecycle.js, the app's one reader of addon-webgl's
+        // private fields) reads `WebglAddon._renderer._gl`, the WebGL2 context
+        // addon-webgl 0.19's WebglRenderer made on its own `_canvas`; the
+        // context's public `canvas` is that canvas. It must be one of the
+        // screen's canvases, and its context WebGL2 and not lost. An xterm
+        // upgrade that renames those fields gives no context here, and BH-05
+        // fails on it rather than passing unchecked.
+        const { gl } = webglInternals(entry.gpu);
+        const screenCanvases = [...screen.querySelectorAll('canvas')];
+        const addonCanvas = gl ? gl.canvas : null;
         return {
           webgl2Available,
+          probeReleased,
           gpu: Boolean(entry.gpu),
-          screenCanvases: screen.querySelectorAll('canvas').length,
-          webgl2Canvas: [...screen.querySelectorAll('canvas')].some((c) => {
-            try {
-              return Boolean(c.getContext('webgl2'));
-            } catch {
-              return false;
-            }
-          }),
+          screenCanvases: screenCanvases.length,
+          webgl2Canvas:
+            typeof WebGL2RenderingContext === 'function' &&
+            gl instanceof WebGL2RenderingContext &&
+            !gl.isContextLost() &&
+            screenCanvases.includes(addonCanvas),
           ...geometry,
         };
       }
@@ -209,10 +237,14 @@
         drawn,
         gpu,
         inked,
-        /** Time for the WebGL renderer to draw a change, before a screenshot: two frames and 300 ms. */
+        /**
+         * A frame wait before each screenshot, no more: whether the WebGL
+         * renderer has finished a redraw is not a matter of time (a fixed
+         * two frames and 300 ms read a half-done one on a loaded machine).
+         * The test polls instead, screenshots a frame apart until two agree.
+         */
         settle: async () => {
           await frames();
-          await sleep(300);
           return true;
         },
         toggle: async (value) => {

@@ -149,7 +149,12 @@ pub(crate) async fn accept_loop<I: Incoming>(mut incoming: I, shared: Arc<Shared
             Ok(Some(stream)) => stream,
             Ok(None) => break,
             Err(e) => {
-                eprintln!("[NexTerm] The control API could not accept a connection: {e}");
+                crate::diagnostics::report(
+                    crate::diagnostics::Level::Error,
+                    "control",
+                    "The control API could not accept a connection",
+                    format_args!("The control API could not accept a connection: {e}"),
+                );
                 tokio::time::sleep(ACCEPT_BACKOFF).await;
                 continue;
             }
@@ -1037,11 +1042,11 @@ mod tests {
         let (open, _stop) = listening(&shared);
         let mut idle: Vec<_> = (0..MAX_CONNECTIONS).map(|_| open()).collect();
         let mut hooks = Vec::new();
-        for round in 0..3 {
+        for oldest in &mut idle[..3] {
             let mut hook = open();
             ok_on(&mut hook, &token).await;
             let started = Instant::now();
-            assert!(read_answer(&mut idle[round]).await.is_none(), "the oldest idle one is closed");
+            assert!(read_answer(oldest).await.is_none(), "the oldest idle one is closed");
             assert_eq!(started.elapsed(), Duration::ZERO, "made room for, not timed out");
             hooks.push(hook);
         }

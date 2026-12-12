@@ -41,13 +41,20 @@
 //! be thrown away. Whether one is there is instead one question to the OS
 //! (`has_image`).
 //!
-//! `clipboard_write_text` is the only write, and only for OSC 52: a program in
-//! a terminal (tmux, vim, a shell over ssh) asking to put text on the
-//! clipboard, which src/lib/osc52.js decides on — off unless the user turned
-//! it on, never a read, never a clear. Copying a selection is still the
-//! webview's own (src/lib/terminalClipboard.js). What a program writes is its
-//! user's: it is checked for size here before the clipboard is touched, and it
-//! is never logged nor put into an error.
+//! `clipboard_write_text` is the only write, for two callers:
+//!
+//! - OSC 52: a program in a terminal (tmux, vim, a shell over ssh) asking to
+//!   put text on the clipboard, which src/lib/osc52.js decides on — off
+//!   unless the user turned it on, never a read, never a clear;
+//! - Copy Diagnostics (src/lib/diagnosticsReport.js): the masked report the
+//!   user asked for, made only after the backend's `diagnostics_snapshot`
+//!   answered. By then the click that asked is over, and WebKit may refuse
+//!   `navigator.clipboard.writeText` (release check H9); a write here needs
+//!   no click.
+//!
+//! Copying a selection is still the webview's own (src/lib/terminalClipboard.js).
+//! What is written is the user's: it is checked for size here before the
+//! clipboard is touched, and it is never logged nor put into an error.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -212,7 +219,8 @@ fn check_write(text: &str) -> Result<(), String> {
 /// which Windows asks for.
 static KEPT: Mutex<Option<arboard::Clipboard>> = Mutex::new(None);
 
-/// Put `text` on the system clipboard, for a program's OSC 52 the user allowed.
+/// Put `text` on the system clipboard, for a program's OSC 52 the user allowed
+/// or for Copy Diagnostics' report.
 ///
 /// Off the event loop (`async`), like `clipboard_read`: Windows lets one
 /// window at a time open the clipboard, and arboard waits for whoever has it.
@@ -397,7 +405,8 @@ mod tests {
         use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString, NSPasteboardWriting};
         use objc2_foundation::{NSArray, NSString, NSURL};
 
-        let dir = std::env::temp_dir().join(format!("nexterm-clipboard-files-{}", std::process::id()));
+        // Removed when the test ends, a failing one too.
+        let dir = crate::test_scratch::Scratch::at(format!("nexterm-clipboard-files-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a directory of the test's own");
         // A space, and Hangul decomposed into jamo (NFD), as Finder names it.
         let names = ["a b.txt", "\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF}.txt"];

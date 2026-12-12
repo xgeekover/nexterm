@@ -1,8 +1,15 @@
 import { createRequire } from 'node:module';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import { resolveBuildInfo } from './scripts/build-info.mjs';
 
 const require = createRequire(import.meta.url);
+
+// The version and the update day the status bar and the About window show,
+// worked out once per build or dev-server start: package.json's version and
+// HEAD's commit day, or the UTC build date when git will not say
+// (scripts/build-info.mjs). Read in the app through src/lib/buildInfo.js.
+const BUILD_INFO = resolveBuildInfo();
 
 // The dev server answers this machine only — the app's webview reaches it as
 // http://localhost:1420 (tauri.conf.json). `host: true` had it listening on
@@ -15,6 +22,9 @@ const host = process.env.TAURI_DEV_HOST;
 export default defineConfig({
   plugins: [react()],
   clearScreen: false,
+  define: {
+    __NEXTERM_BUILD__: JSON.stringify(BUILD_INFO)
+  },
   resolve: {
     // micromark decodes `&amp;` and friends through
     // decode-named-character-reference. Vite picks the package's "browser"

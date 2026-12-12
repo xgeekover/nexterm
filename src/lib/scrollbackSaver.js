@@ -16,7 +16,7 @@
  *     line — 55 full saves a minute at one line every 1.1 s (review, round 2);
  *   - and never later than 10 s after its first unsaved change
  *     (SAVE_MAX_WAIT_MS), however busy — the shape of the layout's own
- *     write-behind (`schedulePersist` in terminalStore.js): a plain debounce
+ *     write-behind (`schedulePersist` in terminalPersistence.js): a plain debounce
  *     is starved by exactly the terminals worth saving, the ones that never
  *     stop printing.
  *
@@ -240,7 +240,7 @@ export function createScrollbackSaver({
     if (refused) return;
     refused = true;
     tripped = false;
-    warn(`[scrollback] not saving or restoring any scrollback in this window for the rest of the session: ${String(err?.message ?? err)}`);
+    warn('[scrollback] not saving or restoring any scrollback in this window for the rest of the session:', String(err?.message ?? err));
     dirty.clear();
     due.length = 0;
     clearsWaiting.clear();
@@ -259,9 +259,7 @@ export function createScrollbackSaver({
   function trip(err) {
     if (tripped || refused) return;
     tripped = true;
-    warn(
-      `[scrollback] ${failuresInARow} saves failed in a row; not saving scrollback, trying once a minute: ${String(err?.message ?? err)}`
-    );
+    warn(`[scrollback] ${failuresInARow} saves failed in a row; not saving scrollback, trying once a minute:`, String(err?.message ?? err));
     storage.set(UNTRUSTED_KEY, String(now()));
     due.length = 0;
     cancelCheck();
@@ -359,7 +357,8 @@ export function createScrollbackSaver({
         failuresInARow += 1;
         if (failuresInARow >= FAILURES_BEFORE_STOP) trip(err);
         if (!failed) {
-          if (!tripped) warn(`[scrollback] could not ${what}:`, err);
+          // `what` names a terminal by its id: a further argument (src/lib/diagnostics.js keeps the first alone).
+          if (!tripped) warn('[scrollback] a scrollback request failed:', what, err);
           return undefined;
         }
         try {
@@ -495,7 +494,7 @@ export function createScrollbackSaver({
       try {
         shot = snapshot(tabId);
       } catch (err) {
-        warn(`[scrollback] could not read the scrollback of ${tabId}:`, err);
+        warn('[scrollback] could not read the scrollback of a terminal:', tabId, err);
         shot = undefined;
       }
     }

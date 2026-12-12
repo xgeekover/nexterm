@@ -1,6 +1,7 @@
 use tauri::{AppHandle, State};
 
 use crate::models::PtySessionInfo;
+use crate::pty::manager::SpawnRequest;
 use crate::pty::resources::ResourceUsage;
 use crate::AppState;
 
@@ -21,6 +22,8 @@ use crate::AppState;
 /// this command off the IPC thread. Spawning forks a shell and writes the
 /// shell-integration rc files, which is not work to do on the thread that
 /// paints the window.
+// Tauri takes each argument by name from the IPC call (app, state injected); one struct would change what the page sends.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command(rename_all = "snake_case", async)]
 pub fn pty_spawn(
     app: AppHandle,
@@ -51,12 +54,12 @@ pub fn pty_spawn(
             .spawn_dir(cwd.as_deref())
             .to_string_lossy()
             .to_string();
-        return state.pty_manager.spawn(app, cols, rows, Some(cwd), shell, claude_normal_screen, auto_typed);
+        let request = SpawnRequest { cols, rows, cwd: Some(cwd), shell, claude_normal_screen, auto_typed };
+        return state.pty_manager.spawn(app, request);
     }
     let dir = state.workspace.strict_spawn_dir(cwd.as_deref())?;
-    let info = state
-        .pty_manager
-        .spawn(app, cols, rows, Some(dir.to_string_lossy().to_string()), shell, claude_normal_screen, auto_typed)?;
+    let request = SpawnRequest { cols, rows, cwd: Some(dir.to_string_lossy().to_string()), shell, claude_normal_screen, auto_typed };
+    let info = state.pty_manager.spawn(app, request)?;
     // The manager starts the shell without a directory when the one given is
     // no longer one by then, and says so with no `cwd`.
     if info.cwd.is_none() {

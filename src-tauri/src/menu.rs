@@ -17,8 +17,11 @@
 //! convention — muda cannot build those items on other platforms, and
 //! Windows/Linux apps don't have an app-named menu at all. There we fold the
 //! items that would otherwise live there (Settings…, Quit) into the File
-//! menu instead, VS-Code-style. The custom ids are the same on every
-//! platform apart from `close-window`, which only macOS needs (see
+//! menu instead, VS-Code-style. About NexTerm is the app's own item, not
+//! muda's native panel: it sits in the app menu on macOS and in Help on
+//! every platform, and both run the in-app About window. The custom ids are
+//! the same on every platform apart from `close-window`, which only macOS
+//! needs, and `about`, which macOS lists twice (see
 //! `every_custom_id_is_unique_and_matches_the_frontend_contract`), so the
 //! frontend's id-based event handling in `useMenuEvents.js` needs no
 //! platform branching.
@@ -30,13 +33,12 @@ use tauri::{AppHandle, Emitter, Runtime};
 
 pub const EVENT: &str = "menu";
 
-// About/Services/Hide/HideOthers/ShowAll are only ever constructed in the
-// macOS branch of `spec()` below; on other platforms they are legitimately
+// Services/Hide/HideOthers/ShowAll are only ever constructed in the macOS
+// branch of `spec()` below; on other platforms they are legitimately
 // unused variants of an otherwise-live enum.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Predefined {
-    About,
     Services,
     Hide,
     HideOthers,
@@ -73,6 +75,13 @@ pub struct Submenu {
 
 fn custom(id: &'static str, label: &'static str, accelerator: &str) -> Item {
     Item::Custom { id, label, accelerator: Some(accelerator.to_string()) }
+}
+
+/// An app item with no shortcut on any platform: it is reached from the menu,
+/// the command palette or the status bar, never from a key. About NexTerm is
+/// one (it has no binding in `src/lib/keybindings.js` either).
+fn menu_only(id: &'static str, label: &'static str) -> Item {
+    Item::Custom { id, label, accelerator: None }
 }
 
 /// A menu item whose accelerator is spelled differently per platform, because
@@ -133,7 +142,11 @@ pub fn spec() -> Vec<Submenu> {
         submenus.push(Submenu {
             title: "NexTerm",
             items: vec![
-                P(About),
+                // Not muda's predefined About: that opens the native panel,
+                // which knows neither the update date nor NexTerm's look.
+                // The id is the one Help ▸ About NexTerm uses below, so both
+                // open the in-app About window (src/lib/menuActions.js).
+                menu_only("about", "About NexTerm"),
                 Sep,
                 custom("preferences", "Settings…", "CmdOrCtrl+,"),
                 Sep,
@@ -244,6 +257,11 @@ pub fn spec() -> Vec<Submenu> {
     // app's own title bar elsewhere.
     submenus.push(Submenu { title: "Window", items: vec![P(Minimize), P(Maximize)] });
 
+    // Last on every platform, as Help is in macOS apps. Off macOS this is
+    // the in-app ☰ menu's Help (MENU_SPEC in src/lib/menuActions.js), kept
+    // here for parity although main.rs installs this menu on macOS only.
+    submenus.push(Submenu { title: "Help", items: vec![menu_only("about", "About NexTerm")] });
+
     submenus
 }
 
@@ -282,7 +300,6 @@ pub fn build_with<R: Runtime>(
                     b.item(&mi.build(app)?)
                 }
                 Item::Predefined(kind) => match kind {
-                    Predefined::About => b.about(None),
                     Predefined::Services => b.services(),
                     Predefined::Hide => b.hide(),
                     Predefined::HideOthers => b.hide_others(),
@@ -331,22 +348,37 @@ mod tests {
     }
     use std::collections::HashSet;
 
+    /// About NexTerm as the webview must receive it: the app's own item, with
+    /// no shortcut. Spelled out rather than built with `menu_only`, so the
+    /// helper is checked too.
+    fn about_item() -> Item {
+        Item::Custom { id: "about", label: "About NexTerm", accelerator: None }
+    }
+
     #[test]
     fn menu_bar_has_the_expected_submenus_in_order() {
         let titles: Vec<&str> = spec().iter().map(|s| s.title).collect();
         #[cfg(target_os = "macos")]
-        assert_eq!(titles, ["NexTerm", "File", "Edit", "View", "Terminal", "Window"]);
+        assert_eq!(titles, ["NexTerm", "File", "Edit", "View", "Terminal", "Window", "Help"]);
         // No Edit menu off macOS — see the module doc and `edit_menu_*` below.
         #[cfg(not(target_os = "macos"))]
-        assert_eq!(titles, ["File", "View", "Terminal", "Window"]);
+        assert_eq!(titles, ["File", "View", "Terminal", "Window", "Help"]);
+    }
+
+    #[test]
+    fn help_is_the_last_menu_and_holds_only_about_nexterm() {
+        let help = spec().pop().expect("a menu bar");
+        assert_eq!(help.title, "Help");
+        assert_eq!(help.items, vec![about_item()]);
     }
 
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_keeps_the_native_app_menu_under_nexterm() {
         let nexterm = spec().into_iter().find(|s| s.title == "NexTerm").expect("NexTerm submenu");
+        // About is no longer predefined (the variant is gone, so muda's
+        // native panel cannot come back): it is the in-app About window.
         for needed in [
-            Predefined::About,
             Predefined::Services,
             Predefined::Hide,
             Predefined::HideOthers,
@@ -355,6 +387,9 @@ mod tests {
         ] {
             assert!(nexterm.items.contains(&Item::Predefined(needed)), "NexTerm menu lacks {needed:?}");
         }
+        assert_eq!(nexterm.items.first(), Some(&about_item()), "About NexTerm opens the app menu");
+        let abouts = nexterm.items.iter().filter(|i| matches!(i, Item::Custom { id: "about", .. })).count();
+        assert_eq!(abouts, 1, "one About NexTerm in the app menu");
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -367,7 +402,6 @@ mod tests {
         // macOS Apple-menu-only concepts must not appear anywhere off macOS.
         let all_items: Vec<Item> = spec().into_iter().flat_map(|s| s.items).collect();
         for mac_only in [
-            Predefined::About,
             Predefined::Services,
             Predefined::Hide,
             Predefined::HideOthers,
@@ -383,8 +417,21 @@ mod tests {
     #[test]
     fn every_custom_id_is_unique_and_matches_the_frontend_contract() {
         let ids = custom_ids();
-        let unique: HashSet<_> = ids.iter().collect();
-        assert_eq!(unique.len(), ids.len(), "duplicate menu ids: {ids:?}");
+        // The one id listed twice, on purpose: on macOS About NexTerm is in
+        // the app menu, where Mac users look for it, and in Help, and both
+        // must open the same in-app About window. The webview only ever sees
+        // the id, so every other id stays unique.
+        #[cfg(target_os = "macos")]
+        let listed_twice: &[&str] = &["about"];
+        #[cfg(not(target_os = "macos"))]
+        let listed_twice: &[&str] = &[];
+        for twice in listed_twice {
+            let n = ids.iter().filter(|id| *id == twice).count();
+            assert_eq!(n, 2, "{twice} is meant to be listed exactly twice: {ids:?}");
+        }
+        let once: Vec<_> = ids.iter().filter(|id| !listed_twice.contains(*id)).collect();
+        let unique: HashSet<_> = once.iter().collect();
+        assert_eq!(unique.len(), once.len(), "duplicate menu ids: {ids:?}");
         // Mirrors `runMenuAction` in src/lib/menuActions.js, which both this
         // menu and the one the app draws off macOS dispatch through.
         #[cfg(target_os = "macos")]
@@ -394,7 +441,7 @@ mod tests {
             "toggle-sidebar", "toggle-panel", "toggle-secondary",
             "zoom-in", "zoom-out", "zoom-reset",
             "split-right", "split-down", "close-pane", "toggle-pane-zoom", "find-in-terminal",
-            "command-history", "clear-terminal", "close-window",
+            "command-history", "clear-terminal", "close-window", "about",
         ];
         // Off macOS the window is closed from the app's own title bar, and
         // Quit lives in the File menu as a predefined item.
@@ -405,12 +452,12 @@ mod tests {
             "toggle-sidebar", "toggle-panel", "toggle-secondary",
             "zoom-in", "zoom-out", "zoom-reset",
             "split-right", "split-down", "close-pane", "toggle-pane-zoom", "find-in-terminal",
-            "command-history", "clear-terminal",
+            "command-history", "clear-terminal", "about",
         ];
         for e in expected {
             assert!(ids.contains(&e), "missing menu item id: {e}");
         }
-        assert_eq!(ids.len(), expected.len(), "unexpected extra ids: {ids:?}");
+        assert_eq!(ids.len(), expected.len() + listed_twice.len(), "unexpected extra ids: {ids:?}");
     }
 
     #[cfg(target_os = "macos")]
@@ -439,8 +486,12 @@ mod tests {
         // Off macOS these are reachable from the menu only; `useKeybindings.js`
         // provides the shortcut, where xterm can win it back when a terminal
         // has focus. See `terminal_safe`.
+        //
+        // `about` is menu-only everywhere for another reason: About NexTerm
+        // has no shortcut at all (see `menu_only`).
         #[cfg(not(target_os = "macos"))]
-        let menu_only: &[&str] = &[
+        let without_accelerator: &[&str] = &[
+            "about",
             "save",
             "command-palette",
             "quick-open",
@@ -458,12 +509,12 @@ mod tests {
             "clear-terminal",
         ];
         #[cfg(target_os = "macos")]
-        let menu_only: &[&str] = &[];
+        let without_accelerator: &[&str] = &["about"];
 
         for sub in spec() {
             for item in sub.items {
                 if let Item::Custom { id, accelerator, .. } = item {
-                    if menu_only.contains(&id) {
+                    if without_accelerator.contains(&id) {
                         assert!(accelerator.is_none(), "{id} must stay menu-only here");
                     } else {
                         assert!(accelerator.is_some(), "{id} has no accelerator");

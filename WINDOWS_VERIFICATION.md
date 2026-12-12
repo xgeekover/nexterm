@@ -31,6 +31,27 @@ catches what is checkable. It cannot catch a window that is drawn twice, a
 thread that is busy rather than wrong, or a console that opens for a
 hundredth of a second.
 
+CI now also **starts the built app on Windows**. This is the smoke check in
+the build job (TEST_INFRA.md, *CI*). It starts the NexTerm.exe it just built,
+and the step passes when:
+- the page comes up;
+- the default shell answers a typed `echo ready` in a terminal;
+- `nexterm-cli.exe` makes 200 calls through the named pipe without a
+  failure.
+
+The Windows step blocks: it passed in PR run 48311324328, so it no longer
+only reports, and a Windows build whose app does not start fails the run. The
+`clippy (windows-latest)` job, which lints the Windows-only code, blocks too
+since that run. Look at the step's result and at the run's
+`smoke-windows-latest` artifact: the app's log, the report and, when it
+failed, a screenshot.
+
+A check below that only needs "the app starts and a terminal answers" can
+point at a green smoke step in that PR's run. Everything a person has to see
+still needs a person: what is drawn, focus, IME, menus and dialogs. The smoke
+check reads xterm's buffer, not the screen, and types through the page, not
+the keyboard.
+
 Two kinds of test partially close the gap, and both live in the source:
 
 - **Source-reading tests.** `commands/fs.rs` asserts that every command
@@ -541,7 +562,9 @@ the webview ahead of xterm, and ConPTY has to pass the resize on both ways.
 Never run on Windows: the suites hold the typing against a mock shell, and on
 macOS it was checked with zsh only. The command is typed when the shell's first
 OSC 133 "D" arrives — which ConPTY may hold back with the next frame (see V14)
-— or three seconds after the shell started.
+— or three seconds after the shell started. (Since task A, item 1, PowerShell
+and cmd are no longer typed into at three seconds: the command is held, with
+a strip, until that D comes; V84 checks it.)
 
 - A saved group does not remember which shell each terminal ran — it opens
   every terminal in Settings ▸ Terminal ▸ Default Shell — so run this once with
@@ -1026,8 +1049,9 @@ or larger than on the Mac. That is what this check is for — numbers, not an
 impression. It runs on its own from start to end; set aside about an hour.
 
 Before you start: a clone of the repository at the PR's commit (the load
-generator is `tests\perf\flood.js`), Node on `PATH`, the PR's portable build
-and the v0.21.0 portable build, AC power, nothing heavy running, the window
+generator is `tests\perf\flood.js`), Node 24 on `PATH` (the version in the
+clone's `.nvmrc`, which CI uses too), the PR's portable build and the v0.21.0
+portable build, AC power, nothing heavy running, the window
 the same size for every run and **not covered or minimised** (WebView2 slows a
 hidden page). Write down Windows' build, WebView2's version, the CPU, the
 window size and the terminal font size.
@@ -1768,7 +1792,7 @@ Nothing there runs a hook in Claude Code, or `nexterm-cli.exe` from
 PowerShell or cmd. On a release build, with Claude Code installed, in a
 NexTerm terminal whose shell is **PowerShell, then cmd**:
 
-1. **V59-1:** At the prompt, type the commands of README *Control NexTerm
+1. **V59-1:** At the prompt, type the commands of [docs/guide/control-nexterm-from-a-terminal.md](docs/guide/control-nexterm-from-a-terminal.md#control-nexterm-from-a-terminal) *Control NexTerm
    from a terminal* ▸ the `PermissionRequest`, `StopFailure` and
    `UserPromptSubmit` example as they are inside the JSON, without the `\`
    before each `"`: `nexterm-cli notify "Claude Code" "Needs your
@@ -2104,7 +2128,7 @@ a file `a & b.txt` and a folder `sub dir`.
    ran, and `%TEMP%\v67-planted-ran.txt` does not. Delete `v67probe.bat` and
    clear the setting afterwards.
 
-### V68 — the kitty keyboard protocol through ConPTY (bundle 4, A1; README H4)
+### V68 — the kitty keyboard protocol through ConPTY (bundle 4, A1; [docs/guide/keyboard-shortcuts.md](docs/guide/keyboard-shortcuts.md) H4)
 
 Covered under Node by tests/adversarial/kitty_keyboard.test.js (KK-*: the
 stacks, the reply naming flag 1 alone, the resets, the keys, the Korean
@@ -2201,7 +2225,7 @@ which is what V70-1 checks. On a release build:
    *Clear Terminal* and copy: the toast says the output is no longer in the
    scrollback.
 
-### V71 — Send to Agent with Windows paths (bundle 4, A4; README H6)
+### V71 — Send to Agent with Windows paths (bundle 4, A4; [docs/guide/coding-agents.md](docs/guide/coding-agents.md) H6)
 
 Covered under Node by tests/adversarial/send_to_agent.test.js (STA-*: the
 reference, a `C:\` path, the target, the paste and every refusal).
@@ -2278,7 +2302,7 @@ PowerShell terminal in a deep folder:
 The same six checks on macOS and Linux are the rest of AC-B12-H1; write down
 which platforms were looked at.
 
-### V73 — CPU and memory of each terminal (bundle 4, B8; AC-B8-H1..H4, README H8–H11)
+### V73 — CPU and memory of each terminal (bundle 4, B8; AC-B8-H1..H4, [docs/guide/knowing-what-every-terminal-is-doing.md](docs/guide/knowing-what-every-terminal-is-doing.md) H8–H11)
 
 Covered by `cargo test` in src-tauri/src/pty/resources.rs (the CPU percent
 from two samples, 100 being one core; a pid reused with a new start not
@@ -2338,7 +2362,7 @@ AC-B8-H3 is the same on Linux, against `top` (`%CPU` per process, `RES`).
 AC-B8-H4 on macOS with Activity Monitor's *% CPU* for NexTerm. Write down
 which platforms were looked at, and the figures seen beside the system's.
 
-### V74 — nexterm-cli wait (bundle 4, B2; AC-B2-H1, AC-B2-H2, README H12–H13)
+### V74 — nexterm-cli wait (bundle 4, B2; AC-B2-H1, AC-B2-H2, [docs/guide/control-nexterm-from-a-terminal.md](docs/guide/control-nexterm-from-a-terminal.md) H12–H13)
 
 Covered by `cargo test` in src-tauri/cli: wait.rs (each poll's judgement —
 settled, busy, blocked, exited, closed — with the 1 s settle and the 3.5 s
@@ -2415,13 +2439,13 @@ terminal A:
    again, with `--timeout 2m`. Write down what wait did at the permission
    prompt — `0` (Claude Code's title said idle), `6` (it said working until
    the timeout) or `7` — and the title glyph. Either is a finding, not a
-   failure; the README's *What it cannot see* says why.
+   failure; [docs/guide/control-nexterm-from-a-terminal.md](docs/guide/control-nexterm-from-a-terminal.md) *What it cannot see* says why.
 
 V74-4 to V74-8 in zsh or bash on macOS and Linux (`$?` for the exit code)
 are the rest of AC-B2-H1; write down which platforms were looked at, and
 Claude Code's version on each.
 
-### V75 — image and Markdown previews (bundle 5, B4 and B3; AC-B4-H1..H3, AC-B3-H1..H2, README H14–H18)
+### V75 — image and Markdown previews (bundle 5, B4 and B3; AC-B4-H1..H3, AC-B3-H1..H2, [docs/guide/folders-files-and-the-editor.md](docs/guide/folders-files-and-the-editor.md) H14–H18)
 
 Covered by `cargo test` in src-tauri: fs::preview (each format by its
 signature, the 20 MB, 32,768 px and 32 Mi pixel limits, a cut-short or
@@ -2446,7 +2470,7 @@ Before you start, make a folder `C:\v75` and open it in NexTerm, with:
   declares 20000 × 20000. Any image editor can make the first ones; for
   `huge.png`, change the IHDR width and height bytes of a small PNG (fix
   the CRC or not; it is refused on the header).
-- `hostile.svg`, from the README's H15. Start a listener in a PowerShell
+- `hostile.svg`, from [docs/guide/folders-files-and-the-editor.md](docs/guide/folders-files-and-the-editor.md) H15. Start a listener in a PowerShell
   terminal that counts what reaches it:
   `python -m http.server 8975 --bind 127.0.0.1`. Write each request line
   it prints down.
@@ -2480,7 +2504,7 @@ Before you start, make a folder `C:\v75` and open it in NexTerm, with:
    *Cancel* does nothing; *Open* opens the system browser, and the NexTerm
    window stays where it was.
 5. **V75-5 (AC-B3-H2, hostile Markdown, backslash paths, the junction):**
-   Make `C:\v75\hostile.md` from the README's H18 list, with the listener's
+   Make `C:\v75\hostile.md` from the [docs/guide/folders-files-and-the-editor.md](docs/guide/folders-files-and-the-editor.md) H18 list, with the listener's
    port, and add:
    - `![back](assets\logo.png)` and `[back link](assets\notes.md)`, written
      with backslashes (they should load and open, as with `/`);
@@ -2547,7 +2571,7 @@ Before you start, make a folder `C:\v75` and open it in NexTerm, with:
     within about a second, the loop still running. Stop the loop with
     `Ctrl+C`.
 
-### V76 — Claude Code's status reports (OSC 7501) through ConPTY (bundle 6, B1; AC-B1-H2, README H19–H23)
+### V76 — Claude Code's status reports (OSC 7501) through ConPTY (bundle 6, B1; AC-B1-H2, [docs/guide/knowing-what-every-terminal-is-doing.md](docs/guide/knowing-what-every-terminal-is-doing.md) H19–H23)
 
 Covered by `cargo test` in src-tauri: pty::program_status (the reply
 constant, the grammar and its limits, base64, control characters, the
@@ -2603,7 +2627,7 @@ never hears the answer on Windows, keeps its title mark, and NexTerm reads
 the title as in v0.37.0. Write that down: the README would then have to say
 that the channel does not reach Windows programs through ConPTY.
 
-### V77 — a terminal hidden 5 minutes gives its WebGL renderer back (B10-A; README H24)
+### V77 — a terminal hidden 5 minutes gives its WebGL renderer back (B10-A; [docs/guide/knowing-what-every-terminal-is-doing.md](docs/guide/knowing-what-every-terminal-is-doing.md) H24)
 
 Covered by the adversarial suite: webgl_lifecycle (GL-29..GL-37, the rule),
 webgl_engine_model (WM-12..WM-16, the registry against a model of WebKit
@@ -2732,7 +2756,7 @@ and the browser deleted the syllable. Typing that stays blocked with
 `keyCode` 229 keydowns and no composition events in between is the stuck
 state the guard does not handle yet. Write that down.
 
-### V79 — files copied in Explorer paste as their paths (bundle 7, F7; AC-F7-4; README H26)
+### V79 — files copied in Explorer paste as their paths (bundle 7, F7; AC-F7-4; [docs/guide/working-in-a-terminal.md](docs/guide/working-in-a-terminal.md) H26)
 
 Covered by `cargo test` in src-tauri: commands::clipboard (the answer's
 `files` field, the file-list read keeping absolute paths only, and, on
@@ -2792,7 +2816,7 @@ If V79-2 pastes the paths but V79-1 pastes nothing, WebView2 did not report
 Ctrl+V would then need another way to find out that files are on the
 clipboard.
 
-### V80 — quiet start through WSL, and a program's file links (bundle 7, P1 and F2; README H25, H27)
+### V80 — quiet start through WSL, and a program's file links (bundle 7, P1 and F2; [docs/guide/working-in-a-terminal.md](docs/guide/working-in-a-terminal.md) H25, [docs/guide/safety-nets.md](docs/guide/safety-nets.md) H27)
 
 Covered by `cargo test` in src-tauri: pty::manager `quiet_start_tests`
 (which of `POWERLEVEL9K_DISABLE_CONFIGURATION_WIZARD` and
@@ -2849,6 +2873,268 @@ If V80-1 lists the names but WSL prints `/unset` or an empty first half,
 `wsl.exe` did not pass them on. Write that down: the same would then hold
 for `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN`, which goes through `WSLENV` the
 same way.
+
+### V81 — the keyboard after a press on a split divider (follow-up item 5; [docs/guide/terminals-panes-and-groups.md](docs/guide/terminals-panes-and-groups.md) H29)
+
+Covered by the JS suites: separator_focus DV-1 to DV-18 (the release and
+the keyboard's return on a stand-in page: any mouse button, touch and pen,
+per pointer, and where the keyboard does not go back) and
+workbench_focus_headless WF-13 (a real mouse drag of a divider in headless
+Chromium, then typing into the terminal). None of them runs WebView2,
+which may or may not focus a divider on a right or middle press, or sends a
+real touch. Checked only here. **Not performed yet.** Write down the
+Windows build and the WebView2 runtime version. On a release build, with a
+group split into two terminals side by side:
+
+1. **V81-1 (a drag while typing):** Click into the left terminal and type
+   `echo one` without Enter. Drag the divider some way and let go. Without
+   clicking, type ` two` and press Enter: the terminal prints `one two`,
+   and the divider is back to its plain 1px line.
+2. **V81-2 (right and middle press):** Click into the left terminal,
+   right-click the divider, press Escape if a menu opened, and type
+   `echo three`: the letters reach that terminal, and the divider shows no
+   focus ring. Do the same with the middle button, if the mouse has one.
+3. **V81-3 (the editor):** Open a file, click into the editor and type a
+   letter, drag a divider of its pane and let go, and type again: the
+   letters go into the file.
+4. **V81-4 (touch, on a touch screen):** Touch into the left terminal, then
+   drag the divider with one finger, and once with two fingers, the second
+   landing on the divider while the first is down. After the last finger
+   lifts, type on the keyboard: the letters reach the left terminal.
+5. **V81-5 (Tab):** Press Tab until the divider shows its focus ring, then
+   drag it with the mouse: the ring stays, and the arrow keys still move it.
+
+If V81-2 leaves the letters going nowhere (no terminal gets them) or the
+divider keeps a ring, WebView2 focused the divider in a way the release did
+not see: write that down with the build.
+
+### V82 — Escape on an error toast (follow-up item 2; README H30)
+
+Covered by the JS suites: toast_store TO-13 (the store takes down the newest
+error, or every error, and never a confirmation) and TO-14 (Escape through
+the keybinding table with the context the app builds: taken outside a
+terminal, never from one, nor over the palette, a dialog or a menu, nor once
+another handler took the key), TO-15 (the bell's list open: its own window
+listener and the app's in both orders, the list still in the page or already
+gone), and palette_mounted PM-21 (*Dismiss Error
+Toasts* listed only while an error is up, and run from the palette). None of
+them runs WebView2, its Monaco or a real terminal program. Checked only
+here. **Not performed yet.** Write down the Windows build and the WebView2
+runtime version. On a release build, with an error toast up (make a terminal
+read-only with *Terminal: Toggle Read-Only* in the palette and type a letter
+in it):
+
+1. **V82-1 (outside a terminal):** Click an empty part of the status bar and
+   press Escape: the error goes. With two errors up, Escape twice: the newer
+   goes first.
+2. **V82-2 (the editor):** Click into an open file and press Escape: the
+   error goes, and the editor keeps the keyboard.
+3. **V82-3 (a terminal):** Click into another terminal, not read-only,
+   running `vim` (or Claude Code) and press Escape: the error stays, and the program gets the Escape
+   (vim leaves insert mode).
+4. **V82-4 (the palette):** Open the command palette and press Escape: the
+   palette closes and the error stays.
+5. **V82-5 (Dismiss Error Toasts):** With an error and a confirmation up (a
+   Copy Path just before), run *Dismiss Error Toasts* from the palette: the
+   error goes, the confirmation fades as usual, and the keyboard is back
+   where it was. With no error up, the palette does not list it.
+6. **V82-6 (the bell's list):** With an error up and a notification in the
+   bell, open the bell's list in the status bar and press Escape: the list
+   closes and the error stays. Press Escape again: the error goes.
+
+### V83 — the elapsed time after a sleep (follow-up item 4; [docs/guide/knowing-what-every-terminal-is-doing.md](docs/guide/knowing-what-every-terminal-is-doing.md) H31)
+
+Covered by the JS suite elapsed_time MIN-14 to MIN-16 (on a fake clock and
+fake timers: a wake the window is told of, when the clock listens, and a
+wake nothing tells it of, caught by the 10 s look) and MIN-8 (the 10 s look
+on the way to each minute). None of them sleeps a real machine, or knows
+whether WebView2 fires `visibilitychange`, `focus` or `pageshow` on a wake.
+Checked only here. **Not performed yet.** Write down the Windows build and
+the WebView2 runtime version. On a release build, with Claude Code working
+in a terminal so its row says *Working* and a number of minutes:
+
+1. **V83-1 (NexTerm in front):** Put the machine to sleep (Start ▸ Power ▸
+   Sleep) for at least 5 minutes, wake it, and read the row at once: within
+   10 seconds it shows the minutes that really passed, sleep included.
+2. **V83-2 (another app in front):** The same with another window in front
+   during the sleep, switching back to NexTerm after the wake.
+3. **V83-3 (minimised):** Minimise NexTerm for 3 minutes, then restore it:
+   the row is right within 10 seconds.
+
+If a row stays behind for longer than 10 seconds after a wake, write down
+how long, the build, and whether NexTerm was in front.
+
+### V84 — lines held for the first prompt (task A, item 1; [docs/guide/safety-nets.md](docs/guide/safety-nets.md) H32)
+
+Covered by `cargo test` in src-tauri: pty::shell_integration
+`exactly_the_shells_whose_hooks_print_a_d_report_their_first_prompt` (zsh,
+bash, PowerShell and cmd report; fish, sh, WSL and others do not),
+`on_windows_only_a_bash_outside_the_windows_directory_reports` (the Windows
+bash rule as a string rule, run on every platform: System32's `bash.exe`, a
+`\Microsoft\WindowsApps\` path and a plain `bash` do not report, Git Bash's
+full path does) and, in a `cfg(windows)` test first run by the Windows CI
+job, `on_windows_the_wsl_launcher_never_reports_and_git_bash_does`; and
+models (`reports_prompt` on the spawn result). Covered by the JS suites:
+prompt_hold PH-00 to PH-09 (the hold on the browser mock) and
+prompt_wait_strip_mounted PW-01 to PW-06 (the strip). None of them runs
+PowerShell, cmd, Git Bash or WSL, so none shows that PowerShell and cmd
+really report their first prompt through ConPTY, how `PATH` finds a plain
+`bash`, or whether the Store's WSL alias is on the machine. Checked only
+here. **Not performed yet.** Write down the Windows build, the WebView2
+runtime version and what `where.exe bash` prints. On a release build, save
+a group whose one terminal has the startup command `echo held`
+(Settings ▸ Terminal ▸ Default Shell decides the shell it opens in):
+
+1. **V84-1 (PowerShell):** With the default shell PowerShell, open the
+   group: `held` is printed once, after the first prompt, and no strip
+   stays (it may show for a moment). Then back up `$PROFILE`, add
+   `Start-Sleep 8` to it and open the group again: for about 8 seconds the
+   strip says *Waiting for the shell's first prompt to type: startup
+   command: echo held* and nothing is typed, then `held` is printed after
+   the prompt and the strip goes by itself. Put `$PROFILE` back.
+2. **V84-2 (cmd):** With the default shell cmd, open the group: `held` is
+   printed once, after the prompt, and the strip goes by itself.
+3. **V84-3 (Git Bash):** With the default shell Git Bash
+   (`C:\Program Files\Git\bin\bash.exe`), open the group: `held` is printed
+   after the prompt. Then add `sleep 8` at the top of `~/.bashrc` (back it
+   up first): the strip holds the line for about 8 seconds, then it goes in
+   after the prompt. Open the group twice more and click *Type Now*, then
+   *Cancel*, while the strip shows: *Type Now* types `echo held` at once;
+   *Cancel* types nothing, the strip goes, and the terminal says
+   `startup command not typed — cancelled: echo held`. Put `~/.bashrc` back.
+4. **V84-4 (WSL and a plain bash):** Type `bash` as the default shell, then
+   `C:\Windows\System32\bash.exe`, and, if `where.exe bash` lists one under
+   `%LOCALAPPDATA%\Microsoft\WindowsApps`, that path. Each time, open the
+   group: `held` is typed about 3 seconds after the shell started, with no
+   strip. Write down which of the three exist on the machine.
+
+If a PowerShell or cmd strip stays until *Type Now*, the first prompt's
+report did not arrive: write down the shell's version. If a WSL bash shows
+a strip, the WSL rule missed that path: write down the path.
+
+### V85 — Copy Diagnostics on a release build (task C, T-20261207-212239-a374; [docs/guide/copy-diagnostics.md](docs/guide/copy-diagnostics.md) H33, H34)
+
+Covered by `cargo test` in src-tauri (`diagnostics::tests`: the ring, the
+panic hook, the Windows 11 name from build 22000 read from an invented
+value, the mask material) and by the JS suites diagnostics_backend_sites,
+diagnostics_capture, diagnostics_masking (DM-01: `C:\Users\<name>` in
+both slash forms, with `\\?\`, as a file URL, 8.3 and any case; DM-02: a
+home with a space; all on invented names), diagnostics_report,
+diagnostics_fail_closed (DF-19: another user's home with a space in the
+name, masked to the next separator; paths written `<path>`; DF-16, DF-18,
+DF-27 and DF-28: an error kept by its name, code and place, never its
+message; DF-24 to DF-26: quotes, `.\`/`..\`, `user@host:path`, e-mail and
+IP addresses, and the word a cut lands in), diagnostics_console_sites,
+commandPalette TC-PAL-10 to TC-PAL-12 and diagnostics_error_boundary EB-01
+to EB-04. The native side's fixed sentence for a folder that cannot be
+watched is checked with a Windows path that has spaces
+(`cargo test a_folder_that_cannot_be_watched`). None of them runs a release
+build without a console, WebView2, the real registry, or the native
+clipboard write (arboard). Checked only here. **Not performed yet.** Write
+down the Windows build and the WebView2 runtime version (Settings ▸ Apps ▸
+Installed apps ▸ *Microsoft Edge WebView2 Runtime*). On a release build,
+started from its Start menu icon, not from a terminal:
+
+1. **V85-1 (no console, a provoked error):** No console window opens at
+   start. Open a folder under `C:\Users\<name>` with a name you will
+   recognise, then another folder, rename the first in File Explorer, and
+   open it from *Open Recent* (`Ctrl+Alt+O`): it is refused, with no toast,
+   and leaves the list. Rename a terminal's tab to a word you will
+   recognise, make that terminal read-only (*Terminal: Toggle Read-Only* in
+   the command palette), click into it and type a letter: an error toast
+   says it was not typed, naming the tab. Run *Copy Diagnostics* from the
+   command palette: a toast says
+   "Diagnostics copied (N problems, masked) — paste it into your report",
+   and still no console window has opened.
+2. **V85-2 (what the report says):** Paste into Notepad. *App* says
+   `Build: release`. *System* names Windows 10 or 11 with its version and
+   build, and `Webview: WebView2 (Edge …), version <x>` where `<x>` is the
+   WebView2 runtime version written down above. *Terminals* has one line per
+   terminal, each naming its renderer (not "renderer unknown"). Under *Page
+   problems*, the refusal is the entry
+   `[console] [EditorStore] Could not open a folder:`, with nothing of the
+   folder after it, and the read-only notice is the entry
+   `[toast] error toast`. The first lines say what each kind of problem
+   keeps; every *Backend problems* entry is a whole sentence with no path in
+   it, and no *Page problems* entry quotes an error's message. Search the
+   pasted text for the folder's old and new names and the tab's word: none
+   is found.
+3. **V85-3 (masking, both slash forms):** Search the pasted text for your
+   user name, for `C:\Users\` and `C:/Users/` followed by it, and for the
+   computer's name (`hostname` in PowerShell): none is found. Any other
+   user's home shows as `C:\Users\<user>`.
+4. **V85-4 (memory only):** Quit NexTerm, start it again from its icon and
+   run *Copy Diagnostics* at once: neither the
+   `[console] [EditorStore] Could not open a folder:` entry nor the
+   `[toast] error toast` entry you found in V85-2 is listed.
+
+If a console window opens, write down when. If the webview version is
+missing, or differs from the installed runtime's, write down both. Paste
+nothing from the report into the result: write down only whether each
+search found anything.
+
+### V86 — the shell-integration folder is removed at quit (task D, T-20261207-212239-9704; [docs/guide/working-in-a-terminal.md](docs/guide/working-in-a-terminal.md) H35)
+
+On Windows, NexTerm writes PowerShell's script and Git Bash's rc file into
+`%TEMP%\nexterm-<pid>`, where `<pid>` is NexTerm's own. Since this task,
+NexTerm removes that folder when it quits (`RunEvent::Exit` in main.rs).
+Unlike macOS and Linux, Windows gets no sweep at the next start: a folder
+left by a crash stays until Windows' own clean-up removes it. `cargo test`
+covers this only in part. `the_exit_event_removes_the_process_folder` reads
+main.rs, and `on_windows_the_process_folder_is_removed_with_everything_in_it`
+removes a folder of that shape in a private folder; it runs only on a
+Windows machine and has not been run yet. No test quits the real app.
+**Not performed yet.** On a release build, started from its Start menu
+icon, with PowerShell as the default shell. Run the commands in a
+PowerShell window of another app (Windows Terminal), not in NexTerm:
+
+1. **V86-1 (made at the first shell):** Run
+   `$p = (Get-Process NexTerm).Id; Test-Path "$env:TEMP\nexterm-$p"`: True,
+   and `Get-ChildItem "$env:TEMP\nexterm-$p"` lists a `pwsh-<n>` folder.
+2. **V86-2 (gone after quitting from the window):** Close NexTerm with the
+   window's ✕ (with no unsaved file, so that nothing asks), then run
+   `Test-Path "$env:TEMP\nexterm-$p"` again: False.
+3. **V86-3 (gone after Quit):** Start NexTerm again and open a terminal.
+   Repeat V86-1 for the new pid, then quit with *File ▸ Quit*: `Test-Path`
+   says False.
+4. **V86-4 (a crash leaves it, as expected):** Start NexTerm and open a
+   terminal. Note the pid, end NexTerm.exe in Task Manager (*End task*), and
+   start NexTerm again: the old `nexterm-<pid>` folder is still there, and
+   the new NexTerm has a folder of its own. Remove the old one by hand.
+
+If a folder is still there after V86-2 or V86-3, write down which way
+NexTerm was quit, and whether a terminal's program (`claude`, a dev server)
+was still running at the time.
+
+### V87 — About NexTerm from ☰ Help and the status bar (T-20261211-234110-9232; README H36)
+
+The status bar ends with NexTerm's version, left of the bell, and ☰ gained
+a last menu, Help, holding *About NexTerm*. Both open the in-app About
+window (src/components/common/AboutDialog.jsx), as does *About NexTerm* in
+the command palette. Covered by the JS suites: app_menu APPM-08 and APPM-09
+(the keyboard reaches Help ▸ About NexTerm, with no shortcut),
+menu_contract (the id `about` runs `setAboutOpen(true)` once),
+about_dialog_mounted AB-* (the window mounted on a stand-in page: opened
+through `runMenuAction('about')`, Escape, the X, the backdrop, the Tab trap
+and where focus goes), status_bar SB-11 to SB-15 and render RN-266 to
+RN-268. None of them draws ☰ in WebView2 or clicks the real status bar.
+Checked only here. **Not performed yet.** Write down the Windows build and
+the WebView2 runtime version. On a release build, with a terminal open:
+
+1. **V87-1 (☰ Help):** Open ☰: the titles are File, View, Terminal and Help.
+   Step into Help with the mouse, and once with the arrow keys and `Enter`:
+   *About NexTerm* is its only item, with no shortcut beside it, and it
+   opens the About window: the icon, NexTerm, *Version* with the build's
+   version and *Updated* with the day of its commit.
+2. **V87-2 (closing):** Press Escape: the window closes, the terminal you
+   were typing in has the keyboard again, and the Escape did not reach it
+   (`vim` in insert mode stays in insert mode). Open it again and close it
+   with the X: the same.
+3. **V87-3 (the status bar):** The status bar's last item before the bell
+   reads `v` and the version. Click it: the About window opens. Close it:
+   the keyboard is in the active terminal.
+4. **V87-4 (the palette):** Run *About NexTerm* from the command palette: the
+   same window opens.
 
 ## What the first run found
 

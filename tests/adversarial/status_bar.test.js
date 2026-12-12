@@ -6,6 +6,7 @@
  * cases pin the two halves of the replacement: the per-platform conventions,
  * and the shell's own verdict on the last command.
  */
+import { readFileSync } from 'node:fs';
 import { describe, test, beforeEach, assert } from '../e2e/harness/testFramework.js';
 import {
   buildStatusItems,
@@ -125,6 +126,73 @@ describe('Status bar: per-platform conventions', () => {
 
     const dead = buildStatusItems({ os: 'linux', cwd: '/p', shellExited: true, lastExitCode: 0 });
     assert.equal(dead.left.find((i) => i.id === 'exited')?.kind, 'error');
+  });
+});
+
+describe('Status bar: the build\u2019s version (T-20261211-234110-9232, F3, AC4)', () => {
+  test('SB-11: given a version, the right side ends with it, as a button that opens About', () => {
+    const { right } = buildStatusItems({ version: '0.40.0', os: 'macos' });
+    const last = right[right.length - 1];
+    assert.deepEqual(last, {
+      id: 'version',
+      kind: 'plain',
+      text: 'v0.40.0',
+      title: 'About NexTerm (version 0.40.0)',
+      // Its accessible name begins with the visible label, then says what it opens (WCAG 2.5.3).
+      ariaLabel: 'v0.40.0, About NexTerm',
+      action: 'about',
+    });
+    assert.equal(right.filter((i) => i.id === 'version').length, 1, 'once');
+    // No other item gained a name of its own, on any platform.
+    for (const os of ['macos', 'windows', 'linux']) {
+      const all = buildStatusItems({ os, version: '0.40.0', cols: 80, rows: 24, terminalCount: 1, groupCount: 1, fontSize: 15, defaultFontSize: 13 });
+      const named = [...all.left, ...all.right].filter((i) => 'ariaLabel' in i).map((i) => i.id);
+      assert.deepEqual(named, ['version'], os);
+    }
+    // Last of the read-outs, so the notifications bell StatusBar.jsx draws
+    // after them stays the corner control: right after the platform badge.
+    assert.equal(right[right.length - 2].id, 'platform');
+  });
+
+  test('SB-12: without a version — null, empty, absent or not a string — there is no version item', () => {
+    for (const version of [null, '', undefined, 0, 40]) {
+      const { left, right } = buildStatusItems({ version, os: 'macos' });
+      assert.equal([...left, ...right].some((i) => i.id === 'version'), false, `version ${JSON.stringify(version)}`);
+    }
+    assert.equal(buildStatusItems({ os: 'windows' }).right.some((i) => i.id === 'version'), false, 'the argument left out');
+  });
+
+  test('SB-13: the same on every platform, and the platform items are untouched', () => {
+    for (const os of ['macos', 'windows', 'linux']) {
+      const without = buildStatusItems({ os, cols: 80, rows: 24, terminalCount: 1, groupCount: 1 });
+      const withVersion = buildStatusItems({ os, cols: 80, rows: 24, terminalCount: 1, groupCount: 1, version: '0.40.0' });
+      assert.deepEqual(withVersion.right.slice(0, -1), without.right, `${os}: the other items changed`);
+      assert.deepEqual(withVersion.left, without.left, `${os}: the left side changed`);
+      assert.equal(withVersion.right.at(-1).text, 'v0.40.0', os);
+    }
+  });
+
+  test('SB-14: its action is one runMenuAction answers: it opens About', async () => {
+    const { runMenuAction } = await import('../../src/lib/menuActions.js');
+    const { useSettingsStore } = await import('../../src/stores/settingsStore.js');
+    const { action } = buildStatusItems({ os: 'macos', version: '0.40.0' }).right.at(-1);
+    assert.equal(useSettingsStore.getState().isAboutOpen, false, 'precondition: About is closed');
+    try {
+      runMenuAction(action);
+      assert.equal(useSettingsStore.getState().isAboutOpen, true, `runMenuAction('${action}') did not open About`);
+    } finally {
+      useSettingsStore.getState().setAboutOpen(false);
+    }
+  });
+
+  test('SB-15: StatusBar.jsx hands the build\u2019s version in, and a chip with an action renders as a button that runs it', () => {
+    const bar = readFileSync(new URL('../../src/components/layout/StatusBar.jsx', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+    assert.match(bar, /import \{ BUILD_INFO \} from '\.\.\/\.\.\/lib\/buildInfo\.js';/);
+    assert.match(bar, /\n\s+version: BUILD_INFO\.version,\n/);
+    assert.match(bar, /onClick=\{\(\) => runMenuAction\(item\.action\)\}/);
+    assert.match(bar, /\n\s+aria-label=\{item\.ariaLabel \|\| undefined\}\n/, 'the button takes the item\u2019s ariaLabel');
+    // The bell comes after the right-hand items: it stays the corner control.
+    assert.ok(bar.indexOf('{right.map((it) => (') < bar.indexOf('<NotificationCenter />'), 'the bell is not last');
   });
 });
 

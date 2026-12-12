@@ -160,7 +160,12 @@ impl KeepAwake {
         let method = match ThreadMethod::start(Win32) {
             Ok(method) => Some(Box::new(method) as Box<dyn Method>),
             Err(e) => {
-                eprintln!("[NexTerm] Could not start the keep-awake thread: {e}");
+                crate::diagnostics::report(
+                    crate::diagnostics::Level::Error,
+                    "power",
+                    "The keep-awake thread could not be started",
+                    format_args!("Could not start the keep-awake thread: {e}"),
+                );
                 None
             }
         };
@@ -752,13 +757,11 @@ mod tests {
         }
     }
 
-    /// A directory of its own under the system's temp directory.
+    /// A directory of its own under the system's temp directory, removed
+    /// when the test ends, a failing one too.
     #[cfg(unix)]
-    fn scratch(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("nexterm-power-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    fn scratch(name: &str) -> crate::test_scratch::Scratch {
+        crate::test_scratch::Scratch::new(format!("nexterm-power-{name}-{}", std::process::id()))
     }
 
     #[cfg(unix)]

@@ -343,8 +343,10 @@ describe('Right-click: what a press does (pure)', () => {
     assert.equal(defaultRightClick('mac'), 'default');
     assert.equal(defaultRightClick('linux'), 'default');
     assert.deepEqual([...RIGHT_CLICK_BEHAVIORS], ['copyPaste', 'default']);
-    // Whatever platform this suite runs on (Node 20 has no `navigator`, so it
-    // reads as Linux there): the store's default is that platform's.
+    // Whatever platform this suite runs on (CI's Node 24, from .nvmrc, has a
+    // global `navigator`, so the Windows runner reads as Windows and takes
+    // copyPaste; a Node before 21 has none and reads as Linux): the store's
+    // default is that platform's.
     assert.equal(SETTINGS_DEFAULTS.terminalRightClick, defaultRightClick(currentPlatform()));
     assert.equal(useSettingsStore.getState().settingsDefaults.terminalRightClick, defaultRightClick(currentPlatform()));
     // And it is decided there, not written down: a literal 'default' would

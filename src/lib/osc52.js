@@ -34,7 +34,29 @@
  * the notice waits until the terminal shows its normal screen again: written
  * into a full-screen program's screen it would corrupt it.
  *
- * Nothing a program writes is logged, kept, or put in a notice or an error.
+ * How often, per terminal (the writes that would go; refusals never count):
+ *
+ * - At most 4 writes in any 2 s (OSC52_WRITES_PER_WINDOW, _WINDOW_MS). A
+ *   write beyond that is held, as the one pending write: a later one takes
+ *   its place, and it goes as soon as the window has room. A program that
+ *   copies in a loop cannot make the clipboard flicker, or flood the backend
+ *   with one IPC call per copy, yet the clipboard still ends with its last
+ *   copy, up to 2 s late. Just before that late write, the setting and kept
+ *   history are asked again, as for any write: a held copy never lands after
+ *   the user turned writes off.
+ * - More than 50 requests in 10 s (OSC52_FLOOD_REQUESTS, _FLOOD_WINDOW_MS) is
+ *   not copying but a flood, from output nobody meant as copies (a log
+ *   replayed, a file `cat` shows): writes stop for that terminal, the pending
+ *   one dropped, until 10 s pass with no request (OSC52_FLOOD_QUIET_MS). The
+ *   first time, the terminal prints OSC52_RATE_NOTICE, once per terminal for
+ *   the session like the others and waiting for the normal screen the same
+ *   way, so the user learns why copies stopped working.
+ * - The clock is monotonic (`performance.now`), so a change of the system
+ *   time never holds writes; clock and timers can be passed in for tests.
+ *   Closing the terminal drops the pending write and its timer.
+ *
+ * Nothing a program writes is logged, kept, or put in a notice or an error;
+ * the pending write is the only text kept, and only until it goes.
  * No @xterm/addon-clipboard: it answers reads, and writes through the
  * webview, which asks the user on WebView2.
  */
@@ -53,6 +75,28 @@ export const OSC52_DISABLED_NOTICE = `A program asked to put text on the clipboa
 
 /** The notice for a write refused for its size or its bytes. It never says what the text was. */
 export const OSC52_SIZE_NOTICE = 'A program asked to put more than 128 KiB, or text that is not UTF-8, on the clipboard (OSC 52). NexTerm refused it.';
+
+/** At most this many writes per terminal in any OSC52_WRITE_WINDOW_MS; more are merged into one pending write. */
+export const OSC52_WRITES_PER_WINDOW = 4;
+
+/** The window OSC52_WRITES_PER_WINDOW counts in, in ms. */
+export const OSC52_WRITE_WINDOW_MS = 2000;
+
+/** More write requests than this in OSC52_FLOOD_WINDOW_MS stop writes for the terminal. */
+export const OSC52_FLOOD_REQUESTS = 50;
+
+/** The window OSC52_FLOOD_REQUESTS counts in, in ms. */
+export const OSC52_FLOOD_WINDOW_MS = 10000;
+
+/** How long a flooded terminal must go without a request before writes resume, in ms. */
+export const OSC52_FLOOD_QUIET_MS = 10000;
+
+/** The notice for writes stopped by a flood. It never says what the text was. */
+export const OSC52_RATE_NOTICE = 'A program asked to put text on the clipboard (OSC 52) more than 50 times in 10 seconds. NexTerm stopped taking its copies until it has been quiet for 10 seconds.';
+
+const monotonicNow = () => (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now());
+const realSetTimeout = (fn, ms) => setTimeout(fn, ms);
+const realClearTimeout = (id) => clearTimeout(id);
 
 const TARGETS = /^[cpqs0-7]*$/;
 const BASE64 = /^([A-Za-z0-9+/]*)(={0,2})$/;
@@ -124,7 +168,7 @@ const toldThisSession = new Set();
  * it. See the module comment and `installOsc52`.
  */
 class Osc52Addon {
-  constructor({ enabled, keptHistory, write, notice, alternate, onNormalBuffer, noticeKey, told } = {}) {
+  constructor({ enabled, keptHistory, write, notice, alternate, onNormalBuffer, noticeKey, told, now, setTimeout: setTimer, clearTimeout: clearTimer } = {}) {
     this._enabled = enabled;
     this._keptHistory = keptHistory;
     this._write = write;
@@ -136,6 +180,19 @@ class Osc52Addon {
     this._told = told instanceof Set ? told : noticeKey === undefined ? new Set() : toldThisSession;
     this._waiting = [];
     this._disposables = [];
+    // The rate limit (module comment): its clock and timers, the times of the
+    // last OSC52_WRITES_PER_WINDOW writes (oldest first), the requests in the
+    // flood window, and the one pending write with its timer.
+    this._now = typeof now === 'function' ? now : monotonicNow;
+    this._setTimer = typeof setTimer === 'function' ? setTimer : realSetTimeout;
+    this._clearTimer = typeof clearTimer === 'function' ? clearTimer : realClearTimeout;
+    this._writeTimes = [];
+    this._requestTimes = [];
+    this._lastRequest = null;
+    this._flooded = false;
+    this._pending = null;
+    this._timer = null;
+    this._disposed = false;
   }
 
   activate(term) {
@@ -162,7 +219,7 @@ class Osc52Addon {
     const decision = decideOsc52(data, { enabled: this._ask(this._enabled) === true });
     switch (decision.action) {
       case 'write':
-        this._send(decision.text);
+        this._limit(decision.text);
         return;
       case 'refuse-disabled':
         this._tell('disabled', OSC52_DISABLED_NOTICE);
@@ -174,6 +231,92 @@ class Osc52Addon {
         // A read, a clear or another target: refused without a word, and
         // nothing is answered.
         return;
+    }
+  }
+
+  /**
+   * One write request that passed every check, through the rate limit: the
+   * flood cutoff first, then the 2 s window (module comment). The clock is
+   * read once per request.
+   */
+  _limit(text) {
+    const now = this._now();
+    if (this._flooded) {
+      if (now - this._lastRequest < OSC52_FLOOD_QUIET_MS) {
+        // Every request while flooded starts the quiet over.
+        this._lastRequest = now;
+        return;
+      }
+      this._flooded = false;
+      this._requestTimes = [];
+    }
+    this._lastRequest = now;
+    const times = this._requestTimes;
+    while (times.length > 0 && now - times[0] >= OSC52_FLOOD_WINDOW_MS) times.shift();
+    times.push(now);
+    if (times.length > OSC52_FLOOD_REQUESTS) {
+      this._flooded = true;
+      this._requestTimes = [];
+      this._dropPending();
+      this._tell('rate', OSC52_RATE_NOTICE);
+      return;
+    }
+    if (this._hasRoom(now)) {
+      // Anything still pending is older than this: the latest is what lands.
+      this._dropPending();
+      this._writeNow(text, now);
+      return;
+    }
+    this._pending = text;
+    this._arm(now);
+  }
+
+  /** Whether a write at `now` keeps to OSC52_WRITES_PER_WINDOW in OSC52_WRITE_WINDOW_MS. */
+  _hasRoom(now) {
+    return this._writeTimes.length < OSC52_WRITES_PER_WINDOW || now - this._writeTimes[0] >= OSC52_WRITE_WINDOW_MS;
+  }
+
+  _writeNow(text, now) {
+    this._writeTimes.push(now);
+    if (this._writeTimes.length > OSC52_WRITES_PER_WINDOW) this._writeTimes.shift();
+    this._send(text);
+  }
+
+  /** The pending write's timer, for when the window has room; one at a time. */
+  _arm(now) {
+    if (this._timer !== null || this._disposed) return;
+    const wait = Math.max(0, this._writeTimes[0] + OSC52_WRITE_WINDOW_MS - now);
+    this._timer = this._setTimer(() => this._flushPending(), wait);
+  }
+
+  /** The late write: asked again, as any write is, since time has passed. */
+  _flushPending() {
+    try {
+      this._timer = null;
+      if (this._disposed || this._flooded || this._pending === null) return;
+      const now = this._now();
+      if (!this._hasRoom(now)) {
+        this._arm(now);
+        return;
+      }
+      const text = this._pending;
+      this._pending = null;
+      if (this._ask(this._keptHistory) === true || this._ask(this._enabled) !== true) return;
+      this._writeNow(text, now);
+    } catch {
+      // A timer that throws reaches nobody; the copy is lost, nothing else.
+    }
+  }
+
+  _dropPending() {
+    this._pending = null;
+    if (this._timer === null) return;
+    const timer = this._timer;
+    this._timer = null;
+    try {
+      this._clearTimer(timer);
+    } catch {
+      // `_flushPending` finds nothing pending if it still fires.
     }
   }
 
@@ -250,6 +393,8 @@ class Osc52Addon {
 
   dispose() {
     this._waiting = [];
+    this._disposed = true;
+    this._dropPending();
     for (const d of this._disposables.splice(0)) {
       try {
         d?.dispose?.();
@@ -273,7 +418,9 @@ class Osc52Addon {
  * - `alternate()` and `onNormalBuffer(fn)` — whether the alternate screen is
  *   up, and a subscription to the switch back (xterm's own by default);
  * - `noticeKey` — the tab id the one-notice rule counts by for the session;
- *   without one, by this terminal; `told`, a Set of its own to count in.
+ *   without one, by this terminal; `told`, a Set of its own to count in;
+ * - `now()`, `setTimeout(fn, ms)` and `clearTimeout(id)` — the rate limit's
+ *   clock (ms) and timers; `performance.now` and the real timers by default.
  *
  * Returns the addon, or null when `term` has no parser (a test double).
  */

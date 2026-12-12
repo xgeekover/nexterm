@@ -149,6 +149,10 @@ export function NotificationCenter() {
     };
     const onKey = (e) => {
       if (e.key !== 'Escape') return;
+      // The list takes the key: the Escape that closes it takes down no
+      // error toast as well (the 'escape' command in keybindings.js, whose
+      // window listener may run after this one, the list already gone).
+      e.preventDefault();
       const back = escapeFocusTarget(rootRef.current, document.activeElement, bellRef.current, openerRef.current);
       setOpen(false);
       back?.focus();

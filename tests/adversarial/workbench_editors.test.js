@@ -57,11 +57,26 @@ function recordIpc() {
   };
 }
 
+/** The editor leaves still in the terminal store, as `group/pane`. */
+const editorLeavesLeft = () => T.getState().groups.flatMap((g) => leavesOfKind(g.tree, 'editor').map((l) => `${g.id}/${l.id}`));
+
+/**
+ * Where each view lives and which regions show. Not settings, so
+ * `resetSettings` leaves them as they are; WE-11 moves the Terminal view and
+ * hides regions, and they were left so for the next suite: attention's AT-25
+ * then showed a Terminal view on the right and never the bottom panel it
+ * checks. Taken in `setUp`, put back in `teardown`.
+ */
+const VIEW_KEYS = ['viewLocations', 'chosenViews', 'sidebarVisible', 'panelVisible', 'secondarySidebarVisible'];
+const viewLayout = () => Object.fromEntries(VIEW_KEYS.map((key) => [key, useSettingsStore.getState()[key]]));
+let viewsFound = null;
+
 async function setUp() {
   T.getState().dispose();
   backing.clear();
   installStorage();
   useSettingsStore.getState().resetSettings();
+  viewsFound = viewLayout();
   failWrites = false;
   recordIpc();
   registerEditorBridge();
@@ -82,13 +97,30 @@ async function setUp() {
 function teardown() {
   delete mockBridge.invoke;
   E.setState({ tabs: [], activeTabId: null, pendingClose: null });
+  // The file panes go with the case. An editor leaf left above the terminals
+  // is the first pane of its group for whichever suite comes next:
+  // agent_sessions_menus' ASM-22 made it active as a terminal pane, and
+  // failed when this file ran shortly before it.
+  T.getState().clearEditorLeaves();
+  // Read here, asserted last: a failure must not skip the restores below
+  // and spread into later suites (review, RB4).
+  const editorLeavesAfterCase = editorLeavesLeft();
   T.getState().dispose();
   useSettingsStore.getState().resetSettings();
+  // The views are checked the same way: read after their restore, asserted last.
+  let viewsAfterCase = null;
+  if (viewsFound) {
+    useSettingsStore.setState(viewsFound);
+    viewsAfterCase = { now: viewLayout(), found: viewsFound };
+    viewsFound = null;
+  }
   if (installed) {
     if (hadStorage) globalThis.localStorage = previousStorage;
     else delete globalThis.localStorage;
     installed = false;
   }
+  if (viewsAfterCase) assert.deepEqual(viewsAfterCase.now, viewsAfterCase.found, 'teardown: the views are where the case found them');
+  assert.deepEqual(editorLeavesAfterCase, [], 'teardown: no editor leaf is left for the next suite');
 }
 
 let counter = 0;

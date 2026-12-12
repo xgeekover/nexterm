@@ -359,12 +359,12 @@ pub fn spawn_detached(mut command: Command) -> Result<(), String> {
 mod tests {
     use super::*;
     use std::fs;
+    use crate::test_scratch::Scratch;
 
-    fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("nexterm-xe-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dunce::canonicalize(&dir).unwrap()
+    /// A canonical folder of the test's own, removed when the test ends, a
+    /// failing one too.
+    fn temp_dir(tag: &str) -> Scratch {
+        Scratch::canonical(format!("nexterm-xe-{tag}-{}", std::process::id()))
     }
 
     fn words(list: &[&str]) -> Vec<String> {
@@ -631,7 +631,7 @@ mod tests {
         let full = first.join("code.cmd").to_string_lossy().to_string();
         assert_eq!(resolve_windows_program(&full, None, true).unwrap(), first.join("code.cmd"), "a full path as it is");
         assert!(resolve_windows_program(&full, None, false).unwrap_err().contains("batch file"));
-        assert!(BATCH_ARGUMENTS_ESCAPED, "every toolchain that builds tauri 2 escapes batch arguments");
+        const { assert!(BATCH_ARGUMENTS_ESCAPED, "every toolchain that builds tauri 2 escapes batch arguments") };
 
         let _ = fs::remove_dir_all(&first);
         let _ = fs::remove_dir_all(&second);
