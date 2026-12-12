@@ -286,6 +286,10 @@ import './ci_workflow.test.js';
 import './smoke_report.test.js';
 // The terminal store's surface, pinned before its split (T-20261211-174713-c8f9, P1): terminalStore.js's export names and types, the state keys in order with their types, no sibling src/stores/terminal*.js module reaching the facade, and only the store importing a sibling (TSS-*).
 import './terminal_store_surface.test.js';
+// The documents' links (T-20261211-174713-81b7, R0): every relative link and #anchor in README.md, TEST_INFRA.md, WINDOWS_VERIFICATION.md and docs/guide/*.md lands on a file and a GitHub heading slug; the checker run on hand-made documents and on the real README with one link broken (DL-*).
+import './doc_links.test.js';
+// README with its guide pages put back (T-20261211-174713-81b7, R-G5): tests/e2e/harness/readmeWithGuide.js replaces each README stub by its docs/guide page, heading shift undone and navigation line dropped, and throws on a stub or page that matches none or two; a hand-made fixture, the throws, and every real page with exactly one stub (RWG-*).
+import './readme_with_guide.test.js';
 
 async function run() {
   console.log('====================================================');

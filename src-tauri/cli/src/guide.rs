@@ -420,7 +420,8 @@ mod tests {
     #[test]
     fn read_screen_names_the_three_switches_as_the_readme_does_and_the_masking() {
         let body = text(Some("read-screen")).unwrap();
-        let readme = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md")).unwrap();
+        let readme = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md")).unwrap()
+            + &std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/guide/control-nexterm-from-a-terminal.md")).unwrap();
         let control = control_section(&readme);
         // The same section from either checkout, whichever this one is.
         let lf = readme.replace("\r\n", "\n");
@@ -455,7 +456,8 @@ mod tests {
         assert!(body.contains("nor into a terminal the user made\nread-only: that is refused with exit 4"), "{body}");
         assert!(body.contains("(read-screen still reads it)"), "{body}");
         assert!(INDEX.contains("or send found it read-only"), "{INDEX}");
-        let readme = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md")).unwrap();
+        let readme = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md")).unwrap()
+            + &std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/guide/control-nexterm-from-a-terminal.md")).unwrap();
         let control = control_section(&readme).replace('\n', " ");
         assert!(control.contains("`send` to a read-only terminal"), "README: the exit codes");
         assert!(control.contains("it is refused with exit 4 (\"that terminal is read-only\")"), "README: send");
@@ -492,7 +494,8 @@ mod tests {
 
     #[test]
     fn the_readme_describes_wait_its_exit_codes_and_every_guide_topic() {
-        let readme = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md")).unwrap();
+        let readme = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md")).unwrap()
+            + &std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/guide/control-nexterm-from-a-terminal.md")).unwrap();
         // Words only: a line break, or a list item's indent, is one space.
         let control = control_section(&readme).split_whitespace().collect::<Vec<_>>().join(" ");
         let topics = &control[control.find("`nexterm-cli guide <topic>` prints one of").expect("README: the guide's topics")..];

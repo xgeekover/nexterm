@@ -31,6 +31,7 @@ import {
   startKeepAwake,
   supportFrom,
 } from '../../src/lib/keepAwake.js';
+import { readmeWithGuide } from '../e2e/harness/readmeWithGuide.js';
 
 const T = terminalStore.useTerminalStore;
 const S = useSettingsStore;
@@ -644,7 +645,7 @@ describe('Keep-awake: the browser mock (F11)', () => {
 
 describe('Keep-awake: the docs (AC21)', () => {
   test('KA-40: the README names the setting in Settings and the Coding agents table, a line per OS; V56 checks powercfg /requests', () => {
-    const readme = source('../../README.md');
+    const readme = readmeWithGuide();
     const NAME = /\*Keep the Computer Awake\s+While an Agent Works\*/;
     const section = (heading) => {
       const at = readme.indexOf(`\n${heading}\n`);

@@ -369,6 +369,7 @@ jobs:
           Copy-Item $exe.FullName "$name/NexTerm.exe"
           Copy-Item $cli "$name/nexterm-cli.exe"
           Copy-Item "README.md" "$name/" -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path "$name/docs" | Out-Null; Copy-Item "docs/guide" "$name/docs" -Recurse
           Compress-Archive -Path "$name/*" -DestinationPath "$name.zip" -Force
 
       # Read every bundle back: nexterm-cli must be inside each one, beside the

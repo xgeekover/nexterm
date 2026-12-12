@@ -199,6 +199,21 @@ The suites share one process and one set of module singletons, so:
   names and types, the state keys in order with their types, no sibling
   reaching the facade through its imports, and only the store importing a
   sibling. Moving store code never edits it.
+- **`doc_links.test.js`** (DL-*) checks that every relative link and
+  `#anchor` in README.md, docs/guide/*.md, TEST_INFRA.md and
+  WINDOWS_VERIFICATION.md lands on a file, spelled with the same case, and on
+  a GitHub heading slug (or an `<a id>`/`<a name>`). It also runs its checker
+  on hand-made documents and on the real README with one link broken, in
+  memory.
+- **`readme_with_guide.test.js`** (RWG-*) pins the helper
+  `tests/e2e/harness/readmeWithGuide.js`. The helper gives back README.md
+  with each stub replaced by its docs/guide page, the page's heading shift
+  undone and its navigation line dropped, and throws when a stub or a page
+  matches no other or two. RWG checks it on a hand-made README with two stubs
+  and two pages, and on the real tree, where every page has exactly one
+  README stub. A test that reads text README moved to docs/guide reads it
+  through this helper; `src-tauri/cli/src/guide.rs` reads README followed by
+  the Control page (README first).
 
 ### Where the terminal store's code lives (T-20261211-174713-c8f9)
 
@@ -221,7 +236,8 @@ differently:
   spawning and focus, notifications and attention, the editor-leaf actions
   (they assign `editorWaitTimer`), the tail subscriptions, and every export.
 
-The rules, all pinned by `terminal_store_surface.test.js`:
+The rules. `terminal_store_surface.test.js` pins the first two (TSS-04 and
+TSS-03); the third rests on ES module semantics and on review:
 
 - **Facade.** Only `src/stores/terminal*.js` import a sibling (TSS-04);
   everything else imports `terminalStore.js`, which re-exports the moved public
@@ -288,13 +304,13 @@ release of one hidden for 5 minutes (B10-A):
   WebSocket or live WebGL.
 - **`atlas_repair.test.js`** covers the shared glyph atlas.
 
-None of these is WKWebView or WebView2. README H24 and
+None of these is WKWebView or WebView2. [docs/guide/knowing-what-every-terminal-is-doing.md](docs/guide/knowing-what-every-terminal-is-doing.md) H24 and
 WINDOWS_VERIFICATION.md V77 are the human checks on the real engines.
 
 ### Quoting checked through real shells
 
 `project_commands.test.js` does not take its own word for how a value is
-quoted for a project command (README *Run a folder's own commands*). PC-24 to
+quoted for a project command ([docs/guide/project-commands.md](docs/guide/project-commands.md) *Run a folder's own commands*). PC-24 to
 PC-30 and PC-40 hand every value of a table — spaces, quotes, `$`, `%`, `!`,
 backslashes, Hangul, emoji — through each shell found on the machine, as
 `node -e … <index> <quoted value>`, and compare what node received with what
@@ -311,7 +327,7 @@ pty.
 
 ### The previews: the mock, the worker, the built app and a browser
 
-The image and Markdown previews (README *Image and Markdown previews*) are
+The image and Markdown previews ([docs/guide/folders-files-and-the-editor.md](docs/guide/folders-files-and-the-editor.md#image-and-markdown-previews) *Image and Markdown previews*) are
 checked at five levels, each covering what the one before it cannot:
 
 - `image_preview` and `markdown_preview` test the pure modules
@@ -402,7 +418,7 @@ server through `openHarness`'s `serve` option needs to do the same.
 
 ### Claude Code's status reports (OSC 7501)
 
-The Program Status channel (README *Claude Code's own status report*) is
+The Program Status channel ([docs/guide/knowing-what-every-terminal-is-doing.md](docs/guide/knowing-what-every-terminal-is-doing.md) *Claude Code's own status report*) is
 tested in three places, none of which runs Claude Code:
 
 - **The backend** — `cargo test` in `src-tauri`. `pty::program_status`
@@ -448,7 +464,7 @@ tested in three places, none of which runs Claude Code:
   bytes, and replace the chat with test text.
 
 What Claude Code does in NexTerm itself — the answer reaching it, tmux,
-ssh and Windows' ConPTY — is checked by hand: README H19–H23 and
+ssh and Windows' ConPTY — is checked by hand: [docs/guide/knowing-what-every-terminal-is-doing.md](docs/guide/knowing-what-every-terminal-is-doing.md) H19–H23 and
 [WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V76.
 
 ### Korean IME on Windows (IC, IG, IT)
@@ -560,7 +576,7 @@ before later files register their module hooks), the other four at the
 end, each with its teardown case.
 
 - **`auto_typed_spawn.test.js` (ATS-01 to ATS-15, ATS-99)** — which
-  terminals `pty_spawn` starts with `auto_typed` (README *What NexTerm types
+  terminals `pty_spawn` starts with `auto_typed` ([docs/guide/safety-nets.md](docs/guide/safety-nets.md) *What NexTerm types
   is not taken by a start-up question*): every path where NexTerm types into
   a new shell, and no other. Each typed line must go into a flagged shell.
   ASM-22 in `agent_sessions_menus` checks the same on the mounted launcher.
@@ -608,16 +624,16 @@ end, each with its teardown case.
   skips, saying
   so, in a browser without WebGL2. Its own agent-browser session, without
   the variables that attach one to another browser; skips without
-  agent-browser. README H28 is left for WKWebView and WebView2.
+  agent-browser. [docs/guide/settings-and-themes.md](docs/guide/settings-and-themes.md) H28 is left for WKWebView and WebView2.
 
 The settings have SET-38 and SET-39 (`settings`) and SW-B7-01 and SW-B7-02
-(`settings_window`). What needs a person is README H25 to H28 and
+(`settings_window`). What needs a person is [docs/guide/working-in-a-terminal.md](docs/guide/working-in-a-terminal.md) H25 and H26, [docs/guide/safety-nets.md](docs/guide/safety-nets.md) H27, [docs/guide/settings-and-themes.md](docs/guide/settings-and-themes.md) H28 and
 [WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V79 and V80.
 
 ### Follow-up fixes after v0.40.0 (T-20261207-212239-fac5)
 
 - **`separator_focus.test.js` (DV-1 to DV-18, DV-99)** — the divider focus
-  release on a fake window and document (README *Split*). DV-15 to DV-18
+  release on a fake window and document ([docs/guide/terminals-panes-and-groups.md](docs/guide/terminals-panes-and-groups.md) *Split*). DV-15 to DV-18
   are follow-up item 5: the keyboard goes back to the element focused
   before a press on a divider, with `preventScroll` (DV-15); only to one
   still in the document that is not the body, a separator or a BUTTON, and
@@ -717,7 +733,7 @@ The settings have SET-38 and SET-39 (`settings`) and SW-B7-01 and SW-B7-02
   `searchPalette` reads `errorToasts` off the toast store, as
   CommandPalette does.
 
-What needs a person is README H29 and
+What needs a person is [docs/guide/terminals-panes-and-groups.md](docs/guide/terminals-panes-and-groups.md) H29 and
 [WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V81.
 
 ### Lines held for the first prompt (T-20261207-212239-c898, items 1 and 5a)
@@ -726,7 +742,7 @@ Both new files are registered in `runner.js` right after
 `auto_typed_spawn`, `prompt_hold` first.
 
 - **`prompt_hold.test.js` (PH-00 to PH-09)** — item 1, the store's hold
-  (README *Held for the first prompt*). The browser mock reports the first
+  ([docs/guide/safety-nets.md](docs/guide/safety-nets.md) *Held for the first prompt*). The browser mock reports the first
   prompt only when a case sets `mockBridge.reportsPrompt` (PH-00 checks
   that it is off by default, since its `/bin/zsh` would otherwise hold in
   every suite that types). The prompt wait is shortened to 80 ms, every
@@ -778,13 +794,13 @@ Both new files are registered in `runner.js` right after
   `cfg(windows)`, first run by the Windows CI job; models
   `a_session_says_whether_its_shell_reports_its_first_prompt`.
 
-What needs a person is README H32 and
+What needs a person is [docs/guide/safety-nets.md](docs/guide/safety-nets.md) H32 and
 [WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V84.
 
 ### OSC 52 write rate limit (T-20261207-212239-c898, item 5b)
 
 - **`osc52.test.js` O52-11 to O52-17** — the limit in `Osc52Addon`
-  (README *Programs setting the clipboard*): 4 writes per terminal in any
+  ([docs/guide/working-in-a-terminal.md](docs/guide/working-in-a-terminal.md#programs-setting-the-clipboard-osc-52) *Programs setting the clipboard*): 4 writes per terminal in any
   2 s, extra writes merged into one pending write that the latest replaces,
   and more than 50 requests in 10 s stopping writes until 10 s of quiet,
   with one `OSC52_RATE_NOTICE`. A `manualClock` in the file passes `now`,
@@ -1272,7 +1288,7 @@ The new test files of this task, all registered in
 changed) and `tests/e2e/tier1-features/commandPalette.test.js` (TC-PAL-03
 retargeted, TC-PAL-10 to TC-PAL-12; in retry 1 TC-PAL-10 and TC-PAL-12
 expect the canary paths as `<path>`, since every message is scrubbed before
-it is masked, still exact). The README's section
+it is masked, still exact). The [docs/guide/copy-diagnostics.md](docs/guide/copy-diagnostics.md#reporting-a-problem-copy-diagnostics) section
 *Reporting a problem: Copy Diagnostics* says what the report holds and what
 is masked; `copy_feedback` CF-10 still finds its words in the README's
 Toasts paragraph, to which a sentence on Copy Diagnostics was added after
@@ -1280,7 +1296,7 @@ the ones it reads.
 
 No suite runs the app, a real webview (WKWebView, WebView2, WebKitGTK), a
 production React build or the native clipboard write. What needs a person is
-README H33 (macOS) and H34 (Linux, X11 and Wayland, paste before and after
+[docs/guide/copy-diagnostics.md](docs/guide/copy-diagnostics.md) H33 (macOS) and H34 (Linux, X11 and Wayland, paste before and after
 quitting) and [WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V85 (a
 release build with no console, `C:\Users\<name>` masked in both slash forms,
 the WebView2 version shown).
@@ -2437,7 +2453,11 @@ regression put in, in memory, so a reader that finds nothing cannot pass
 everything. One of them is AC3's rename of the smoke artifact to
 `nexterm-smoke-…`; CW-94 and CW-97 put `continue-on-error` back on each
 clippy step, the clippy job (also through the old Windows `report_only`
-switch), each platform's smoke step and the build job.
+switch), each platform's smoke step and the build job. CW-25 fails when the
+Windows portable zip's packaging step does not copy docs/guide, the pages
+README's stubs link to, recursively into `$name/docs/guide` right after the
+README copy and before Compress-Archive, or copies it with
+`-ErrorAction SilentlyContinue`; it has no CW-9x case of its own.
 
 **Vulnerable dependencies** are reported by GitHub's Dependabot alerts, which
 are on for the repository. They cover `package-lock.json`,

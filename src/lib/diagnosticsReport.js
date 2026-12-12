@@ -107,7 +107,7 @@ export const DIAGNOSTICS_REPORT_HEADER = 'NexTerm diagnostics report';
 /**
  * The report's first lines after the header's own words: what is masked,
  * what each kind of entry keeps, and what is never included — true for
- * every kind of entry (failure-2 section 5; README, Reporting a problem).
+ * every kind of entry (failure-2 section 5; docs/guide/copy-diagnostics.md, Reporting a problem).
  */
 export const DIAGNOSTICS_REPORT_INTRO = Object.freeze([
   'Masked: home folders (~), user names (<user>), the host name (<host>), tokens and passwords ([hidden]).',

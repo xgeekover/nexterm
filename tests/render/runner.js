@@ -82,6 +82,7 @@ const { renderToString } = await import('react-dom/server');
 const { useTerminalStore } = await import('../../src/stores/terminalStore.js');
 const { useEditorStore } = await import('../../src/stores/editorStore.js');
 const { setEditorLayout } = await import('../e2e/harness/workbench.js');
+const { readmeWithGuide } = await import('../e2e/harness/readmeWithGuide.js');
 const { useSettingsStore } = await import('../../src/stores/settingsStore.js');
 const { useGitStore } = await import('../../src/stores/gitStore.js');
 const { usePathDropStore } = await import('../../src/stores/pathDropStore.js');
@@ -5052,7 +5053,7 @@ scenario(
   "the README says where Claude Code's state and its completion come from, in each section that tells of them (AC14, F13)",
   () => reset(),
   () => {
-    const readme = readFileSync(new URL('../../README.md', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+    const readme = readmeWithGuide();
     /** The text of the section headed `heading`, to the next heading of its level or higher. */
     const section = (heading) => {
       const at = readme.indexOf(heading);
@@ -6186,7 +6187,7 @@ scenario(
 
     // The README and the style guide say it (U5).
     const flat = (text) => text.replace(/\s+/g, ' ');
-    const readme = flat(readSource('README.md'));
+    const readme = flat(readmeWithGuide());
     const boardSection = readme.slice(readme.indexOf('#### The TERMINALS panel as a status board'));
     for (const words of ['*Working 3m*', '*Idle 12m*', '*Waiting 12m*', '*Running 4m*', 'never in seconds', 'nothing under a minute', '*Working for 3 minutes*', 'once a minute']) {
       expectThat(readme.includes('#### The TERMINALS panel as a status board') && boardSection.slice(0, 4000).includes(words), `the status board section does not say ${words}`);

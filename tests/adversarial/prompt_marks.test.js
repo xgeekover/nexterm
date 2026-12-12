@@ -37,6 +37,7 @@ import {
   trackPromptMarks,
 } from '../../src/lib/promptMarks.js';
 import { trackAgentMessageMarks } from '../../src/lib/agentMessageMarks.js';
+import { readmeWithGuide } from '../e2e/harness/readmeWithGuide.js';
 
 const { Terminal: HeadlessTerminal } = headless;
 
@@ -732,7 +733,7 @@ describe('The scrollbar at rest, and the documents of the agent task (F13, F15)'
   });
 
   test('PRM-33: the README says what is marked for Claude Code, the variable, the setting, fullscreen and OpenCode; V49 lists C1 to C13', () => {
-    const readme = read('../../README.md');
+    const readme = readmeWithGuide();
     const terminal = readme.slice(readme.indexOf('### Working in a terminal'));
     const section = terminal.slice(0, terminal.indexOf('\n### ', 5));
     assert.match(section, /\*\*Claude Code's messages on the scrollbar\.\*\*/);
@@ -764,7 +765,7 @@ describe('The scrollbar at rest, and the documents of the agent task (F13, F15)'
 
 describe('Prompt marks: the documents (F13)', () => {
   test('PRM-25: the README says what is marked, the keys and the setting; V48 lists H1 to H13', () => {
-    const readme = read('../../README.md');
+    const readme = readmeWithGuide();
     const terminal = readme.slice(readme.indexOf('### Working in a terminal'));
     const marks = terminal.slice(0, terminal.indexOf('\n### ', 5));
     assert.match(marks, /\*\*Prompt marks on the scrollbar\.\*\*/);

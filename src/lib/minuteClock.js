@@ -30,7 +30,7 @@
  *   `visibilitychange` (to visible), the window's `focus` and `pageshow` —
  *   and on each reads the wall clock again at once and sets its one timer
  *   afresh. Whether WKWebView and WebView2 send any of them on a wake is not
- *   known (README H31, WINDOWS_VERIFICATION V83), hence also:
+ *   known (docs/guide/knowing-what-every-terminal-is-doing.md H31, WINDOWS_VERIFICATION V83), hence also:
  * - the timer is set for the next minute's start or MINUTE_CHECK_MS (10 s),
  *   whichever comes first, so a missed minute is seen within 10 s of the
  *   timer running again, whatever the engine sends.

@@ -27,6 +27,11 @@
  *   `smoke-<platform>` whatever happened, and no artifact but the build's
  *   bundles matches the release job's `nexterm-*`, because the release
  *   publishes whatever matches.
+ * - CW-25: the Windows portable zip carries docs/guide/, the pages README's
+ *   stubs link to (T-20261211-174713-81b7, R-G8): one line of its packaging
+ *   step, after the README copy and before Compress-Archive, copies the
+ *   folder recursively into `$name/docs/guide`, with no SilentlyContinue, so
+ *   a missing folder fails the build instead of shipping dead links.
  * - CW-90..: the checks themselves, run on the real file with one regression
  *   put in, in memory. Each must report it, so a reader that finds nothing
  *   cannot pass everything.
@@ -483,6 +488,43 @@ function artifactProblems(workflow) {
   return problems;
 }
 
+/** The step that builds NexTerm-windows-x64-portable.zip, and its README copy. */
+const PORTABLE_STEP = 'Package Windows portable build';
+const README_COPY = 'Copy-Item "README.md" "$name/" -ErrorAction SilentlyContinue';
+/**
+ * The guide pages go to `$name/docs/guide/`. `$name/docs` is made first:
+ * Copy-Item puts a folder inside a destination folder that exists, and copies
+ * it under the destination's name when that is missing. No -ErrorAction: a
+ * pwsh step stops at an error, so a missing docs/guide fails the build.
+ */
+const GUIDE_COPY = 'New-Item -ItemType Directory -Force -Path "$name/docs" | Out-Null; Copy-Item "docs/guide" "$name/docs" -Recurse';
+
+/** The portable zip's step copies docs/guide, loudly, between the README copy and the zip (CW-25). */
+function portableZipProblems(workflow) {
+  const lines = jobsOf(workflow).get('build');
+  if (!lines) return ['no build job under jobs:'];
+  const zip = stepsOf(lines).filter((s) => stepField(s, 'name') === PORTABLE_STEP);
+  if (zip.length !== 1) return [`build: ${zip.length} steps named "${PORTABLE_STEP}", expected 1`];
+  const step = zip[0];
+  const problems = [];
+  if (stepPlatform(step) !== 'windows-latest') problems.push(`build: "${PORTABLE_STEP}" is not limited to windows-latest`);
+  if (stepField(step, 'shell') !== 'pwsh') problems.push(`build: "${PORTABLE_STEP}" does not run in pwsh, which stops at an error`);
+  const run = (runOf(step) ?? '').split('\n');
+  const readme = run.indexOf(README_COPY);
+  const zipped = run.findIndex((line) => line.startsWith('Compress-Archive -Path "$name/*"'));
+  if (readme < 0) problems.push(`build: "${PORTABLE_STEP}" has no README copy (${README_COPY})`);
+  if (zipped < 0) problems.push(`build: "${PORTABLE_STEP}" does not zip $name/*`);
+  const guide = run.map((line, at) => ({ line, at })).filter(({ line }) => !line.startsWith('#') && /docs[\\/]guide/.test(line));
+  if (guide.length !== 1) return [...problems, `build: ${guide.length} lines of "${PORTABLE_STEP}" copy docs/guide, expected 1`];
+  const { line, at } = guide[0];
+  if (/-ErrorAction|SilentlyContinue/i.test(line)) problems.push('build: the docs/guide copy has -ErrorAction SilentlyContinue; a missing folder must fail the step');
+  if (!/(?:^|\s)-Recurse(?:\s|$)/.test(line)) problems.push('build: the docs/guide copy is not -Recurse, so it copies no page');
+  if (readme < 0 || at < readme) problems.push('build: the docs/guide copy does not come after the README copy');
+  if (zipped < 0 || at > zipped) problems.push('build: the docs/guide copy comes after Compress-Archive, so the zip has no pages');
+  if (line !== GUIDE_COPY) problems.push(`build: the docs/guide copy is ${JSON.stringify(line)}, not ${JSON.stringify(GUIDE_COPY)}, which lands the pages in $name/docs/guide`);
+  return problems;
+}
+
 // ---------------------------------------------------------------------------
 
 const workflow = () => read(WORKFLOW);
@@ -657,6 +699,15 @@ describe('CI workflow: Node from .nvmrc, the pinned clippy job, the smoke check,
     assert.deepEqual(problems, [], showProblems(problems));
     assert.ok(!globRe('nexterm-*').test('smoke-${{ matrix.platform }}'));
     assert.ok(globRe('nexterm-*').test('nexterm-smoke-${{ matrix.platform }}'), 'the pattern reader itself sees the clash');
+  });
+
+  test('CW-25: the Windows portable zip carries docs/guide: right after the README copy, one line copies it recursively into $name/docs/guide, with no SilentlyContinue, before Compress-Archive', () => {
+    const text = workflow();
+    const problems = portableZipProblems(text);
+    assert.deepEqual(problems, [], showProblems(problems));
+    const run = runOf(stepsOf(jobsOf(text).get('build')).find((s) => stepField(s, 'name') === PORTABLE_STEP)).split('\n');
+    assert.equal(run[run.indexOf(README_COPY) + 1], GUIDE_COPY, 'the line right after the README copy');
+    assert.ok(existsSync(new URL('docs/guide/', ROOT)), 'docs/guide is there to copy');
   });
 
   // The checks against the real file with one regression each (AC3 and its kin).

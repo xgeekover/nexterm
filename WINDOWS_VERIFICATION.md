@@ -1792,7 +1792,7 @@ Nothing there runs a hook in Claude Code, or `nexterm-cli.exe` from
 PowerShell or cmd. On a release build, with Claude Code installed, in a
 NexTerm terminal whose shell is **PowerShell, then cmd**:
 
-1. **V59-1:** At the prompt, type the commands of README *Control NexTerm
+1. **V59-1:** At the prompt, type the commands of [docs/guide/control-nexterm-from-a-terminal.md](docs/guide/control-nexterm-from-a-terminal.md#control-nexterm-from-a-terminal) *Control NexTerm
    from a terminal* ▸ the `PermissionRequest`, `StopFailure` and
    `UserPromptSubmit` example as they are inside the JSON, without the `\`
    before each `"`: `nexterm-cli notify "Claude Code" "Needs your
@@ -2128,7 +2128,7 @@ a file `a & b.txt` and a folder `sub dir`.
    ran, and `%TEMP%\v67-planted-ran.txt` does not. Delete `v67probe.bat` and
    clear the setting afterwards.
 
-### V68 — the kitty keyboard protocol through ConPTY (bundle 4, A1; README H4)
+### V68 — the kitty keyboard protocol through ConPTY (bundle 4, A1; [docs/guide/keyboard-shortcuts.md](docs/guide/keyboard-shortcuts.md) H4)
 
 Covered under Node by tests/adversarial/kitty_keyboard.test.js (KK-*: the
 stacks, the reply naming flag 1 alone, the resets, the keys, the Korean
@@ -2225,7 +2225,7 @@ which is what V70-1 checks. On a release build:
    *Clear Terminal* and copy: the toast says the output is no longer in the
    scrollback.
 
-### V71 — Send to Agent with Windows paths (bundle 4, A4; README H6)
+### V71 — Send to Agent with Windows paths (bundle 4, A4; [docs/guide/coding-agents.md](docs/guide/coding-agents.md) H6)
 
 Covered under Node by tests/adversarial/send_to_agent.test.js (STA-*: the
 reference, a `C:\` path, the target, the paste and every refusal).
@@ -2302,7 +2302,7 @@ PowerShell terminal in a deep folder:
 The same six checks on macOS and Linux are the rest of AC-B12-H1; write down
 which platforms were looked at.
 
-### V73 — CPU and memory of each terminal (bundle 4, B8; AC-B8-H1..H4, README H8–H11)
+### V73 — CPU and memory of each terminal (bundle 4, B8; AC-B8-H1..H4, [docs/guide/knowing-what-every-terminal-is-doing.md](docs/guide/knowing-what-every-terminal-is-doing.md) H8–H11)
 
 Covered by `cargo test` in src-tauri/src/pty/resources.rs (the CPU percent
 from two samples, 100 being one core; a pid reused with a new start not
@@ -2362,7 +2362,7 @@ AC-B8-H3 is the same on Linux, against `top` (`%CPU` per process, `RES`).
 AC-B8-H4 on macOS with Activity Monitor's *% CPU* for NexTerm. Write down
 which platforms were looked at, and the figures seen beside the system's.
 
-### V74 — nexterm-cli wait (bundle 4, B2; AC-B2-H1, AC-B2-H2, README H12–H13)
+### V74 — nexterm-cli wait (bundle 4, B2; AC-B2-H1, AC-B2-H2, [docs/guide/control-nexterm-from-a-terminal.md](docs/guide/control-nexterm-from-a-terminal.md) H12–H13)
 
 Covered by `cargo test` in src-tauri/cli: wait.rs (each poll's judgement —
 settled, busy, blocked, exited, closed — with the 1 s settle and the 3.5 s
@@ -2439,13 +2439,13 @@ terminal A:
    again, with `--timeout 2m`. Write down what wait did at the permission
    prompt — `0` (Claude Code's title said idle), `6` (it said working until
    the timeout) or `7` — and the title glyph. Either is a finding, not a
-   failure; the README's *What it cannot see* says why.
+   failure; [docs/guide/control-nexterm-from-a-terminal.md](docs/guide/control-nexterm-from-a-terminal.md) *What it cannot see* says why.
 
 V74-4 to V74-8 in zsh or bash on macOS and Linux (`$?` for the exit code)
 are the rest of AC-B2-H1; write down which platforms were looked at, and
 Claude Code's version on each.
 
-### V75 — image and Markdown previews (bundle 5, B4 and B3; AC-B4-H1..H3, AC-B3-H1..H2, README H14–H18)
+### V75 — image and Markdown previews (bundle 5, B4 and B3; AC-B4-H1..H3, AC-B3-H1..H2, [docs/guide/folders-files-and-the-editor.md](docs/guide/folders-files-and-the-editor.md) H14–H18)
 
 Covered by `cargo test` in src-tauri: fs::preview (each format by its
 signature, the 20 MB, 32,768 px and 32 Mi pixel limits, a cut-short or
@@ -2470,7 +2470,7 @@ Before you start, make a folder `C:\v75` and open it in NexTerm, with:
   declares 20000 × 20000. Any image editor can make the first ones; for
   `huge.png`, change the IHDR width and height bytes of a small PNG (fix
   the CRC or not; it is refused on the header).
-- `hostile.svg`, from the README's H15. Start a listener in a PowerShell
+- `hostile.svg`, from [docs/guide/folders-files-and-the-editor.md](docs/guide/folders-files-and-the-editor.md) H15. Start a listener in a PowerShell
   terminal that counts what reaches it:
   `python -m http.server 8975 --bind 127.0.0.1`. Write each request line
   it prints down.
@@ -2504,7 +2504,7 @@ Before you start, make a folder `C:\v75` and open it in NexTerm, with:
    *Cancel* does nothing; *Open* opens the system browser, and the NexTerm
    window stays where it was.
 5. **V75-5 (AC-B3-H2, hostile Markdown, backslash paths, the junction):**
-   Make `C:\v75\hostile.md` from the README's H18 list, with the listener's
+   Make `C:\v75\hostile.md` from the [docs/guide/folders-files-and-the-editor.md](docs/guide/folders-files-and-the-editor.md) H18 list, with the listener's
    port, and add:
    - `![back](assets\logo.png)` and `[back link](assets\notes.md)`, written
      with backslashes (they should load and open, as with `/`);
@@ -2571,7 +2571,7 @@ Before you start, make a folder `C:\v75` and open it in NexTerm, with:
     within about a second, the loop still running. Stop the loop with
     `Ctrl+C`.
 
-### V76 — Claude Code's status reports (OSC 7501) through ConPTY (bundle 6, B1; AC-B1-H2, README H19–H23)
+### V76 — Claude Code's status reports (OSC 7501) through ConPTY (bundle 6, B1; AC-B1-H2, [docs/guide/knowing-what-every-terminal-is-doing.md](docs/guide/knowing-what-every-terminal-is-doing.md) H19–H23)
 
 Covered by `cargo test` in src-tauri: pty::program_status (the reply
 constant, the grammar and its limits, base64, control characters, the
@@ -2627,7 +2627,7 @@ never hears the answer on Windows, keeps its title mark, and NexTerm reads
 the title as in v0.37.0. Write that down: the README would then have to say
 that the channel does not reach Windows programs through ConPTY.
 
-### V77 — a terminal hidden 5 minutes gives its WebGL renderer back (B10-A; README H24)
+### V77 — a terminal hidden 5 minutes gives its WebGL renderer back (B10-A; [docs/guide/knowing-what-every-terminal-is-doing.md](docs/guide/knowing-what-every-terminal-is-doing.md) H24)
 
 Covered by the adversarial suite: webgl_lifecycle (GL-29..GL-37, the rule),
 webgl_engine_model (WM-12..WM-16, the registry against a model of WebKit
@@ -2756,7 +2756,7 @@ and the browser deleted the syllable. Typing that stays blocked with
 `keyCode` 229 keydowns and no composition events in between is the stuck
 state the guard does not handle yet. Write that down.
 
-### V79 — files copied in Explorer paste as their paths (bundle 7, F7; AC-F7-4; README H26)
+### V79 — files copied in Explorer paste as their paths (bundle 7, F7; AC-F7-4; [docs/guide/working-in-a-terminal.md](docs/guide/working-in-a-terminal.md) H26)
 
 Covered by `cargo test` in src-tauri: commands::clipboard (the answer's
 `files` field, the file-list read keeping absolute paths only, and, on
@@ -2816,7 +2816,7 @@ If V79-2 pastes the paths but V79-1 pastes nothing, WebView2 did not report
 Ctrl+V would then need another way to find out that files are on the
 clipboard.
 
-### V80 — quiet start through WSL, and a program's file links (bundle 7, P1 and F2; README H25, H27)
+### V80 — quiet start through WSL, and a program's file links (bundle 7, P1 and F2; [docs/guide/working-in-a-terminal.md](docs/guide/working-in-a-terminal.md) H25, [docs/guide/safety-nets.md](docs/guide/safety-nets.md) H27)
 
 Covered by `cargo test` in src-tauri: pty::manager `quiet_start_tests`
 (which of `POWERLEVEL9K_DISABLE_CONFIGURATION_WIZARD` and
@@ -2874,7 +2874,7 @@ If V80-1 lists the names but WSL prints `/unset` or an empty first half,
 for `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN`, which goes through `WSLENV` the
 same way.
 
-### V81 — the keyboard after a press on a split divider (follow-up item 5; README H29)
+### V81 — the keyboard after a press on a split divider (follow-up item 5; [docs/guide/terminals-panes-and-groups.md](docs/guide/terminals-panes-and-groups.md) H29)
 
 Covered by the JS suites: separator_focus DV-1 to DV-18 (the release and
 the keyboard's return on a stand-in page: any mouse button, touch and pen,
@@ -2942,7 +2942,7 @@ in it):
    bell, open the bell's list in the status bar and press Escape: the list
    closes and the error stays. Press Escape again: the error goes.
 
-### V83 — the elapsed time after a sleep (follow-up item 4; README H31)
+### V83 — the elapsed time after a sleep (follow-up item 4; [docs/guide/knowing-what-every-terminal-is-doing.md](docs/guide/knowing-what-every-terminal-is-doing.md) H31)
 
 Covered by the JS suite elapsed_time MIN-14 to MIN-16 (on a fake clock and
 fake timers: a wake the window is told of, when the clock listens, and a
@@ -2964,7 +2964,7 @@ in a terminal so its row says *Working* and a number of minutes:
 If a row stays behind for longer than 10 seconds after a wake, write down
 how long, the build, and whether NexTerm was in front.
 
-### V84 — lines held for the first prompt (task A, item 1; README H32)
+### V84 — lines held for the first prompt (task A, item 1; [docs/guide/safety-nets.md](docs/guide/safety-nets.md) H32)
 
 Covered by `cargo test` in src-tauri: pty::shell_integration
 `exactly_the_shells_whose_hooks_print_a_d_report_their_first_prompt` (zsh,
@@ -3012,7 +3012,7 @@ If a PowerShell or cmd strip stays until *Type Now*, the first prompt's
 report did not arrive: write down the shell's version. If a WSL bash shows
 a strip, the WSL rule missed that path: write down the path.
 
-### V85 — Copy Diagnostics on a release build (task C, T-20261207-212239-a374; README H33, H34)
+### V85 — Copy Diagnostics on a release build (task C, T-20261207-212239-a374; [docs/guide/copy-diagnostics.md](docs/guide/copy-diagnostics.md) H33, H34)
 
 Covered by `cargo test` in src-tauri (`diagnostics::tests`: the ring, the
 panic hook, the Windows 11 name from build 22000 read from an invented
@@ -3073,7 +3073,7 @@ missing, or differs from the installed runtime's, write down both. Paste
 nothing from the report into the result: write down only whether each
 search found anything.
 
-### V86 — the shell-integration folder is removed at quit (task D, T-20261207-212239-9704; README H35)
+### V86 — the shell-integration folder is removed at quit (task D, T-20261207-212239-9704; [docs/guide/working-in-a-terminal.md](docs/guide/working-in-a-terminal.md) H35)
 
 On Windows, NexTerm writes PowerShell's script and Git Bash's rc file into
 `%TEMP%\nexterm-<pid>`, where `<pid>` is NexTerm's own. Since this task,

@@ -45,7 +45,7 @@
  * Every press is armed, whatever the button (review-c3 R1). The library
  * focuses for the main button only, but an engine may focus the separator
  * (a tabIndex=0 div) natively on a right or middle mousedown; whether
- * WKWebView and WebView2 do is not verified (README H29, WINDOWS_VERIFICATION
+ * WKWebView and WebView2 do is not verified (docs/guide/terminals-panes-and-groups.md H29, WINDOWS_VERIFICATION
  * V81). A filter on the button protected nothing: a separator focused before
  * the press is never blurred, and a press that focuses none blurs none.
  *
