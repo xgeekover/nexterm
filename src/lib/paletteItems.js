@@ -363,6 +363,17 @@ export function paletteCommands(bindings = DEFAULT_RESOLVED) {
       // "Clear Agent Session History?" takes the keyboard as it opens.
       opensDialog: true,
     },
+    // About NexTerm: the version and update day of this build, in the same
+    // window the status bar's version and the menus open. No chord.
+    {
+      type: 'command',
+      id: 'cmd-about',
+      command: 'about',
+      title: 'About NexTerm',
+      subtitle: 'Version and update date of this build',
+      // A dialog, which takes the keyboard as it opens (`focusAfterPalette`).
+      opensDialog: true,
+    },
   ];
 }
 

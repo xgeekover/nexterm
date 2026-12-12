@@ -47,6 +47,8 @@ const STAND_INS = {
       isCommandPaletteOpen: false,
       commandPaletteMode: 'all',
       keybindings: {},
+      isAboutOpen: false,
+      setAboutOpen: (open) => set({ isAboutOpen: Boolean(open) }),
       setCommandPaletteOpen: (open, mode = 'all') =>
         set({ isCommandPaletteOpen: open, commandPaletteMode: open ? mode : 'all' }),
       setActiveView: (view) => {
@@ -202,7 +204,8 @@ const STAND_INS = {
     export const Trash2 = icon('Trash2');
     export const GitFork = icon('GitFork');
     export const ClipboardCopy = icon('ClipboardCopy');
-    export const KeyboardOff = icon('KeyboardOff');`,
+    export const KeyboardOff = icon('KeyboardOff');
+    export const Info = icon('Info');`,
 };
 
 /** Which stand-in a module the component imports is replaced by, if any. */
@@ -872,6 +875,30 @@ describe('Command palette, mounted: Copy Diagnostics', () => {
       assert.deepEqual(ui.calls.filter(([name]) => name === 'copyDiagnosticsAndConfirm'), [['copyDiagnosticsAndConfirm', 0]], 'run once');
       assert.equal(rowTitles(p).length, 0, 'the palette closed');
       assert.equal(focusIs(p, { terminal }), 'terminal', 'the keyboard is back where it was');
+    });
+  });
+});
+
+describe('Command palette, mounted: About NexTerm', () => {
+  beforeEach(fresh);
+
+  test('PM-23: Enter on "About NexTerm" closes the palette and opens About, which takes the keyboard (T-20261211-234110-9232, AC7)', async () => {
+    await onPage(async (p) => {
+      const { terminal } = workspace(p);
+      terminal.focus();
+      p.render(h(ui.CommandPalette));
+      await openPalette(p, 'all');
+      const at = rowTitles(p).indexOf('About NexTerm');
+      assert.ok(at >= 0, `listed: ${rowTitles(p).join(' | ')}`);
+      assert.equal(ui.renders.Info > 0, true, 'drawn with the Info icon');
+      assert.equal(ui.useSettingsStore.getState().isAboutOpen, false, 'precondition: About is closed');
+      for (let i = 0; i < at; i += 1) p.keydown('ArrowDown');
+      const before = ui.calls.length;
+      p.keydown('Enter');
+      await letItRun();
+      assert.equal(ui.useSettingsStore.getState().isAboutOpen, true, 'About did not open');
+      assert.equal(rowTitles(p).length, 0, 'the palette closed');
+      assert.deepEqual(ui.calls.slice(before), [], 'and the pick ran nothing else');
     });
   });
 });

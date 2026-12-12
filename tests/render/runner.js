@@ -7400,6 +7400,94 @@ scenario(
   }
 );
 
+// ---- About NexTerm and the status bar's version (T-20261211-234110-9232) ----
+//
+// The build's version and update day come from Vite's define, which the
+// suite does not have: buildInfo.js reports nothing here unless a case says
+// otherwise through its test hook, and each case puts nothing back after it.
+const { __setBuildInfo } = await import('../../src/lib/buildInfo.js');
+const BUILT = { version: '0.40.0', updated: '2026-12-10', updatedSource: 'commit' };
+/** The About dialog's markup, from its box to the end, or ''. */
+const aboutBox = (html) => /<div\b[^>]*\sdata-about-dialog=""[\s\S]*$/.exec(html)?.[0] ?? '';
+
+scenario(
+  'RN-266',
+  'About NexTerm, closed: nothing of it is drawn',
+  () => {
+    reset();
+    __setBuildInfo(BUILT);
+  },
+  (html) => {
+    expectThat(useSettingsStore.getState().isAboutOpen === false, 'About starts open');
+    expectThat(!/data-about-dialog/.test(html), 'drawn while closed');
+  }
+);
+__setBuildInfo(null);
+
+scenario(
+  'RN-267',
+  'About NexTerm, open: a modal dialog named NexTerm with the icon at 64 px, Version 0.40.0, Updated 2026-12-10 and a quiet Close; tokens only, no colour of its own, no motion',
+  () => {
+    reset();
+    __setBuildInfo(BUILT);
+    useSettingsStore.getState().setAboutOpen(true);
+  },
+  (html) => {
+    const box = aboutBox(html);
+    expectThat(box, 'the dialog is not open');
+    const tag = /^<div\b[^>]*>/.exec(box)[0];
+    expectThat(/role="dialog"/.test(tag) && /aria-modal="true"/.test(tag), `not a modal dialog: ${tag}`);
+    const labelledBy = /aria-labelledby="([^"]+)"/.exec(tag)?.[1];
+    expectThat(labelledBy && new RegExp(`<h2\\b[^>]*\\sid="${labelledBy}"[^>]*>NexTerm</h2>`).test(box), `aria-labelledby does not name the NexTerm heading: ${labelledBy}`);
+    const img = /<img\b[^>]*>/.exec(box)?.[0] ?? '';
+    expectThat(/\ssrc="[^"]*128x128@2x\.png"/.test(img), `the icon is not the app's: ${img}`);
+    expectThat(/\salt="NexTerm icon"/.test(img) && /\swidth="64"/.test(img) && /\sheight="64"/.test(img), `the icon's alt or size: ${img}`);
+    const text = visibleText(box).replace(/\s+/g, ' ');
+    expectThat(/Version 0\.40\.0/.test(text), `no "Version 0.40.0": ${text}`);
+    expectThat(/Updated 2026-12-10(?! \()/.test(text), `no "Updated 2026-12-10": ${text}`);
+    const close = buttonsIn(box).find((b) => b.label === 'Close');
+    expectThat(close && close.title === 'Close', 'no quiet Close button');
+    // STYLEGUIDE: one elevation, tokens only, no motion (reduced motion has nothing to stop).
+    for (const token of ['bg-vsc-widget', 'border-vsc-widget-border', 'shadow-widget', 'rounded-popover']) {
+      expectThat(tag.includes(token), `the box is not ${token}`);
+    }
+    expectThat(!/#[0-9a-fA-F]{3,8}\b/.test(box.replace(/<img\b[^>]*>/, '')), 'a colour of its own (hex)');
+    expectThat(!/\b(?:transition|animate-|duration-)/.test(box), 'motion in the dialog');
+  }
+);
+__setBuildInfo(null);
+
+scenario(
+  'RN-268',
+  'the status bar ends with the version, v0.40.0, a button named "v0.40.0, About NexTerm" that opens About, left of the bell; without build info there is none',
+  () => {
+    reset();
+    __setBuildInfo(BUILT);
+    // A notification, so the bell is drawn (it is absent with none).
+    useTerminalStore.setState({ notifications: [programNote('p-about')] });
+  },
+  (html) => {
+    const button = /<button\b[^>]*\sdata-status-id="version"[^>]*>[\s\S]*?<\/button>/.exec(html)?.[0] ?? '';
+    expectThat(button, 'no version button in the status bar');
+    expectThat(visibleText(button).trim() === 'v0.40.0', `the version reads: ${visibleText(button).trim()}`);
+    expectThat(/\stitle="About NexTerm \(version 0\.40\.0\)"/.test(button), `its tooltip: ${button}`);
+    // Its accessible name begins with the visible label, then says what it opens (WCAG 2.5.3).
+    expectThat(/\saria-label="v0\.40\.0, About NexTerm"/.test(button), `its accessible name: ${button}`);
+    const namedItems = [...html.matchAll(/<(?:button|div)\b[^>]*\sdata-status-id="([^"]+)"[^>]*>/g)]
+      .filter((m) => /\saria-label=/.test(m[0]))
+      .map((m) => m[1]);
+    expectThat(namedItems.join(',') === 'version', `status items with an aria-label: ${namedItems.join(', ')}`);
+    const ids = [...html.matchAll(/\sdata-status-id="([^"]+)"/g)].map((m) => m[1]);
+    expectThat(ids[ids.length - 1] === 'version', `not the last status item: ${ids.join(', ')}`);
+    const footer = /<footer\b[^>]*\srole="status"[\s\S]*?<\/footer>/.exec(html)?.[0] ?? '';
+    const at = { version: footer.indexOf('data-status-id="version"'), bell: footer.indexOf('data-notification-bell=') };
+    expectThat(at.version !== -1 && at.bell !== -1 && at.version < at.bell, `not left of the bell, in the status bar: ${JSON.stringify(at)}`);
+    __setBuildInfo(null);
+    expectThat(!/data-status-id="version"/.test(renderArranged()), 'a version item with no version');
+  }
+);
+__setBuildInfo(null);
+
 console.log('====================================================');
 console.log('  NexTerm — Render Suite (does the tree draw?)      ');
 console.log('====================================================\n');

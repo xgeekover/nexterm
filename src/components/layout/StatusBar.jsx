@@ -6,6 +6,7 @@ import { useSettingsStore } from '../../stores/settingsStore.js';
 import { useSystemStore } from '../../stores/systemStore.js';
 import { buildStatusItems } from '../../lib/statusInfo.js';
 import { runMenuAction } from '../../lib/menuActions.js';
+import { BUILD_INFO } from '../../lib/buildInfo.js';
 import { useGitStore } from '../../stores/gitStore.js';
 import { NotificationCenter } from './NotificationCenter.jsx';
 import { cn } from '../../lib/utils.js';
@@ -38,12 +39,15 @@ function StatusItem({ item }) {
     </>
   );
 
+  // An `ariaLabel` names a button only: a read-out's div is no control, and
+  // ARIA gives a plain div no name. Absent, no attribute is written.
   if (item.action) {
     return (
       <button
         type="button"
         data-status-id={item.id}
         title={item.title || undefined}
+        aria-label={item.ariaLabel || undefined}
         onClick={() => runMenuAction(item.action)}
         className={className}
       >
@@ -126,6 +130,8 @@ export function StatusBar() {
         fontSize: terminalFontSize,
         defaultFontSize,
         git,
+        // The build's own version (vite.config.js); fixed for the session.
+        version: BUILD_INFO.version,
       }),
     [
       os, arch, homeDir, rootPath, activeTab?.cwd, activeTab?.exited, storeCwd,

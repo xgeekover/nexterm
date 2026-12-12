@@ -33,6 +33,14 @@ import {
 /** Every menu entry that advertises a shortcut. */
 const MENU_ITEMS = MENU_BAR.flatMap((menu) => menu.items).filter((i) => i.id && i.key);
 
+/**
+ * Menu entries that advertise no shortcut, on purpose, because no keybinding
+ * serves them. About NexTerm is reached from the menus, the palette and the
+ * status bar's version only. The same set as native_menu.test.js's, spelled
+ * out so that adding another is a decision.
+ */
+const NO_SHORTCUT = new Set(['about']);
+
 /** What the glyph keys report as `event.key` unshifted. */
 const CODE_TO_KEY = { Backquote: '`', Comma: ',', Period: '.', Slash: '/', Minus: '-', Equal: '=' };
 
@@ -101,10 +109,19 @@ describe('Keybinding table: the menu and the keyboard cannot drift apart', () =>
     // shortcuts started coming from the bindings, and every one of those cases
     // went green iterating an empty array.
     const withoutShortcut = MENU_BAR.flatMap((m) => m.items)
-      .filter((i) => i.id && !i.key)
+      .filter((i) => i.id && !i.key && !NO_SHORTCUT.has(i.id))
       .map((i) => i.id);
     assert.deepEqual(withoutShortcut, [], 'these menu entries advertise no shortcut at all');
     assert.equal(MENU_ITEMS.length, 22, `expected the whole menu, got ${MENU_ITEMS.length} entries`);
+    // The exception stays exact: each entry is in the menu, shows nothing,
+    // and has no command a binding could give a chord to.
+    for (const id of NO_SHORTCUT) {
+      const entry = MENU_BAR.flatMap((m) => m.items).find((i) => i.id === id);
+      assert.ok(entry, `${id} is excepted but the menu has no such entry`);
+      assert.deepEqual([entry.key, entry.shortcut], [null, ''], `${id} must advertise no shortcut`);
+      const servedBy = Object.keys(COMMANDS).filter((command) => menuIdOf(command) === id);
+      assert.deepEqual(servedBy, [], `${id} has a command now; take it out of NO_SHORTCUT`);
+    }
   });
 
   test('KB-01: every shortcut the menu advertises is claimed by a binding', () => {

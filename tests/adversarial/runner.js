@@ -290,6 +290,10 @@ import './terminal_store_surface.test.js';
 import './doc_links.test.js';
 // README with its guide pages put back (T-20261211-174713-81b7, R-G5): tests/e2e/harness/readmeWithGuide.js replaces each README stub by its docs/guide page, heading shift undone and navigation line dropped, and throws on a stub or page that matches none or two; a hand-made fixture, the throws, and every real page with exactly one stub (RWG-*).
 import './readme_with_guide.test.js';
+// The build's version and update day (T-20261211-234110-9232, F1/F2, AC3): resolveBuildInfo with injected readers — the commit's own day, the UTC build date marked 'build' for a git that throws, is silent or prints nonsense, never a throw; package.json's version; the real reader without a shell, stderr dropped, at most 2 s, silent outside a repository; vite.config.js's define and buildInfo.js's typeof guard and labels (BI-*).
+import './build_info.test.js';
+// About NexTerm, mounted (T-20261211-234110-9232, F4/F5, AC6): runMenuAction('about') opens the dialog (role=dialog, aria-modal, named NexTerm, icon, version, update day); Escape (and its repeats) reach nothing behind it, Close and a press beside it close it, modalHeld() while open, the keyboard back to the opener (the terminal for the status bar's button), Tab kept inside; isAboutOpen never saved (AB-*).
+import './about_dialog_mounted.test.js';
 
 async function run() {
   console.log('====================================================');

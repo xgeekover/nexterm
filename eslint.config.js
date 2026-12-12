@@ -42,6 +42,9 @@ export default [
         // Vite's define-time constant, and the debug handle the app hangs off
         // `window` in development (see `?debug`).
         __nexterm: 'readonly',
+        // The build's version and update day, defined by vite.config.js
+        // (scripts/build-info.mjs); read only through src/lib/buildInfo.js.
+        __NEXTERM_BUILD__: 'readonly',
       },
     },
     settings: { react: { version: 'detect' } },

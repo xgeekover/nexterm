@@ -83,7 +83,9 @@ export function platformLabel(platform, arch) {
  * The status bar's contents, left and right, for one moment of app state.
  *
  * Every entry carries an `id` so the renderer can key and test on it rather
- * than on its position or label.
+ * than on its position or label. An entry with an `action` may carry an
+ * `ariaLabel`, its accessible name when the visible text alone does not say
+ * what the button does; the others have none.
  */
 export function buildStatusItems({
   os = '',
@@ -102,6 +104,7 @@ export function buildStatusItems({
   fontSize = null,
   defaultFontSize = null,
   git = null,
+  version = null,
 } = {}) {
   const platform = platformOf(os);
   const sep = sepOf(cwd || workspacePath || '/');
@@ -212,6 +215,22 @@ export function buildStatusItems({
     text: platformLabel(platform, arch),
     title: `Separator “${sep}”`,
   });
+  // The build's version, last of the read-outs so the notifications bell
+  // stays the corner control. A button: it opens the About window. Absent
+  // when the build did not say (the node suites, which run without Vite).
+  // Its accessible name begins with the visible label, so a speech-input
+  // user can say what they see (WCAG 2.5.3), and then says what it opens;
+  // screen readers do not reliably announce a title.
+  if (typeof version === 'string' && version) {
+    right.push({
+      id: 'version',
+      kind: 'plain',
+      text: `v${version}`,
+      title: `About NexTerm (version ${version})`,
+      ariaLabel: `v${version}, About NexTerm`,
+      action: 'about',
+    });
+  }
 
   return { platform, left, right };
 }

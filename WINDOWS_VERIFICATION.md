@@ -3106,6 +3106,36 @@ If a folder is still there after V86-2 or V86-3, write down which way
 NexTerm was quit, and whether a terminal's program (`claude`, a dev server)
 was still running at the time.
 
+### V87 — About NexTerm from ☰ Help and the status bar (T-20261211-234110-9232; README H36)
+
+The status bar ends with NexTerm's version, left of the bell, and ☰ gained
+a last menu, Help, holding *About NexTerm*. Both open the in-app About
+window (src/components/common/AboutDialog.jsx), as does *About NexTerm* in
+the command palette. Covered by the JS suites: app_menu APPM-08 and APPM-09
+(the keyboard reaches Help ▸ About NexTerm, with no shortcut),
+menu_contract (the id `about` runs `setAboutOpen(true)` once),
+about_dialog_mounted AB-* (the window mounted on a stand-in page: opened
+through `runMenuAction('about')`, Escape, the X, the backdrop, the Tab trap
+and where focus goes), status_bar SB-11 to SB-15 and render RN-266 to
+RN-268. None of them draws ☰ in WebView2 or clicks the real status bar.
+Checked only here. **Not performed yet.** Write down the Windows build and
+the WebView2 runtime version. On a release build, with a terminal open:
+
+1. **V87-1 (☰ Help):** Open ☰: the titles are File, View, Terminal and Help.
+   Step into Help with the mouse, and once with the arrow keys and `Enter`:
+   *About NexTerm* is its only item, with no shortcut beside it, and it
+   opens the About window: the icon, NexTerm, *Version* with the build's
+   version and *Updated* with the day of its commit.
+2. **V87-2 (closing):** Press Escape: the window closes, the terminal you
+   were typing in has the keyboard again, and the Escape did not reach it
+   (`vim` in insert mode stays in insert mode). Open it again and close it
+   with the X: the same.
+3. **V87-3 (the status bar):** The status bar's last item before the bell
+   reads `v` and the version. Click it: the About window opens. Close it:
+   the keyboard is in the active terminal.
+4. **V87-4 (the palette):** Run *About NexTerm* from the command palette: the
+   same window opens.
+
 ## What the first run found
 
 Run on 2026-09-20 against the v0.5.4 portable build, Windows 10 Pro

@@ -45,6 +45,14 @@ const FIXTURE = path.join(here, '..', 'fixtures', 'menu-accelerators.json');
 const available = existsSync(FIXTURE);
 const fixture = available ? JSON.parse(readFileSync(FIXTURE, 'utf8')) : null;
 
+/**
+ * Menu entries that no keybinding serves, on purpose. About NexTerm has no
+ * shortcut (the menus, the palette and the status bar's version open it), so
+ * it is not in COMMANDS and menu.rs must give it no accelerator. Named here,
+ * as in keybinding_table.test.js, so that adding another is a decision.
+ */
+const NO_COMMAND = new Set(['about']);
+
 /** The bindings in force once `overrides` are applied. */
 const boundWith = (overrides) => resolveKeybindings(overrides).bindings;
 
@@ -70,6 +78,12 @@ describe('The native menu shows the shortcut that is actually bound', () => {
     const ours = acceleratorOverrides(DEFAULT_RESOLVED, { isMac });
     const wrong = [];
     for (const [id, accelerator] of Object.entries(fixture.accelerators)) {
+      if (NO_COMMAND.has(id)) {
+        // Nothing for the frontend to send, so menu.rs must show nothing.
+        if (accelerator !== null) wrong.push(`${id}: menu.rs says ${accelerator}, but no keybinding serves it`);
+        if (id in ours) wrong.push(`${id}: the frontend sends ${ours[id]} for an item no keybinding serves`);
+        continue;
+      }
       if (ours[id] !== accelerator) {
         wrong.push(`${id}: menu.rs says ${accelerator}, the frontend sends ${ours[id]}`);
       }
@@ -89,8 +103,15 @@ describe('The native menu shows the shortcut that is actually bound', () => {
   test('NM-02: every item the backend menu has is a command the frontend knows', () => {
     if (!available) skip('no tests/fixtures/menu-accelerators.json — run `cd src-tauri && cargo test` first');
     const known = new Set(Object.keys(COMMANDS).map(menuIdOf).filter(Boolean));
-    const unknown = Object.keys(fixture.accelerators).filter((id) => !known.has(id));
+    const unknown = Object.keys(fixture.accelerators).filter((id) => !known.has(id) && !NO_COMMAND.has(id));
     assert.deepEqual(unknown, [], `menu items no keybinding serves: ${unknown.join(', ')}`);
+    // The exception stays exact: each id is still in the menu, still has no
+    // command, and is dumped with no accelerator.
+    for (const id of NO_COMMAND) {
+      assert.equal(id in fixture.accelerators, true, `${id} is excepted but menu.rs has no such item`);
+      assert.equal(known.has(id), false, `${id} has a command now; take it out of NO_COMMAND`);
+      assert.equal(fixture.accelerators[id], null, `${id} must have no accelerator in menu.rs`);
+    }
   });
 
   test('NM-03: rebinding a command changes what the menu prints', () => {

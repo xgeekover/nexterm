@@ -24,6 +24,10 @@
  * loop (vite.config.js says why), found by running the release-style build in
  * the app. CS-04 builds xterm that way and asks it. These hold every stage to
  * answering claude's start-up.
+ *
+ * CS-05 rides on CS-04's build, the one place a suite builds with the real
+ * vite.config.js: the same build bundles src/lib/buildInfo.js, and the
+ * version and update day must be inlined there (T-20261211-234110-9232).
  */
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -46,6 +50,7 @@ import { watchScrollbackChanges } from '../../src/lib/scrollbackWatch.js';
 import { trackCommandMarks } from '../../src/lib/stickyCommand.js';
 import { trackDirectories } from '../../src/lib/outputContext.js';
 import { installMouseReporting } from '../../src/lib/mouseReporting.js';
+import { resolveBuildInfo } from '../../scripts/build-info.mjs';
 
 const { Terminal: HeadlessTerminal } = headless;
 const recording = JSON.parse(readFileSync(new URL('./fixtures/claude-2.1.319-startup.json', import.meta.url), 'utf8'));
@@ -148,6 +153,8 @@ function screenOf(term) {
 }
 
 let node = null;
+/** What CS-04's build made of src/lib/buildInfo.js, for CS-05: `{ code, info }` or `{ error }`. */
+let builtInfo = null;
 
 describe('Claude Code 2.1.319 starting: the parser with NexTerm\'s handlers (Node, real xterm)', () => {
   test('CS-01: every chunk of claude\'s start-up is parsed, and each query is answered by the chunk that asks it', async () => {
@@ -199,15 +206,30 @@ describe('Claude Code 2.1.319 starting: the parser with NexTerm\'s handlers (Nod
       const entry = join(dir, 'entry.js');
       const xtermModule = createRequire(join(root, 'package.json')).resolve('@xterm/xterm').replace(/xterm\.js$/, 'xterm.mjs');
       writeFileSync(entry, `import { Terminal } from ${JSON.stringify(xtermModule)};\nglobalThis.__nextermCs04Terminal = Terminal;\n`);
+      // CS-05's entry, built beside xterm's in its own file.
+      const infoEntry = join(dir, 'build-info-entry.js');
+      writeFileSync(infoEntry, `import { BUILD_INFO } from ${JSON.stringify(join(root, 'src', 'lib', 'buildInfo.js'))};\nglobalThis.__nextermCs05BuildInfo = { ...BUILD_INFO };\n`);
       const { build } = await import('vite');
       // The project's own config, as `npm run build` reads it; only what is
-      // bundled (xterm alone) and where it goes differ.
+      // bundled (xterm, and buildInfo.js for CS-05) and where it goes differ.
       await build({
         configFile: join(root, 'vite.config.js'),
         root,
         logLevel: 'silent',
-        build: { outDir: join(dir, 'out'), emptyOutDir: true, rollupOptions: { input: entry, output: { entryFileNames: 'xterm.js' } } },
+        build: {
+          outDir: join(dir, 'out'),
+          emptyOutDir: true,
+          rollupOptions: { input: { xterm: entry, 'build-info': infoEntry }, output: { entryFileNames: '[name].js' } },
+        },
       });
+      try {
+        const built = join(dir, 'out', 'build-info.js');
+        const code = readFileSync(built, 'utf8');
+        await import(pathToFileURL(built).href);
+        builtInfo = { code, info: globalThis.__nextermCs05BuildInfo };
+      } catch (error) {
+        builtInfo = { error };
+      }
       await import(pathToFileURL(join(dir, 'out', 'xterm.js')).href);
       const Terminal = globalThis.__nextermCs04Terminal;
       assert.equal(typeof Terminal, 'function', 'the bundle exposes xterm\'s Terminal');
@@ -230,8 +252,27 @@ describe('Claude Code 2.1.319 starting: the parser with NexTerm\'s handlers (Nod
       if (nodeEnv === undefined) delete process.env.NODE_ENV;
       else process.env.NODE_ENV = nodeEnv;
       delete globalThis.__nextermCs04Terminal;
+      delete globalThis.__nextermCs05BuildInfo;
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  // Every other suite runs without Vite, so without the define; BI-07 only
+  // reads vite.config.js. If the define stopped applying, the status bar's
+  // version would quietly vanish and About would read 'unknown'.
+  test('CS-05: the same build of the real vite.config.js inlines the build info: package.json\u2019s version and the update day', () => {
+    assert.ok(builtInfo, 'CS-04\u2019s build did not run');
+    if (builtInfo.error) throw builtInfo.error;
+    const { code, info } = builtInfo;
+    const version = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
+    assert.ok(code.includes(JSON.stringify(version)), `package.json\u2019s version ${version} is not in the bundle`);
+    assert.ok(code.includes('updatedSource'), 'no updatedSource in the bundle');
+    assert.ok(!code.includes('__NEXTERM_BUILD__'), 'the define was left as a bare global');
+    const expected = resolveBuildInfo();
+    assert.equal(info.version, version, 'BUILD_INFO.version');
+    assert.equal(info.updatedSource, expected.updatedSource, 'BUILD_INFO.updatedSource');
+    assert.match(String(info.updated), /^\d{4}-\d{2}-\d{2}$/, 'BUILD_INFO.updated');
+    if (expected.updatedSource === 'commit') assert.equal(info.updated, expected.updated, 'the commit day');
   });
 });
 

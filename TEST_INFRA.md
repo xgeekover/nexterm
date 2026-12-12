@@ -1923,6 +1923,111 @@ each with its reason on the line above:
 A new lint from a newer toolchain is fixed in the code the same way. An
 `#[allow]` is only for a line the lint misreads, with its reason next to it.
 
+### About NexTerm and the build info (T-20261211-234110-9232)
+
+The status bar ends with NexTerm's version, and the in-app About window
+(src/components/common/AboutDialog.jsx) shows the icon, the version and the
+day of the commit the app was built from. vite.config.js bakes those in as
+the define `__NEXTERM_BUILD__` (scripts/build-info.mjs), and
+src/lib/buildInfo.js reads it. No node suite has the define, so every older
+scenario sees no version; a test sets one with `__setBuildInfo` and sets it
+back to null after. `runMenuAction('about')` opens the window, from the
+status bar's version, *About NexTerm* in the palette, ☰ Help on Windows and
+Linux, and NexTerm ▸ About and Help ▸ About on macOS.
+
+- **`build_info.test.js`** (BI-01 to BI-08, BI-10 to BI-13), new.
+  `resolveBuildInfo` with an injected reader: a strict `%cI` date gives its
+  own calendar day, marked 'commit'; a reader that throws, prints nothing,
+  prints garbage or an impossible day gives the UTC day of the injected
+  `now`, marked 'build', and never throws. The version is package.json's.
+  The real reader runs git without a shell, with stderr dropped,
+  `--no-show-signature` (a `log.showSignature` would print GPG's output
+  ahead of the date), `GIT_CEILING_DIRECTORIES` at the root's real parent
+  (`dirname(realpathSync(root))`, symlinks resolved) and a time limit of
+  at most 2 s, and in a folder that is not a repository gives the build
+  date with nothing on stderr. BI-08 builds a temporary
+  repository with one commit (2001-02-03), a folder inside it with a
+  package.json and no .git, as a source tarball unpacked there would be,
+  and a worktree of it: the folder gives the build date, not the outer
+  repository's day, and so does a symlink to it read as the root; a root
+  that is gone gives the build date too (realpathSync throws), while the
+  repository and the worktree (whose .git is a file) still give
+  2001-02-03, marked 'commit', read directly or through a symlink (a
+  junction on Windows) to each. vite.config.js defines the global once, as
+  JSON, and eslint knows it. buildInfo.js without the define, with it, its
+  labels and its test hook.
+- **`claude_startup_headless.test.js` CS-05**: CS-04's build of the real
+  vite.config.js (in memory, the only suite build of it, run on every
+  platform) now also bundles src/lib/buildInfo.js as a second entry beside
+  xterm's, and CS-05 checks that bundle: it holds package.json's version
+  and `updatedSource`, no bare `__NEXTERM_BUILD__`, and evaluates to that
+  version with the same source and, from a commit, the same day as
+  `resolveBuildInfo()`. xterm's own entry and CS-04's assertions are
+  unchanged.
+- **`about_dialog_mounted.test.js`** (AB-01 to AB-03, AB-10 to AB-12,
+  AB-20 to AB-22, AB-30), new, mounted with react_page.js like
+  confirm_dialog. `runMenuAction('about')` opens it with its role, label,
+  icon, version and date, and the X has focus; `modalHeld()` is true while
+  it is open. Escape closes it and neither it nor its repeats reach a
+  listener behind it; the X and a press beside it close it. Focus goes back
+  to the terminal it was opened from; from the status bar's version (a
+  button, which `focusBack` never refocuses) it goes to the active terminal.
+  Tab stays inside. AB-30, with the real settings store: `isAboutOpen` is
+  never saved, and a saved `isAboutOpen: true` still starts closed. Its
+  assertions compare booleans, not elements: a failing `assert.equal` on a
+  React element printed the whole tree and ran node out of memory.
+- **`status_bar.test.js` SB-11 to SB-15**: with a version the right side ends
+  with `{ id: 'version', text: 'v0.40.0', action: 'about' }` and the
+  accessible name `ariaLabel: 'v0.40.0, About NexTerm'`, which begins with
+  the visible label (WCAG 2.5.3), the only item on any platform with one,
+  which StatusBar.jsx's button renders as `aria-label` (SB-15); with none,
+  an empty one or a non-string there is no such item; the other items are the
+  same on all three platforms; its action opens About; StatusBar.jsx passes
+  the build's version.
+- **`palette_results.test.js` PR-16** and **`palette_mounted.test.js`
+  PM-23**: one `cmd-about` entry that opens a dialog, found first by
+  'about'; Enter on it in the mounted palette opens About and closes the
+  palette. The palette harness's lucide stand-in gained `Info`, and its
+  settings stand-in `isAboutOpen` and `setAboutOpen`.
+- **Render RN-266 to RN-268**: About closed draws no `data-about-dialog`;
+  open, it is a labelled modal dialog with the icon (`128x128@2x.png`, 64
+  px), 'Version 0.40.0', 'Updated 2026-12-10' and the quiet X, in the
+  widget elevation tokens, with no hex colour and no motion; the status
+  bar's last item is the version button, left of the bell, named
+  `aria-label="v0.40.0, About NexTerm"`, and no other status item
+  has an aria-label.
+- **`tests/e2e/tier1-features/commandPalette.test.js` TC-PAL-03**: the exact
+  lists were retargeted from thirty and thirty-one to 31 and 32 (About
+  NexTerm is always listed, last).
+- **The menu contract.** `cargo test menu::` in `src-tauri`: the titles end
+  with Help on both platforms; Help holds only the custom item `about`;
+  macOS's NexTerm menu starts with it and has no predefined About (the
+  variant is gone); the id test allows `about` twice on macOS, and only
+  that id, as a named exception; `about` is accelerator-less on every
+  platform. `tests/fixtures/menu-accelerators.json` therefore lists
+  `"about": null`. menu_contract's id regex also reads `menu_only(...)` and
+  checks that it found `about`; native_menu NM-01 and NM-02 and
+  keybinding_table KB-00 share one named exception, `about`, for a menu
+  entry no keybinding serves: it must be in the menu, show no shortcut
+  (`null` in the fixture) and have no command. MENU_ITEMS, the entries
+  with a shortcut, stays at 22. app_menu APPM-09: the keyboard reaches
+  Help ▸ About NexTerm, down past the other menus or up once.
+
+Each of these fails with the code it covers taken out: the version item
+not pushed, its `ariaLabel` or the button's `aria-label` dropped, git's
+ceiling or `--no-show-signature` dropped (BI-08 fails on the reader without
+the ceiling, through the symlink on a ceiling taken from the symlink's
+own path, and through the symlinks to the repository and the worktree
+when realpathSync throws on a link), the define renamed in vite.config.js (CS-05), the dialog's
+Escape branch removed, `isAboutOpen` saved with
+the settings, the palette entry renamed, the dialog unmounted from App.jsx,
+`about` running another action, the Help menu dropped from menu.rs or from
+the in-app menu, an accelerator on Help's About, another id on the NexTerm
+item, and either exception set or `menu_only` in the regex taken away.
+What needs a person is README H36 (macOS: both native About items open this
+window, not the native panel) and
+[WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V87.
+
 ## Adding a test
 
 Write the test first and **watch it fail**. A test added after the fix, that

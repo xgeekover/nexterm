@@ -130,7 +130,7 @@ Keys are written the macOS way. On Windows and Linux press `Ctrl` for `⌘` and
 | Editor | Monaco tabs above the terminals, only while a file is open | |
 | Terminal panel | the group chips, then the active group's panes, each with its tab strip | `` ⌃` `` |
 | TERMINALS side bar | every group and terminal with what it is doing, saved groups (SAVED) and saved workspaces (WORKSPACES) | `⌥⌘B` |
-| Status bar | the open folder, its git branch, the active terminal's folder, shell and size, the last exit code, the text size when it is not the default, and the bell | |
+| Status bar | the open folder, its git branch, the active terminal's folder, shell and size, the last exit code, the text size when it is not the default, NexTerm's version (click it for About NexTerm), and the bell | |
 | Title bar | on Windows and Linux NexTerm's own, with the ☰ menu; macOS keeps its traffic lights and menu bar | |
 
 **Drag any boundary.** Every line between the side bars, the editor, the
@@ -214,9 +214,23 @@ The words this README uses:
 - **Workspace** — every group at once, saved under a name.
 
 **Use the menu.** On Windows and Linux, ☰ at the left of the title bar opens
-File, View and Terminal. Hover or use the arrow keys to step into a menu,
+File, View, Terminal and Help. Hover or use the arrow keys to step into a menu,
 `Enter` to run an item, `Esc` to back out; keys typed while it is open never
 reach the terminal behind it.
+
+**About NexTerm.** Help ▸ About NexTerm (in ☰ on Windows and Linux; on macOS
+NexTerm ▸ About NexTerm too), *About NexTerm* in the command palette and the
+version in the status bar open a small window with the icon, the version and
+the day of the commit the app was built from ("(build date)" when the build
+had no git). Escape or the X closes it. It has no shortcut. The suites
+mount it on a stand-in page; the app's own menus need a person:
+
+- **H36** — on a macOS release build, NexTerm ▸ About NexTerm and Help ▸ About
+  NexTerm each open the in-app About window (icon, NexTerm, Version, Updated
+  with the commit day), not the native About panel, and so does a click on
+  the status bar's version. Escape and the X close it, and the keyboard goes
+  back where it was; from the status bar's version it goes to the active
+  terminal. **Not performed yet.**
 
 ## Using NexTerm
 

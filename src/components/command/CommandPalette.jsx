@@ -25,6 +25,7 @@ import {
   Trash2,
   ClipboardCopy,
   KeyboardOff,
+  Info,
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { useSettingsStore } from '../../stores/settingsStore.js';
@@ -101,6 +102,7 @@ function iconFor(item) {
   if (item.command === 'close_terminal') return <X size={16} />;
   if (item.command === 'dismiss_error_toasts') return <X size={16} />;
   if (item.command === 'show_control_log') return <ScrollText size={16} />;
+  if (item.command === 'about') return <Info size={16} />;
   if (item.type === 'agent-session' || item.command === 'resume_agent_session') return <Bot size={16} />;
   // Send to Agent (bundle 4, A4): its two commands and its pick's terminals.
   if (item.type === 'agent-target' || item.command === 'send_selection_to_agent' || item.command === 'send_file_to_agent') {
@@ -602,6 +604,10 @@ export function CommandPalette() {
         // The dialog takes the keyboard, and gives it back to what had it
         // before the palette (`focusAfterPalette` says 'dialog').
         useControlLogStore.getState().setOpen(true);
+        return;
+      case 'about':
+        // About NexTerm takes the keyboard the same way.
+        useSettingsStore.getState().setAboutOpen(true);
         return;
       case 'fork_conversation': {
         // The active terminal's conversation as it is now, in a new terminal

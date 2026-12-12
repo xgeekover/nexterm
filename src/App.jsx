@@ -6,6 +6,7 @@ import { PanelLayout } from './components/layout/PanelLayout.jsx';
 import { CommandPalette } from './components/command/CommandPalette.jsx';
 import { SettingsWindow } from './components/common/SettingsWindow.jsx';
 import { ControlLogDialog } from './components/common/ControlLogDialog.jsx';
+import { AboutDialog } from './components/common/AboutDialog.jsx';
 import { OpenFailureNotice } from './components/editor/OpenFailureNotice.jsx';
 import { AgentHistoryNotice } from './components/terminal/AgentHistoryNotice.jsx';
 import { ToastHost } from './components/common/ToastHost.jsx';
@@ -152,6 +153,9 @@ export default function App() {
 
       {/* What programs in terminals asked of NexTerm — the palette's Show Control Log */}
       <ControlLogDialog />
+
+      {/* About NexTerm: icon, version, update day — the status bar's version, the palette, the menus */}
+      <AboutDialog />
 
       {/* "Paste N lines?" before a multi-line paste a program would run line by line */}
       <PasteWarningDialog />

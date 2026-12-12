@@ -562,6 +562,9 @@ export const useSettingsStore = create((set, get) => ({
   isCommandPaletteOpen: false,
   commandPaletteMode: 'all', // 'all' | 'files' (⌘P quick open)
   isSettingsModalOpen: false,
+  // The About window (src/components/common/AboutDialog.jsx). Not a setting:
+  // outside SETTINGS_DEFAULTS, so persistSettings never saves it.
+  isAboutOpen: false,
 
   // ---- Workspace settings (the Settings window edits these) ----
   // Shapes and defaults live in SETTINGS_DEFAULTS above; whatever the user
@@ -666,6 +669,7 @@ export const useSettingsStore = create((set, get) => ({
   setCommandPaletteOpen: (open, mode = 'all') =>
     set({ isCommandPaletteOpen: open, commandPaletteMode: open ? mode : 'all' }),
   setSettingsModalOpen: (open) => set({ isSettingsModalOpen: open }),
+  setAboutOpen: (open) => set({ isAboutOpen: Boolean(open) }),
 
   /**
    * A terminal theme being tried in the Settings window's gallery, shown on

@@ -2,7 +2,7 @@
  * Where the keyboard and the pointer go in the application menu behind the ☰
  * button in the Windows/Linux title row.
  *
- * Two levels: the menu titles (File, View, Terminal) and, beside the title
+ * Two levels: the menu titles (File, View, Terminal, Help) and, beside the title
  * that is expanded, its items. `top` is the highlighted title, `expanded` the
  * title whose items are showing, and `sub` the highlighted item in them (-1
  * when the keyboard is still on the titles). Pure functions only — the
