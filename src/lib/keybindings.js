@@ -1052,6 +1052,28 @@ export function keysFor(command, bindings = DEFAULT_RESOLVED, { isMac } = {}) {
 }
 
 /**
+ * The rebindable commands a search in Settings finds, in `configurableCommands`
+ * order: every one for a blank query; otherwise those whose title or id holds
+ * the query, or one of whose chords in force on the platform reads with it
+ * (`ctrl+p`, `⌘K`), ignoring case.
+ *
+ * Moved here unchanged from KeybindingSettings.jsx, so the Keyboard Shortcuts
+ * page and the Settings window's result list (settingsTree.js) find the same
+ * commands, and so plain JS can ask without importing a .jsx file.
+ */
+export function matchingCommands(query = '', bindings = DEFAULT_RESOLVED, { isMac } = {}) {
+  const q = query.trim().toLowerCase();
+  const all = configurableCommands();
+  if (!q) return all;
+  return all.filter(
+    (c) =>
+      c.title.toLowerCase().includes(q) ||
+      c.id.includes(q) ||
+      keysFor(c.id, bindings, { isMac }).some((k) => displayChord(k, { isMac }).toLowerCase().includes(q))
+  );
+}
+
+/**
  * How a command's shortcut should be written where it is advertised — a menu
  * row, a palette entry — or '' when the user has unbound it.
  *

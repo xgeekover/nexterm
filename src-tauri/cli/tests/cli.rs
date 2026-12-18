@@ -10,7 +10,7 @@ const TOKEN: &str = "test·token_0123456789abcdefABCDEF-_";
 
 /// The binary's message when NEXTERM_CONTROL names nothing that answers
 /// (src/transport/mod.rs NOT_RUNNING; repeated here, as a user reads it).
-const NOT_RUNNING: &str = "NexTerm is not running, or its control is turned off (Settings ▸ Terminal ▸ Control)";
+const NOT_RUNNING: &str = "NexTerm is not running, or its control is turned off (Settings ▸ Automation ▸ Control)";
 
 fn cli() -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_nexterm-cli"));

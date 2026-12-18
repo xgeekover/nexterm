@@ -314,7 +314,7 @@ async function runControl(id, scenario, { tools, probe, platform }) {
   const opened = [];
   try {
     if (useSettingsStore.getState().terminalControl === false) {
-      throw new Error('Settings ▸ Terminal ▸ Control is off: nothing would answer nexterm-cli');
+      throw new Error('Settings ▸ Automation ▸ Control is off: nothing would answer nexterm-cli');
     }
     const group = await openGroup(`perf ${id}`, 1);
     opened.push(group.groupId);

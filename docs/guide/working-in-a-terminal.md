@@ -65,7 +65,7 @@ nobody has checked it yet (Windows:
 
 **Select, copy and paste — the way Warp does it.** Drag over any text to
 select it; double-click takes a word, triple-click a line. The selection is on
-the clipboard the moment you let go (Settings ▸ Terminal ▸ *Copy on Select*
+the clipboard the moment you let go (Settings ▸ Terminal ▸ Clipboard ▸ *Copy on Select*
 turns that off). This works inside Claude Code too: a program writing into the
 scrollback never gets the mouse, even when it asks for it, so a drag there
 selects. A **full-screen** program — vim, htop, tmux, `less --mouse`, anything
@@ -88,7 +88,7 @@ the last output left out. Strings that look like secrets (API keys, tokens,
 passwords after `NAME=`) are replaced with `[hidden]`, by the same masking as
 `nexterm-cli read-screen`. While a full-screen program is up, its screen is
 what is copied. Nothing is written to a file. The number is Settings ▸
-Terminal ▸ *Copy Context Lines* (1 to 10000), and the menu names it. Very
+Terminal ▸ Clipboard ▸ *Copy Context Lines* (1 to 10000), and the menu names it. Very
 long output is cut at `read-screen`'s 512 KiB cap, so the oldest of those
 lines are dropped, without a notice. A terminal that has never been on
 screen has no screen to copy: the item is greyed out and says so, and the
@@ -132,7 +132,7 @@ scrolled past.
 and a small header appears at the top of the pane naming the command whose
 output you are looking at. It is gone at the bottom, where the header would
 only repeat what is on screen, and never appears over a full-screen program
-like vim or htop. Settings ▸ Terminal ▸ *Sticky Command Header* turns it off —
+like vim or htop. Settings ▸ Terminal ▸ Scrollback ▸ *Sticky Command Header* turns it off —
 it covers the top row, which is occasionally the row you scrolled up to read.
 
 **Prompt marks on the scrollbar.** The terminal's scrollbar is a map of the
@@ -150,7 +150,7 @@ work as before. `Ctrl+Shift+↑` / `Ctrl+Shift+↓` (`⌘⇧↑` / `⌘⇧↓` o
 through both kinds in buffer order; past the last mark, next goes to the
 bottom. On a terminal's normal screen these keys belong to NexTerm, also where there
 are no marks (fish, ssh, WSL), so the shell does not get them; they can be
-given other keys in Settings ▸ Keyboard Shortcuts. A mark comes from the "a
+given other keys in Settings ▸ Workbench ▸ Keyboard Shortcuts. A mark comes from the "a
 prompt is here" signal (OSC 133 D) the shell integration prints in front of
 every prompt, the first one included: **cmd**, **PowerShell** (Windows
 PowerShell and pwsh), **zsh**, **bash** and **Git Bash** all send it, so every
@@ -187,7 +187,7 @@ Code's documentation the variable wins over `CLAUDE_CODE_NO_FLICKER` and its
 fullscreen renderer back in NexTerm's terminals. The trade: the classic
 renderer may flicker a little more in long streamed answers and has no mouse
 scrolling of its own, and in return the conversation scrolls with the wheel
-and the scrollbar and has its marks. Settings ▸ Terminal ▸ *Claude Code on
+and the scrollbar and has its marks. Settings ▸ Agents & Notifications ▸ Agents ▸ *Claude Code on
 the Normal Screen* (on by default) turns this off for terminals started or
 restarted afterwards; so does setting the variable yourself. Fullscreen
 Claude Code has no marks: with the setting off, background sessions (agent
@@ -219,7 +219,7 @@ Claude Code's screen, and *Clear Terminal*, after which the prompt you are at
 keeps its mark and every message mark goes. When Claude Code exits its marks
 stay. At most 500 of each kind per terminal, kept apart, so neither pushes the
 other out. A tab never shown has no marks for what it printed before it
-first appeared. Settings ▸ Terminal ▸ *Prompt Marks on Scrollbar* turns both
+first appeared. Settings ▸ Terminal ▸ Scrollback ▸ *Prompt Marks on Scrollbar* turns both
 kinds of marks off without changing the terminal's width; a click on the
 scrollbar is then the scrollbar's own everywhere, and the keys work either
 way. In Windows High Contrast prompt marks are drawn in the Highlight colour
@@ -318,7 +318,7 @@ any text the clipboard holds beside them. A path that cannot be written for
 the shell, such as one with a control character in its name, is left out,
 and the terminal says how many were left out, never which. A read-only
 terminal refuses the paste before the clipboard is read. Settings ▸
-Terminal ▸ *Paste Copied Files as Paths* is **on by default**. With it off,
+Terminal ▸ Clipboard ▸ *Paste Copied Files as Paths* is **on by default**. With it off,
 a paste is text, exactly as before.
 
 - **macOS and Windows.** NexTerm reads the file URLs on the macOS
@@ -369,7 +369,7 @@ need a person, and none has been made yet:
 - **H26** — the macOS app (WKWebView), a zsh terminal. Copy in Finder one
   file; then three at once, one with a space in its name and one with a
   Hangul name (`한글 파일.txt`); then a folder. Paste each with `⌘V`, with
-  *Edit ▸ Paste* and with a right-click (Settings ▸ Terminal ▸ *Right Click*
+  *Edit ▸ Paste* and with a right-click (Settings ▸ Terminal ▸ Keyboard & Mouse ▸ *Right Click*
   at *Copy or Paste*). Each gives the quoted paths on one line, the Hangul
   composed, nothing run and no multi-line question; into Claude Code or
   OpenCode it is one paste. If the right-click pastes the paths and `⌘V`
@@ -386,7 +386,7 @@ need a person, and none has been made yet:
 ## macOS text-editing keys
 
 On macOS the keys that move and delete in every text field work at a shell
-prompt too. Settings ▸ Terminal ▸ *macOS Text-Editing Keys* is **on by
+prompt too. Settings ▸ Terminal ▸ Keyboard & Mouse ▸ *macOS Text-Editing Keys* is **on by
 default**:
 
 | Key | Sent as | Does, in zsh, bash and fish |
@@ -419,7 +419,7 @@ no `⌘`, and `Ctrl+←` / `Ctrl+→` still move a word.
 
 ## Option as Meta
 
-On macOS, Settings ▸ Terminal ▸ *Use Option as Meta* makes `⌥` act as the
+On macOS, Settings ▸ Terminal ▸ Keyboard & Mouse ▸ *Use Option as Meta* makes `⌥` act as the
 Meta key: `⌥` and a key send `Esc` and that key, so `⌥B` and `⌥F` move a word
 in zsh and bash, `⌥D` deletes one, `⌥.` inserts the last argument, and Emacs
 gets its Meta. It is **off by default**, because it costs something: while it
@@ -447,7 +447,7 @@ Windows and Linux have no such setting: there `Alt` already acts as Meta.
 
 tmux, vim, Neovim and a shell over ssh can copy text to your clipboard by
 printing an OSC 52 sequence: the program cannot reach the clipboard of the
-machine you sit at, and the terminal can. Settings ▸ Terminal ▸ *Let Programs
+machine you sit at, and the terminal can. Settings ▸ Terminal ▸ Clipboard ▸ *Let Programs
 Set the Clipboard (OSC 52)* lets them. It is **off by default**, because
 anything that can print to a terminal could then set your clipboard — a file
 shown with `cat`, a log line, a server you ssh'd into — and your next paste

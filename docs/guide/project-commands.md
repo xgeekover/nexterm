@@ -81,7 +81,7 @@ opened for: while it is open, NexTerm's shortcuts and menu do nothing, and if
 that terminal closes, the dialog says so rather than picking another. A
 terminal asking for a password is never typed into.
 
-**Your own commands, everywhere.** Settings ▸ Terminal ▸ *User Commands* takes
+**Your own commands, everywhere.** Settings ▸ Automation ▸ User Commands takes
 the same JSON and lists them in the palette in every folder, marked *User*
 (a project's are marked *Project*). What is wrong with them is said under the
 field as you type.

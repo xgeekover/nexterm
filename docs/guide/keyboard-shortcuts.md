@@ -37,7 +37,7 @@ On Windows and Linux use `Ctrl` wherever `⌘` is listed, except split right:
 table out of the box — every row is rebindable.
 
 *About NexTerm* (the version and the update date) has no shortcut, and none
-can be set: it is not a row in Settings ▸ Keyboard Shortcuts. Open it from
+can be set: it is not a row in Settings ▸ Workbench ▸ Keyboard Shortcuts. Open it from
 Help ▸ About NexTerm (the ☰ menu on Windows and Linux; on macOS also NexTerm ▸
 About NexTerm), from *About NexTerm* in the command palette, or by clicking the
 version in the status bar; see
@@ -64,10 +64,10 @@ and an image alone as the empty paste that tells OpenCode to attach it. It does
 so inside Claude Code, OpenCode and vim as well, which never see the click.
 `Shift`+right-click passes the click on to the program instead — on macOS;
 elsewhere xterm keeps a Shift-click for selecting, so there it does nothing.
-On by default on Windows; Settings ▸ Terminal ▸ *Right Click* turns it on
+On by default on Windows; Settings ▸ Terminal ▸ Keyboard & Mouse ▸ *Right Click* turns it on
 (*Copy or Paste*) or off (*Default*) on any platform.
 
-**Changing a shortcut.** Settings ▸ Keyboard Shortcuts lists every command,
+**Changing a shortcut.** Settings ▸ Workbench ▸ Keyboard Shortcuts lists every command,
 records the chord you press, and unbinds or resets one per row. Conflicts are
 reported rather than resolved: two commands on one chord is called out, not
 silently decided by which came first. What you change follows through to the
@@ -115,7 +115,7 @@ VS Code makes the same trades with the same keys. Two of them do take something
 away on Windows and Linux, where `⌘` is `Ctrl`: **`Ctrl+B` will not reach tmux**
 (rebind tmux's prefix, or rebind the toggle) and **`Ctrl+F` no longer moves the
 cursor forward in readline** (the arrow keys still do). Both rows are rebindable
-in Settings ▸ Keyboard Shortcuts. On macOS nothing is given up — `⌘` never
+in Settings ▸ Workbench ▸ Keyboard Shortcuts. On macOS nothing is given up — `⌘` never
 reaches the pty. The tab keys `Ctrl+PageUp` / `Ctrl+PageDown` are the one
 trade on every platform, macOS included: they no longer reach vim as its
 tab-page keys. Everything else in the table above is left to the shell.
@@ -164,7 +164,7 @@ what it got.
   keeps the rest. The macOS text-editing keys leave such a program its own
   keys, as they leave one with modifyOtherKeys. `nexterm-cli send --keys`
   sends what the keyboard would.
-- **Turn it off** with Settings ▸ Terminal ▸ *Kitty Keyboard Protocol* (on
+- **Turn it off** with Settings ▸ Terminal ▸ Keyboard & Mouse ▸ *Kitty Keyboard Protocol* (on
   by default): the question goes unanswered again and keys are sent as
   before, at once, in every terminal. If one of the checks below goes wrong
   for you, this is the way back.

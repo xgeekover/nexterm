@@ -56,7 +56,7 @@ never sent.
   command offers a new split instead); an agent is not started or resumed
   in it, and a notice there says so; Send to Agent refuses it.
 - **A key of your own.** *Terminal: Toggle Read-Only* has no key out of the
-  box. Give it one in Settings ▸ Keyboard Shortcuts and that key works inside
+  box. Give it one in Settings ▸ Workbench ▸ Keyboard Shortcuts and that key works inside
   the read-only terminal too, so you can turn it off from the keyboard.
 - **Not saved.** Read-only lasts until you turn it off or NexTerm quits:
   after a restart every terminal is writable again, restored or not.
@@ -74,14 +74,14 @@ Cancel focused so a habitual Enter does not run it. Lines of only spaces do
 not count, and a paste that carries an escape sequence is always asked about;
 bracketed-paste markers are stripped from everything pasted, so a pasted
 `ESC[201~` cannot end the bracket early and run what follows. Settings ▸
-Terminal ▸ *Multi-Line Paste Warning*: Auto, Always or Never.
+Terminal ▸ Clipboard ▸ *Multi-Line Paste Warning*: Auto, Always or Never.
 
 **cmd's "Terminate batch job (Y/N)?" is answered for you.** OpenCode runs in
 cmd through `opencode.cmd`, so Ctrl+C out of it makes cmd ask that question,
 and a second Ctrl+C at it can end cmd itself. In a cmd terminal, after your
 Ctrl+C, NexTerm types `Y` for you — only for cmd's own question (its `^C` beside
 it, or its English or Korean wording), only one that appeared after the Ctrl+C,
-and only until you type something else. Settings ▸ Terminal turns it off.
+and only until you type something else. Settings ▸ Terminal ▸ Keyboard & Mouse ▸ *Answer cmd's "Terminate batch job (Y/N)?" with Y* turns it off.
 
 **What NexTerm types is not taken by a start-up question.** NexTerm types
 into some new terminals by itself: a new OpenCode or Claude Code terminal,

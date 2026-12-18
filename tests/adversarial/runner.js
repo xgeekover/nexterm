@@ -103,6 +103,8 @@ import './agent_resume_opencode.test.js';
 import './agent_resume_banner_mounted.test.js';
 import './confirm_dialog.test.js';
 import './settings_window.test.js';
+// The Settings tree (T-20261213-122228-9c68, P1): every buildItems row on exactly one of the 14 pages on both platforms, the ranked search finding what the old one found, the result list's and the tree's keys, Escape clearing the search, the focus trap's filter, the page kept for the session and never saved, matchingCommands in keybindings.js, the theme preview let go with its page (ST-*).
+import './settings_tree.test.js';
 import './activity_bar.test.js';
 import './workspace_names.test.js';
 import './startup_restore.test.js';

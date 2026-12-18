@@ -158,7 +158,7 @@ for its full time again. A toast never takes focus, so you keep typing in the
 terminal, and it sits beside the notices in that corner, never over them (in
 a window too narrow for that, just above them). A screen reader says a
 confirmation when it is next idle and an error at once. With *Reduce Motion*
-on (Settings ▸ Workbench, or the system setting), toasts appear and go without
+on (Settings ▸ Workbench ▸ Accessibility, or the system setting), toasts appear and go without
 fading.
 
 Four copies say they are done this way: Copy Path (a TERMINALS row's menu,
@@ -354,7 +354,7 @@ macOS keeps its traffic lights and the system menu bar.
 
 - Builds are made on Ubuntu 22.04: AppImage, `.deb` and `.rpm`.
 - The input method (IBus) may take `Ctrl+Shift+U`; give *Go to Latest Unread
-  Notification* another key in Settings ▸ Keyboard Shortcuts.
+  Notification* another key in Settings ▸ Workbench ▸ Keyboard Shortcuts.
 - Desktop notifications need a running notification service.
 - A lock marks a password prompt, as on macOS.
 - Files copied in a file manager paste as their paths only from the X11
@@ -445,11 +445,11 @@ and its completion entry are the exception: they come from the terminal's
 title, which NexTerm reads even before the terminal is first shown.
 
 **`Ctrl+Shift+U` does nothing (Linux).** IBus takes it. Bind *Go to Latest
-Unread Notification* to another key in Settings ▸ Keyboard Shortcuts.
+Unread Notification* to another key in Settings ▸ Workbench ▸ Keyboard Shortcuts.
 
 **tmux's `Ctrl+B`, or readline's `Ctrl+F`, does not reach the shell (Windows,
 Linux).** NexTerm uses them for the side bar and for find. Rebind either row in
-Settings ▸ Keyboard Shortcuts, or tmux's prefix.
+Settings ▸ Workbench ▸ Keyboard Shortcuts, or tmux's prefix.
 
 **`Ctrl+D` closed my shell instead of splitting (Windows, Linux).** `Ctrl+D` is
 the shell's end of input; split right is `Ctrl+Alt+D` there.
@@ -466,7 +466,7 @@ or remove the line; see [Safety nets](docs/guide/safety-nets.md#safety-nets).
 
 **A pasted command asked before it ran.** On purpose: a program that did not
 ask for bracketed paste — cmd never does — would run each line as it arrives.
-Settings ▸ Terminal ▸ *Multi-Line Paste Warning* sets when it asks.
+Settings ▸ Terminal ▸ Clipboard ▸ *Multi-Line Paste Warning* sets when it asks.
 
 **`nexterm-cli` says NexTerm is not running (exit 5).** The control setting is
 off, the terminal was started while it was off (restart that terminal), or
@@ -482,7 +482,7 @@ opened since NexTerm started.
 rewrites it. Prefix the command with `MSYS_NO_PATHCONV=1`.
 
 **Restored output shows something private.** Only strings shaped like
-credentials are hidden. Settings ▸ Terminal ▸ *Clear Saved Scrollback* deletes
+credentials are hidden. Settings ▸ Terminal ▸ Scrollback ▸ *Clear Saved Scrollback* deletes
 every saved file; turning *Restore Scrollback* off stops saving altogether.
 
 ## Develop

@@ -1394,7 +1394,7 @@ describe('Logged: the last 500 calls, never what they carried', () => {
 
 // ---- the settings, and the backend told them ---------------------------------------------
 
-describe('Settings ▸ Terminal ▸ Control', () => {
+describe('Settings ▸ Automation ▸ Control', () => {
   test('CD-31: the API on by default, typing and reading off, other terminals off — as the backend is told them', () => {
     const defaults = settings().settingsDefaults;
     assert.deepEqual(

@@ -1060,11 +1060,11 @@ class BrowserMockBridge {
     const fail = (code, message) => ({ ok: false, error: { code, message } });
     const settings = this.controlSettings;
     if (!raw) {
-      if (!settings.enabled) return fail('disabled', 'the control API is off (Settings \u25b8 Terminal \u25b8 Control)');
+      if (!settings.enabled) return fail('disabled', 'the control API is off (Settings \u25b8 Automation \u25b8 Control)');
       const typing = request?.cmd === 'send' || request?.cmd === 'read-screen'
         || (request?.cmd === 'new-split' && request?.args != null && Object.prototype.hasOwnProperty.call(request.args, 'command'));
       if (typing && !settings.type_and_read) {
-        return fail('disabled', 'typing into and reading terminals is off (Settings \u25b8 Terminal \u25b8 Control)');
+        return fail('disabled', 'typing into and reading terminals is off (Settings \u25b8 Automation \u25b8 Control)');
       }
     }
     if (this.controlWaiting.size >= MOCK_CONTROL_MAX_WAITING) {

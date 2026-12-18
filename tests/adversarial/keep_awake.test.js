@@ -659,7 +659,7 @@ describe('Keep-awake: the docs (AC21)', () => {
     assert.match(settings, /OpenCode terminals\s+and progress bars do not count/);
     assert.match(settings, /The display may still turn off and lock/);
     assert.match(settings, /\*Not available on this system\*/);
-    assert.match(section('### Coding agents'), /\| keep the computer from sleeping while Claude Code works \| Settings ▸ Terminal ▸ \*Keep the Computer Awake While an Agent Works\*/);
+    assert.match(section('### Coding agents'), /\| keep the computer from sleeping while Claude Code works \| Settings ▸ Agents & Notifications ▸ Agents ▸ \*Keep the Computer Awake While an Agent Works\*/);
     assert.match(section('### macOS'), /\*Keep the Computer Awake While an Agent Works\* runs `caffeinate -i`[\s\S]*`pmset -g assertions`/);
     assert.match(section('### Windows'), /\*Keep the Computer Awake While an Agent Works\* asks Windows itself[\s\S]*`SetThreadExecutionState`[\s\S]*`powercfg \/requests`/);
     const linux = section('### Linux');

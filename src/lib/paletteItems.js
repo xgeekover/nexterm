@@ -516,7 +516,7 @@ function projectCommandGroup(projectCommands, q, mode) {
   if (own && rows.length === 0 && !shownNote) {
     shownNote = q
       ? 'No project or user command matches.'
-      : `No commands yet. Put a folder's in ${COMMANDS_FILE} (Open Project Commands File makes one with an example), or your own in Settings ▸ Terminal ▸ User Commands.`;
+      : `No commands yet. Put a folder's in ${COMMANDS_FILE} (Open Project Commands File makes one with an example), or your own in Settings ▸ Automation ▸ User Commands.`;
   }
   if (rows.length === 0 && !shownNote) return null;
   return { label: 'project commands', items: rows, ...(shownNote ? { note: shownNote } : {}) };

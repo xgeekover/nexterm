@@ -103,10 +103,10 @@ impl Address {
 }
 
 /// What a caller sees when NEXTERM_CONTROL names nothing that answers.
-/// Turning the API off (Settings ▸ Terminal ▸ Control) closes the socket or
+/// Turning the API off (Settings ▸ Automation ▸ Control) closes the socket or
 /// pipe, so from here that looks exactly like NexTerm having quit.
 pub const NOT_RUNNING: &str =
-    "NexTerm is not running, or its control is turned off (Settings ▸ Terminal ▸ Control)";
+    "NexTerm is not running, or its control is turned off (Settings ▸ Automation ▸ Control)";
 
 const PIPE_PREFIX: &str = r"\\.\pipe\";
 const PIPE_NAME_PREFIX: &str = "nexterm-";
@@ -302,7 +302,7 @@ pub mod tests {
     fn nothing_answering_names_both_reasons() {
         // Turning the API off closes the listener (it never answers
         // `disabled`), so "not running" alone would mislead.
-        assert_eq!(NOT_RUNNING, "NexTerm is not running, or its control is turned off (Settings ▸ Terminal ▸ Control)");
+        assert_eq!(NOT_RUNNING, "NexTerm is not running, or its control is turned off (Settings ▸ Automation ▸ Control)");
         assert_eq!(Failure::unreachable(NOT_RUNNING).kind.exit_code(), 5);
     }
 

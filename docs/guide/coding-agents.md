@@ -9,7 +9,7 @@ in particular. Where to find each one:
 | --- | --- |
 | start one in a new terminal | type it, or right-click the empty part of a tab strip → *New opencode Terminal* / *New Claude Code Terminal* |
 | hear when it is done or needs you | [Notifications from programs](knowing-what-every-terminal-is-doing.md#notifications-from-programs) — each agent needs one setting turned on |
-| see that Claude Code needs your approval, an answer or a sign-in | Claude Code 2.1.295 or later reports it itself: Settings ▸ Terminal ▸ *Read Agent Status from the Program (OSC 7501)* (on by default) — see [Knowing what every terminal is doing](knowing-what-every-terminal-is-doing.md#knowing-what-every-terminal-is-doing) |
+| see that Claude Code needs your approval, an answer or a sign-in | Claude Code 2.1.295 or later reports it itself: Settings ▸ Agents & Notifications ▸ Notifications ▸ *Read Agent Status from the Program (OSC 7501)* (on by default) — see [Knowing what every terminal is doing](knowing-what-every-terminal-is-doing.md#knowing-what-every-terminal-is-doing) |
 | see what each one is doing | [The TERMINALS panel as a status board](knowing-what-every-terminal-is-doing.md#the-terminals-panel-as-a-status-board) |
 | type a newline in OpenCode or Claude Code | `Shift+Enter` — see [Keyboard shortcuts](keyboard-shortcuts.md#keyboard-shortcuts); in Claude Code not yet checked by hand |
 | point it at a file, a folder or the lines you selected | *Send to Agent* — see [Send a file or a selection to an agent](#send-a-file-or-a-selection-to-an-agent) |
@@ -18,7 +18,7 @@ in particular. Where to find each one:
 | select text inside Claude Code | just drag — see [Working in a terminal](working-in-a-terminal.md#working-in-a-terminal) |
 | paste an image (Windows) | `Alt+V` in Claude Code; a right-click in OpenCode — see [Keyboard shortcuts](keyboard-shortcuts.md#keyboard-shortcuts) |
 | have its hooks tell NexTerm things | [`nexterm-cli`](control-nexterm-from-a-terminal.md#control-nexterm-from-a-terminal) |
-| keep the computer from sleeping while Claude Code works | Settings ▸ Terminal ▸ *Keep the Computer Awake While an Agent Works* (off by default; never the display) — see [Settings](settings-and-themes.md#settings-and-themes) |
+| keep the computer from sleeping while Claude Code works | Settings ▸ Agents & Notifications ▸ Agents ▸ *Keep the Computer Awake While an Agent Works* (off by default; never the display) — see [Settings](settings-and-themes.md#settings-and-themes) |
 | pick its conversation up after a restart | *Resume* — see [Sessions](sessions-what-comes-back.md#sessions-what-comes-back) |
 | go back to any conversation run here | AGENT SESSIONS in the TERMINALS panel, or *Resume Agent Session…* in the palette — see [Agent sessions](sessions-what-comes-back.md#agent-sessions-every-conversation-run-here) |
 | try another direction without losing a Claude Code conversation | *Fork Conversation* in an AGENT SESSIONS row's menu or in the palette — a new conversation in a new terminal; see [Agent sessions](sessions-what-comes-back.md#agent-sessions-every-conversation-run-here) |
@@ -60,7 +60,7 @@ says what was typed and where.
 - **Where an item says why.** The Command Palette and the Explorer grey an
   item out and give the reason. Monaco's menu cannot say why an entry is
   off, so the editor's two entries are always there and say it in an error
-  toast. None of them has a key of its own; Settings ▸ Keyboard Shortcuts
+  toast. None of them has a key of its own; Settings ▸ Workbench ▸ Keyboard Shortcuts
   can give *Send Selection to Agent* and *Send File to Agent* one.
 
 What the agent makes of it is the agent's. Claude Code's documentation says

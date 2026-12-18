@@ -101,7 +101,7 @@ source tab, and both stay open side by side. There are three ways to open it:
   file. A click on the file in the Explorer still opens its text.
 
 There is no default shortcut. You can set a key for *Open Markdown Preview*
-in Settings ▸ Keyboard Shortcuts, and the palette then shows it. Opening it
+in Settings ▸ Workbench ▸ Keyboard Shortcuts, and the palette then shows it. Opening it
 again shows the preview that is already open.
 
 **What it draws.** GitHub-flavoured Markdown: headings, paragraphs, emphasis,
@@ -237,7 +237,7 @@ not possible or cannot be checked — a network drive, a USB stick, an item too
 big for the Recycle Bin, a drive whose Recycle Bin is turned off — nothing is
 deleted until a second question, *Delete Permanently?*, opens with Cancel
 focused. On Windows and Linux a link is removed as a link and what it points to
-stays; on macOS it goes to the Trash. Settings ▸ Files ▸ *Enable Trash* turns
+stays; on macOS it goes to the Trash. Settings ▸ Editor ▸ Files ▸ *Enable Trash* turns
 it off.
 
 **Reveal a file, or open a terminal there.** Right-click a row in the
@@ -252,7 +252,7 @@ it the keyboard. It starts there or not at all: when the shell cannot start in
 that folder, the Explorer says so instead of opening a terminal somewhere else.
 
 **Open a file or folder in an external editor.** Off by default: set
-*Settings ▸ Files ▸ External Editor* to a program and its arguments, for
+Settings ▸ Editor ▸ Files ▸ *External Editor* to a program and its arguments, for
 example `code` or `subl -w`, and the Explorer's menu gains *Open in External
 Editor* for files, folders and the space below the rows (the open folder
 itself). While the setting is empty, or only spaces, the item is not there, and

@@ -113,7 +113,7 @@ describe('Command palette: project commands, row by state', () => {
     const empty = own({ status: 'none', user: null });
     assert.equal(empty.length, 1);
     assert.deepEqual(empty[0].items, []);
-    assert.match(empty[0].note, /No commands yet\. Put a folder's in \.nexterm\/commands\.json \(Open Project Commands File makes one with an example\), or your own in Settings ▸ Terminal ▸ User Commands\./);
+    assert.match(empty[0].note, /No commands yet\. Put a folder's in \.nexterm\/commands\.json \(Open Project Commands File makes one with an example\), or your own in Settings ▸ Automation ▸ User Commands\./);
     assert.equal(own({ status: 'none', user: USER }, 'zzz')[0].note, 'No project or user command matches.');
     // No file rows, no built-in commands.
     assert.ok(!own(state(), '').some((g) => g.label === 'files' || g.label === 'commands'));

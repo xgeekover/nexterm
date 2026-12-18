@@ -3136,6 +3136,62 @@ the WebView2 runtime version. On a release build, with a terminal open:
 4. **V87-4 (the palette):** Run *About NexTerm* from the command palette: the
    same window opens.
 
+### V88 — the Settings tree and search (T-20261213-122228-9c68; [docs/guide/settings-and-themes.md](docs/guide/settings-and-themes.md) H37)
+
+The Settings window lost its single scrolling list. Its left column holds a
+search field over a tree of 5 categories and 14 pages, and the right side
+shows one page. Typing in the field swaps the tree for a ranked list of
+matching settings and shortcut commands, each with its *Category ▸ Page*,
+and picking one opens its page with the row marked for about 2 seconds
+(src/components/common/SettingsWindow.jsx, SettingsTree.jsx,
+SettingsSearch.jsx and settingsTree.js). Covered by the JS suites:
+settings_tree ST-01 to ST-15 (the tree and where every setting is, the
+ranking and the same matches as before, the keys of the list and of the
+tree, Escape, the store, the focus trap, the marked row and its fade under
+reduced motion) and render RN-269 to RN-277 (the tree, the combobox and
+its options, the marked row, as drawn). None of them clicks, types or moves
+the focus in WebView2, or listens with a screen reader. Checked only here.
+**Not performed yet.** Write down the Windows build, the WebView2 runtime
+version and the screen reader used. On a release build, with a terminal
+open:
+
+1. **V88-1 (opening):** Open Settings with the gear: the page is
+   *Terminal ▸ Appearance* and the field *Search settings* has the keyboard.
+2. **V88-2 (the tree with the mouse):** Click each category: it closes and
+   opens again, and the page on the right stays. Click a page in each
+   category: the right side shows that page alone, at its top, under its
+   *Category ▸ Page*.
+3. **V88-3 (the tree with the keyboard):** Tab from the field: the tree is
+   one stop, on the current page. Down and Up move through the pages and
+   categories shown, and a page opens as soon as they reach it; Home and End
+   go to the first and the last; Left on a page goes to its category, Left
+   again closes it, and Tab then stops on the category; Right opens it and
+   Right again steps to its first page; Enter and Space open a page, or open
+   and close a category. The keyboard stays in the tree throughout.
+4. **V88-4 (the result list):** Type `font`: the tree is gone and the
+   results are listed, each with its *Category ▸ Page*, the first selected.
+   Down on the last result selects the first, Up on the first the last.
+   Enter opens the selected result's page, empties the field and marks the
+   row for about 2 seconds, scrolled into view; a click on another result
+   does the same, and the field keeps the keyboard. Type `split pane
+   right`: the command's result says *Workbench ▸ Keyboard Shortcuts*, and
+   picking it opens that page with the command's row marked.
+5. **V88-5 (Reduce Motion):** Turn on Settings ▸ Workbench ▸ Accessibility ▸
+   *Reduce Motion* and pick a result: the row is marked and unmarked at
+   once, with no fade. Turn it off again, turn off *Animation effects* in
+   Windows Settings ▸ Accessibility ▸ Visual effects, and pick a result: the
+   same.
+6. **V88-6 (Escape):** Type something and press Escape: the field is empty,
+   the tree is back on the same page and the window stays open. Press Escape
+   again: the window closes, and the terminal you were in has the keyboard.
+7. **V88-7 (the screen reader):** With Narrator (and NVDA, if it is
+   installed), focus the field: it is read as a combo box named *Search
+   settings*. Type: the number found is read. Up and Down read each result's
+   title and its *Category ▸ Page*.
+8. **V88-8 (the page kept):** Open *Editor ▸ Files*, close the window and
+   open it again: *Editor ▸ Files*. Quit NexTerm and start it again:
+   *Terminal ▸ Appearance*.
+
 ## What the first run found
 
 Run on 2026-09-20 against the v0.5.4 portable build, Windows 10 Pro

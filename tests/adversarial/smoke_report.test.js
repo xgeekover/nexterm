@@ -273,7 +273,7 @@ describe('Smoke check: checkReport.js and smoke.js (T-20261207-212239-e15b)', ()
     // runControl's error leaves no timedOut and no control behind.
     const run = { scenario: 'S7', title: 'nexterm-cli set-status from a terminal, 200 times', terminals: [], error: 'the terminal never showed its prompt', repeat: 1 };
     expectOnly(goodReport({ runs: [run] }), 'run-error', ['S7 failed in the app', 'the terminal never showed its prompt']);
-    expectOnly(goodReport({ runs: [{ ...run, error: 'Settings ▸ Terminal ▸ Control is off: nothing would answer nexterm-cli' }] }), 'run-error', 'Control is off');
+    expectOnly(goodReport({ runs: [{ ...run, error: 'Settings ▸ Automation ▸ Control is off: nothing would answer nexterm-cli' }] }), 'run-error', 'Control is off');
   });
 
   test('SR-08: timedOut fails: control.js\'s summary never reached the screen', () => {

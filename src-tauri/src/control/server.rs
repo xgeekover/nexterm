@@ -331,7 +331,7 @@ pub(crate) async fn answer(shared: &Shared, line: &[u8], conn: &Conn) -> Vec<u8>
 async fn dispatch(shared: &Shared, request: protocol::Request, conn: &Conn) -> Result<Value, Failure> {
     let settings = *shared.settings.lock();
     if !settings.enabled {
-        return Err(Failure::new(Code::Disabled, "the control API is off (Settings \u{25b8} Terminal \u{25b8} Control)"));
+        return Err(Failure::new(Code::Disabled, "the control API is off (Settings \u{25b8} Automation \u{25b8} Control)"));
     }
     let now = Instant::now();
     let (session_id, cmd) = {
@@ -365,7 +365,7 @@ async fn dispatch(shared: &Shared, request: protocol::Request, conn: &Conn) -> R
         if cmd.needs_type_and_read(&request.args) && !settings.type_and_read {
             return Err(Failure::new(
                 Code::Disabled,
-                "typing into and reading terminals is off (Settings \u{25b8} Terminal \u{25b8} Control)",
+                "typing into and reading terminals is off (Settings \u{25b8} Automation \u{25b8} Control)",
             ));
         }
         match cmd {
