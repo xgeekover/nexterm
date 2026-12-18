@@ -5,12 +5,12 @@ import { isMac as hostIsMac, isWindows as hostIsWindows } from '../../lib/platfo
 import { displayChord } from '../../lib/chords.js';
 import {
   DEFAULT_RESOLVED,
-  configurableCommands,
   commandsOverTerminal,
   describeConflict,
   resolveKeybindings,
   findConflicts,
   keysFor,
+  matchingCommands,
   recordKeydown,
 } from '../../lib/keybindings.js';
 import { cn } from '../../lib/utils.js';
@@ -98,8 +98,10 @@ export function ChordRecorder({ title, refusal, refusalId, onKeyDown, onBlur }) 
  * `recordKeydown`).
  *
  * `notes` holds, per chord of this command, the conflicts it is part of.
+ * `target`: the Settings search opened this command, so the row is marked
+ * for a moment (`data-settings-target`, SettingsWindow.jsx).
  */
-function KeybindingRow({ command, keys, notes, onBind, onUnbind, onReset, isDefault, isMac }) {
+function KeybindingRow({ command, keys, notes, onBind, onUnbind, onReset, isDefault, isMac, target }) {
   const [recording, setRecording] = useState(false);
   const [refusal, setRefusal] = useState(null);
   const refusalId = useId();
@@ -128,7 +130,11 @@ function KeybindingRow({ command, keys, notes, onBind, onUnbind, onReset, isDefa
   };
 
   return (
-    <div className="py-1.5 border-b border-vsc-border/40 group">
+    <div
+      className={cn('py-1.5 border-b border-vsc-border/40 group', target && 'settings-target')}
+      data-keybinding-row={command.id}
+      data-settings-target={target ? '' : undefined}
+    >
       <div className="flex items-center gap-2">
         <span className="flex-1 min-w-0 truncate text-ui text-vsc-fg">{command.title}</span>
 
@@ -215,8 +221,11 @@ function KeybindingRow({ command, keys, notes, onBind, onUnbind, onReset, isDefa
  * Every row, the search, the conflicts and the note count only the chords in
  * force on `platform` (the host's unless a suite passes another): off macOS
  * the macOS-only ⌘1 of Go to Tab 1 is not shown, since it does nothing there.
+ *
+ * `target` is the id of a command the Settings search opened: its row is
+ * marked (`KeybindingRow`), and the window scrolls to it.
  */
-export function KeybindingSettings({ query = '', platform = HOST_PLATFORM }) {
+export function KeybindingSettings({ query = '', platform = HOST_PLATFORM, target = null }) {
   const { isMac, isWindows } = platform;
   const overrides = useSettingsStore((s) => s.keybindings);
   const setSetting = useSettingsStore((s) => s.setSetting);
@@ -241,17 +250,8 @@ export function KeybindingSettings({ query = '', platform = HOST_PLATFORM }) {
     return notes;
   }, [conflicts, isMac]);
 
-  const commands = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const all = configurableCommands();
-    if (!q) return all;
-    return all.filter(
-      (c) =>
-        c.title.toLowerCase().includes(q) ||
-        c.id.includes(q) ||
-        keysFor(c.id, bindings, { isMac }).some((k) => displayChord(k, { isMac }).toLowerCase().includes(q))
-    );
-  }, [query, bindings, isMac]);
+  // The same commands the Settings search lists (keybindings.js).
+  const commands = useMemo(() => matchingCommands(query, bindings, { isMac }), [query, bindings, isMac]);
 
   const update = (commandId, value) =>
     setSetting('keybindings', { ...overrides, [commandId]: value });
@@ -264,7 +264,7 @@ export function KeybindingSettings({ query = '', platform = HOST_PLATFORM }) {
 
   if (commands.length === 0) return null;
 
-  // No heading of its own: SettingsWindow already draws the section header,
+  // No heading of its own: SettingsWindow already draws the page's title,
   // and two "Keyboard Shortcuts" titles in a row read as a rendering bug.
   return (
     <div>
@@ -303,6 +303,7 @@ export function KeybindingSettings({ query = '', platform = HOST_PLATFORM }) {
           onBind={(key) => update(command.id, key)}
           onUnbind={() => update(command.id, null)}
           onReset={() => reset(command.id)}
+          target={command.id === target}
         />
       ))}
     </div>

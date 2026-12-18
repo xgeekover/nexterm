@@ -240,7 +240,7 @@ scenario(
   'the settings window offers Prompt Marks on Scrollbar, on and off',
   () => {
     reset();
-    useSettingsStore.setState({ isSettingsModalOpen: true });
+    useSettingsStore.setState({ isSettingsModalOpen: true, settingsPage: 'terminal.scrollback' });
   },
   (html) => {
     expectText(html, 'Prompt Marks on Scrollbar');
@@ -306,7 +306,7 @@ scenario('RN-08', 'the command palette, open', () => {
 
 scenario('RN-09', 'the settings window, open', () => {
   reset();
-  useSettingsStore.setState({ isSettingsModalOpen: true });
+  useSettingsStore.setState({ isSettingsModalOpen: true, settingsPage: 'terminal.appearance' });
 });
 
 scenario('RN-10', 'zoomed, so the status bar carries its chip', () => {
@@ -483,6 +483,19 @@ function buttonsIn(html) {
     title: visibleText(/\stitle="([^"]*)"/.exec(attrs)?.[1] ?? ''),
     label: /\saria-label="([^"]*)"/.exec(attrs)?.[1] ?? null,
   }));
+}
+
+/**
+ * The page the Settings window shows: its `<section data-settings-page>`,
+ * from the page's title to the end of its last row, or '' with none drawn.
+ * Each page is drawn alone, so "in order" and "last" stop at its end: the
+ * rows of the next page are not on the screen to come after it.
+ */
+function settingsPageHtml(html) {
+  const at = html.indexOf(' data-settings-page="');
+  if (at === -1) return '';
+  const end = html.indexOf('</section>', at);
+  return html.slice(html.lastIndexOf('<section', at), end === -1 ? undefined : end + '</section>'.length);
 }
 
 /** A failed expectation, worded as what went wrong on screen. */
@@ -1047,7 +1060,7 @@ scenario(
   'the settings window offers notifications from programs',
   () => {
     reset();
-    useSettingsStore.setState({ isSettingsModalOpen: true });
+    useSettingsStore.setState({ isSettingsModalOpen: true, settingsPage: 'agents.notifications' });
   },
   (html) => {
     expectText(html, 'Notifications from Programs');
@@ -1078,7 +1091,7 @@ for (const [id, value] of [
     `the settings window offers the right-click, with ${value} drawn as chosen`,
     () => {
       reset();
-      useSettingsStore.setState({ isSettingsModalOpen: true });
+      useSettingsStore.setState({ isSettingsModalOpen: true, settingsPage: 'terminal.input' });
       useSettingsStore.getState().setSetting('terminalRightClick', value);
     },
     (html) => {
@@ -1095,46 +1108,60 @@ for (const [id, value] of [
 
 scenario(
   'RN-67',
-  'the settings window offers the trash, the multi-line paste warning and the batch-job reply, at their defaults',
+  'the settings window offers the trash, the multi-line paste warning and the batch-job reply, at their defaults, each on its own page',
   () => {
     reset();
-    useSettingsStore.setState({ isSettingsModalOpen: true });
+    useSettingsStore.setState({ isSettingsModalOpen: true, settingsPage: 'editor.files' });
   },
   (html) => {
-    expectText(html, 'Files');
-    expectText(html, 'Enable Trash');
-    expectText(html, 'files.enableTrash');
-    expectText(html, 'Multi-Line Paste Warning');
-    expectText(html, 'terminal.integrated.enableMultiLinePasteWarning');
-    expectText(html, 'terminal.integrated.autoReplies');
-    expectText(html, 'Terminate batch job (Y/N)?');
-    const at = html.indexOf('terminal.integrated.enableMultiLinePasteWarning');
-    const select = /<select\b[^>]*>([\s\S]*?)<\/select>/.exec(html.slice(at))?.[1] ?? '';
+    // Three pages now, so three renders: the trash on Editor ▸ Files, the
+    // paste warning on Terminal ▸ Clipboard, the batch-job reply on
+    // Terminal ▸ Keyboard & Mouse. Each page is looked at alone.
+    let page = settingsPageHtml(html);
+    expectText(page, 'Editor ▸ Files');
+    expectText(page, 'Enable Trash');
+    expectText(page, 'files.enableTrash');
+    useSettingsStore.setState({ settingsPage: 'terminal.clipboard' });
+    page = settingsPageHtml(renderArranged());
+    expectText(page, 'Terminal ▸ Clipboard');
+    expectText(page, 'Multi-Line Paste Warning');
+    expectText(page, 'terminal.integrated.enableMultiLinePasteWarning');
+    const at = page.indexOf('terminal.integrated.enableMultiLinePasteWarning');
+    const select = /<select\b[^>]*>([\s\S]*?)<\/select>/.exec(page.slice(at))?.[1] ?? '';
     const options = [...select.matchAll(/<option\b([^>]*)>/g)].map(([, attrs]) => ({
       value: /\svalue="([^"]*)"/.exec(attrs)?.[1] ?? null,
       selected: /\sselected=""/.test(attrs),
     }));
     expectThat(options.map((o) => o.value).join() === 'auto,always,never', `it offers ${JSON.stringify(options)}`);
     expectThat(options.filter((o) => o.selected).map((o) => o.value).join() === 'auto', 'auto is drawn as chosen');
+    useSettingsStore.setState({ settingsPage: 'terminal.input' });
+    page = settingsPageHtml(renderArranged());
+    expectText(page, 'Terminal ▸ Keyboard & Mouse');
+    expectText(page, 'terminal.integrated.autoReplies');
+    expectText(page, 'Terminate batch job (Y/N)?');
   }
 );
 
 scenario(
   'RN-68',
-  'the settings window offers Restore Open Editors among the editor settings, on by default',
+  'the settings window offers Restore Open Editors on Editor ▸ Text Editor, after the minimap, on by default',
   () => {
     reset();
-    useSettingsStore.setState({ isSettingsModalOpen: true });
+    useSettingsStore.setState({ isSettingsModalOpen: true, settingsPage: 'editor.textEditor' });
   },
   (html) => {
-    expectText(html, 'Restore Open Editors');
-    const at = html.indexOf('workbench.editor.restoreOpenEditors');
-    expectThat(at !== -1, 'rendered without its setting key');
-    expectThat(
-      html.indexOf('editor.minimap.enabled') < at && at < html.indexOf('files.enableTrash'),
-      'it is not drawn with the editor settings'
-    );
-    const box = /<input\b[^>]*type="checkbox"[^>]*>/.exec(html.slice(at))?.[0] ?? '';
+    // It used to sit between the minimap and the Files section's trash on
+    // one long list; the trash is on Editor ▸ Files now, so "with the editor
+    // settings" is: on this page, after the minimap, before the page ends.
+    const page = settingsPageHtml(html);
+    expectText(page, 'Editor ▸ Text Editor');
+    expectText(page, 'Restore Open Editors');
+    const at = page.indexOf('workbench.editor.restoreOpenEditors');
+    expectThat(at !== -1, 'rendered without its setting key on Editor ▸ Text Editor');
+    const minimap = page.indexOf('editor.minimap.enabled');
+    expectThat(minimap !== -1 && minimap < at, 'it is not drawn after the minimap, with the editor settings');
+    expectThat(!page.includes('files.enableTrash'), 'the Files page is drawn on the Text Editor page');
+    const box = /<input\b[^>]*type="checkbox"[^>]*>/.exec(page.slice(at))?.[0] ?? '';
     expectThat(/\schecked=""/.test(box), `drawn unchecked: ${box}`);
   }
 );
@@ -1146,7 +1173,7 @@ scenario(
   'a keypress bound to two commands is reported, naming the one that runs',
   () => {
     reset();
-    useSettingsStore.setState({ isSettingsModalOpen: true });
+    useSettingsStore.setState({ isSettingsModalOpen: true, settingsPage: 'workbench.keyboardShortcuts' });
     // Open Folder's chord given to Open Recent too. Open Folder comes first in
     // the bindings, so it is the one the keypress runs — though Open Recent
     // is listed above it, and the banner used to say "whichever is listed
@@ -1180,7 +1207,7 @@ scenario(
   'Settings names every bound shortcut a focused terminal never sees, and only those',
   () => {
     reset();
-    useSettingsStore.setState({ isSettingsModalOpen: true });
+    useSettingsStore.setState({ isSettingsModalOpen: true, settingsPage: 'workbench.keyboardShortcuts' });
   },
   (html) => {
     // It said only the two side-bar toggles were claimed over a terminal,
@@ -2085,7 +2112,7 @@ scenario(
   'the settings window offers the terminal bell, the focused flash and progress bars, at their defaults',
   () => {
     reset();
-    useSettingsStore.setState({ isSettingsModalOpen: true });
+    useSettingsStore.setState({ isSettingsModalOpen: true, settingsPage: 'agents.notifications' });
   },
   (html) => {
     const rows = [
@@ -2093,14 +2120,19 @@ scenario(
       ['terminal.integrated.attentionFlashFocused', 'Flash the Terminal You Are In', false],
       ['terminal.integrated.progress', 'Progress Bars', true],
     ];
-    const notify = html.indexOf('terminal.integrated.programNotifications');
-    const next = html.indexOf('terminal.integrated.suggestions');
+    // With the notifications: after Notifications from Programs and before
+    // the end of Agents & Notifications ▸ Notifications. The old bound, the
+    // next section's first row (Suggestions), is on another page now.
+    const page = settingsPageHtml(html);
+    expectText(page, 'Agents & Notifications ▸ Notifications');
+    const notify = page.indexOf('terminal.integrated.programNotifications');
+    expectThat(notify !== -1, 'Notifications from Programs is not on the page');
     for (const [key, title, checked] of rows) {
-      expectText(html, title);
-      const at = html.indexOf(key);
-      expectThat(at !== -1, `rendered without ${key}`);
-      expectThat(notify < at && at < next, `${key} is not with the terminal's notifications`);
-      const box = /<input\b[^>]*type="checkbox"[^>]*>/.exec(html.slice(at))?.[0] ?? '';
+      expectText(page, title);
+      const at = page.indexOf(key);
+      expectThat(at !== -1, `rendered without ${key} on Agents & Notifications ▸ Notifications`);
+      expectThat(notify < at, `${key} is not with the terminal's notifications`);
+      const box = /<input\b[^>]*type="checkbox"[^>]*>/.exec(page.slice(at))?.[0] ?? '';
       expectThat(/\schecked=""/.test(box) === checked, `${title} is drawn ${checked ? 'unchecked' : 'checked'}: ${box}`);
     }
   }
@@ -2111,7 +2143,7 @@ scenario(
   'the same three rows draw what was chosen, each one turned from its default',
   () => {
     reset();
-    useSettingsStore.setState({ isSettingsModalOpen: true });
+    useSettingsStore.setState({ isSettingsModalOpen: true, settingsPage: 'agents.notifications' });
     // A row that drew its default whatever the value would pass RN-87; the
     // flash, off by default, would pass it with no value at all.
     useSettingsStore.getState().setSetting('terminalBellAttention', false);
@@ -2936,20 +2968,24 @@ function settingRow(html, key) {
 
 scenario(
   'RN-110',
-  'the settings window offers the five side bar rows after the progress bars, at their defaults, each saying what it does',
+  'the settings window offers the five side bar rows in order on Terminal ▸ Side Bar, at their defaults, each saying what it does',
   () => {
     reset();
-    useSettingsStore.setState({ isSettingsModalOpen: true });
+    useSettingsStore.setState({ isSettingsModalOpen: true, settingsPage: 'terminal.sideBar' });
   },
   (html) => {
-    const progress = html.indexOf('terminal.integrated.progress');
-    const next = html.indexOf('terminal.integrated.suggestions');
-    let last = progress;
+    // In order from the top of their own page to its end. They used to follow
+    // the progress bars, which are on Agents & Notifications ▸ Notifications now.
+    const page = settingsPageHtml(html);
+    expectText(page, 'Terminal ▸ Side Bar');
+    expectThat(!page.includes('terminal.integrated.progress'), 'the progress bars are drawn on the Side Bar page');
+    let last = page.indexOf('</h3>');
+    expectThat(last !== -1, 'the page has no title');
     for (const [key, title, checked] of BOARD_SETTINGS) {
-      expectText(html, title);
-      const row = settingRow(html, key);
-      expectThat(row, `rendered without ${key}`);
-      expectThat(last < row.at && row.at < next, `${key} is not in order after the progress bars`);
+      expectText(page, title);
+      const row = settingRow(page, key);
+      expectThat(row, `rendered without ${key} on Terminal ▸ Side Bar`);
+      expectThat(last < row.at, `${key} is not in order on the Side Bar page`);
       last = row.at;
       expectThat(/\schecked=""/.test(row.box) === checked, `${title} is drawn ${checked ? 'unchecked' : 'checked'}: ${row.box}`);
     }
@@ -2969,7 +3005,7 @@ scenario(
   'the five side bar rows draw what was chosen, each one turned from its default',
   () => {
     reset();
-    useSettingsStore.setState({ isSettingsModalOpen: true });
+    useSettingsStore.setState({ isSettingsModalOpen: true, settingsPage: 'terminal.sideBar' });
     for (const [, , checked, name] of BOARD_SETTINGS) useSettingsStore.getState().setSetting(name, !checked);
   },
   (html) => {
@@ -3531,7 +3567,7 @@ scenario(
   'the settings window offers Equal Splits and Hide the Tab Strip after Split Directory, off, saying what each does',
   () => {
     reset();
-    useSettingsStore.setState({ isSettingsModalOpen: true });
+    useSettingsStore.setState({ isSettingsModalOpen: true, settingsPage: 'terminal.shell' });
   },
   (html) => {
     const split = html.indexOf('terminal.integrated.splitCwd');
@@ -3583,7 +3619,7 @@ scenario(
   'Settings draws the theme gallery: a card per built-in theme, the chosen one pressed, Import and an empty notice',
   () => {
     reset();
-    useSettingsStore.setState({ isSettingsModalOpen: true });
+    useSettingsStore.setState({ isSettingsModalOpen: true, settingsPage: 'terminal.appearance' });
   },
   (html) => {
     const { TERMINAL_THEME_IDS } = TERMINAL_THEMES_MODULE;
@@ -3623,7 +3659,7 @@ scenario(
   'an imported theme: its own card, marked Imported with a delete button, pressed when chosen, and the pane frame in its background',
   () => {
     reset();
-    useSettingsStore.setState({ isSettingsModalOpen: true });
+    useSettingsStore.setState({ isSettingsModalOpen: true, settingsPage: 'terminal.appearance' });
     useSettingsStore.getState().setSetting('terminalCustomThemes', [mineTheme]);
     useSettingsStore.getState().setSetting('terminalTheme', 'custom:mine');
   },
@@ -3656,7 +3692,7 @@ scenario(
   },
   (html) => {
     expectThat(/background-color:#272822/.test(paneBodyTag(html, 'pane-1') ?? ''), `the frame is not the previewed theme's: ${paneBodyTag(html, 'pane-1')}`);
-    useSettingsStore.setState({ terminalThemePreview: null, isSettingsModalOpen: true });
+    useSettingsStore.setState({ terminalThemePreview: null, isSettingsModalOpen: true, settingsPage: 'terminal.appearance' });
     useSettingsStore.getState().setSetting('terminalTheme', 'custom:gone');
     const gone = renderArranged();
     expectThat(!/background-color/.test(paneBodyTag(gone, 'pane-1') ?? ''), 'a missing theme paints a background of its own');
@@ -4056,7 +4092,7 @@ scenario(
       'terminalUserCommands',
       JSON.stringify({ version: 1, commands: [{ name: 'Deploy', command: 'make deploy' }, { name: 'Oops', comand: 'x' }] })
     );
-    useSettingsStore.setState({ isSettingsModalOpen: true });
+    useSettingsStore.setState({ isSettingsModalOpen: true, settingsPage: 'automation.userCommands' });
   },
   (html) => {
     const at = html.indexOf('terminal.userCommands');
@@ -4205,7 +4241,7 @@ scenario(
   'Settings ▸ Terminal ▸ Restore Scrollback: on by default, saying what is kept, where, that secrets are masked and that off deletes — and Clear Saved Scrollback as a button',
   () => {
     reset();
-    useSettingsStore.setState({ isSettingsModalOpen: true });
+    useSettingsStore.setState({ isSettingsModalOpen: true, settingsPage: 'terminal.scrollback' });
   },
   (html) => {
     const row = settingRowAt(html, 'terminal.integrated.restoreScrollback');
@@ -4244,7 +4280,7 @@ scenario(
   () => {
     reset();
     useSettingsStore.getState().setSetting('terminalRestoreScrollback', false);
-    useSettingsStore.setState({ isSettingsModalOpen: true });
+    useSettingsStore.setState({ isSettingsModalOpen: true, settingsPage: 'terminal.scrollback' });
   },
   (html) => {
     const row = settingRowAt(html, 'terminal.integrated.restoreScrollback');
@@ -4259,23 +4295,27 @@ scenario(
 
 scenario(
   'RN-183',
-  'Settings ▸ Terminal ▸ Control: under its heading, the API on and typing and other terminals off by default, each saying what it opens and that only terminals NexTerm started reach it',
+  'Settings ▸ Automation ▸ Control: a page of its own, no subsection heading, the API on and typing and other terminals off by default, each saying what it opens and that only terminals NexTerm started reach it',
   () => {
     reset();
-    useSettingsStore.setState({ isSettingsModalOpen: true });
+    useSettingsStore.setState({ isSettingsModalOpen: true, settingsPage: 'automation.control' });
   },
   (html) => {
-    const headings = [...html.matchAll(/data-settings-subsection="Control"/g)];
-    expectThat(headings.length === 1, `the Control heading is drawn ${headings.length} times`);
-    expectText(html, 'Terminal ▸ Control');
+    // The three rows were a subsection of the long Terminal list, under an
+    // <h4> "Terminal ▸ Control". They are a page now, Automation ▸ Control
+    // (F13): the page's title is the heading, and the subsection's is gone.
+    const page = settingsPageHtml(html);
+    const headings = [...html.matchAll(/data-settings-subsection=/g)];
+    expectThat(headings.length === 0, `a subsection heading is drawn ${headings.length} times`);
+    expectThat(!/<h4\b/.test(page), 'the page draws a heading of its own over its rows');
+    const title = /<h3\b[^>]*>([\s\S]*?)<\/h3>/.exec(page)?.[1];
+    expectThat(visibleText(title ?? '') === 'Automation ▸ Control', `the page is titled ${JSON.stringify(visibleText(title ?? ''))}`);
     const keys = ['terminal.control.enabled', 'terminal.control.typeAndRead', 'terminal.control.otherTerminals'];
-    const at = keys.map((k) => html.indexOf(k));
+    const at = keys.map((k) => page.indexOf(k));
     expectThat(at.every((i, n) => i !== -1 && (n === 0 || i > at[n - 1])), `the three rows are not drawn in order: ${at}`);
-    expectThat(html.indexOf('data-settings-subsection="Control"') < at[0], 'the heading is not above the rows');
-    // Last in the Terminal section: no other row is drawn under its heading.
-    const under = html.slice(html.indexOf('data-settings-subsection="Control"'), html.indexOf('data-section="workbench"'));
-    const keysUnder = [...under.matchAll(/font-mono text-ui-sm text-vsc-muted">([^<]+)</g)].map((m) => m[1]);
-    expectThat(JSON.stringify(keysUnder) === JSON.stringify(keys), `rows under the Control heading: ${keysUnder.join(', ')}`);
+    // The page holds these three rows and no other.
+    const keysOnPage = [...page.matchAll(/font-mono text-ui-sm text-vsc-muted">([^<]+)</g)].map((m) => m[1]);
+    expectThat(JSON.stringify(keysOnPage) === JSON.stringify(keys), `rows on Automation ▸ Control: ${keysOnPage.join(', ')}`);
     const [api, typing, others] = keys.map((k) => settingRowAt(html, k));
     expectThat(rowChecked(api), 'the API is not on by default');
     expectThat(!rowChecked(typing), 'typing and reading is on by default');
@@ -5028,7 +5068,7 @@ scenario(
   'the settings window offers Notify When an Agent Is Done as a number, 10 by default, right after Notify After (AC13)',
   () => {
     reset();
-    useSettingsStore.setState({ isSettingsModalOpen: true });
+    useSettingsStore.setState({ isSettingsModalOpen: true, settingsPage: 'agents.notifications' });
   },
   (html) => {
     const after = html.indexOf('terminal.integrated.notifyAfterSeconds');
@@ -7380,7 +7420,7 @@ scenario(
   'the settings window offers Read Agent Status from the Program (OSC 7501) as a checkbox, on by default, right after Notifications from Programs (bundle 6, B1, F9)',
   () => {
     reset();
-    useSettingsStore.setState({ isSettingsModalOpen: true });
+    useSettingsStore.setState({ isSettingsModalOpen: true, settingsPage: 'agents.notifications' });
   },
   (html) => {
     const keys = [...html.matchAll(/font-mono text-ui-sm text-vsc-muted">([^<]+)</g)].map((m) => m[1]);
@@ -7487,6 +7527,373 @@ scenario(
   }
 );
 __setBuildInfo(null);
+
+// ---- The Settings tree, its search and the row a result marks (T-20261213-122228-9c68) ----
+//
+// The window shows one page at a time (settingsTree.js): a tree of 5
+// categories and 14 pages on the left, or the ranked results while something
+// is typed, and the chosen page on the right.
+const { SETTINGS_TREE, SETTINGS_PAGES, KEYBOARD_SHORTCUTS_PAGE, RESULT_LIMIT, contextLabel, pageOf } = await import(
+  '../../src/components/common/settingsTree.js'
+);
+const { buildItems } = await import('../../src/components/common/SettingsWindow.jsx');
+/** The window's rows on this platform (the two macOS-only ones only on macOS). */
+const SETTINGS_ITEMS = buildItems('', [], '', null);
+
+/** The rows `pageId` should draw with the store as it is: its declared rows this platform has and shows, in their order. */
+function declaredRows(pageId) {
+  const byId = new Map(SETTINGS_ITEMS.map((item) => [item.id, item]));
+  const values = useSettingsStore.getState();
+  return SETTINGS_PAGES.find((page) => page.id === pageId)
+    .items.map((id) => byId.get(id))
+    .filter((item) => item && item.visibleWhen?.(values) !== false);
+}
+
+/**
+ * The Settings window's left column, from its search field to the page: the
+ * tree, or the results while something is typed. The Explorer draws a tree
+ * of its own, so the window's is looked for here alone.
+ */
+function settingsLeftHtml(html) {
+  const field = html.indexOf(' data-settings-search=""');
+  const page = html.indexOf(' data-settings-page="');
+  if (field === -1 || page === -1) return '';
+  return html.slice(html.lastIndexOf('<input', field), html.lastIndexOf('<section', page));
+}
+
+/** The setting keys drawn under the row titles, in order. */
+const settingKeysIn = (markup) => [...markup.matchAll(/<div class="font-mono text-ui-sm text-vsc-muted">([^<]*)<\/div>/g)].map((m) => m[1]);
+
+/** Every tree item, top to bottom, with what a screen reader is told about it. */
+const treeItemsIn = (html) =>
+  openingTagsIn(html)
+    .filter((tag) => /\srole="treeitem"/.test(tag))
+    .map((tag) => ({
+      node: attrOf(tag, 'data-settings-node'),
+      level: attrOf(tag, 'aria-level'),
+      tabindex: attrOf(tag, 'tabindex'),
+      selected: attrOf(tag, 'aria-selected'),
+    }));
+
+/** The result list's options as drawn: the option's tag, id, selection, the result it opens, its title and its 'Category ▸ Page' line. */
+const resultOptionsIn = (html) =>
+  [...html.matchAll(/<div\b([^>]*\srole="option"[^>]*)><div\b[^>]*>([\s\S]*?)<\/div><div\b[^>]*\sdata-settings-result-context=""[^>]*>([\s\S]*?)<\/div><\/div>/g)].map(
+    ([, attrs, title, context]) => {
+      const tag = `<div${attrs}>`;
+      return {
+        tag,
+        id: attrOf(tag, 'id'),
+        selected: attrOf(tag, 'aria-selected'),
+        result: attrOf(tag, 'data-settings-result'),
+        // The title is drawn in parts, the matched ones stronger.
+        title: visibleText(title).replace(/\n/g, ''),
+        context: visibleText(context).trim(),
+      };
+    }
+  );
+
+/** The Settings search field's tag, the status line's words, and the "N more" line's, as drawn. */
+const settingsSearchIn = (html) => {
+  const left = settingsLeftHtml(html);
+  return {
+    field: tagWith(left, 'data-settings-search') ?? '',
+    status: visibleText(/<p\b[^>]*\srole="status"[^>]*>([\s\S]*?)<\/p>/.exec(left)?.[1] ?? '').trim() || null,
+    more: visibleText(/<p\b[^>]*\sdata-settings-more=""[^>]*>([\s\S]*?)<\/p>/.exec(left)?.[1] ?? '').trim() || null,
+  };
+};
+
+/** What an option for `result` ('kind:id') should read: the row's or the command's title, and where it is. */
+function expectedOption(result) {
+  const [kind, id] = result.split(':');
+  if (kind === 'shortcut') return { title: COMMANDS[id]?.title, context: contextLabel(KEYBOARD_SHORTCUTS_PAGE) };
+  return { title: SETTINGS_ITEMS.find((item) => item.id === id)?.title, context: contextLabel(pageOf(id)) };
+}
+
+/** Every element carrying the mark a picked result leaves: `data-settings-target`, or the class. */
+const markedIn = (html) =>
+  openingTagsIn(html).filter((tag) => /\sdata-settings-target=/.test(tag) || classOf(tag).split(/\s+/).includes('settings-target'));
+
+scenario(
+  'RN-269',
+  'Settings, every page in turn with nothing typed: a tree of 5 categories and 14 pages, one Tab stop and the selection on that page, and exactly its rows in their declared order (AC2)',
+  () => {
+    reset();
+    useSettingsStore.setState({ isSettingsModalOpen: true });
+  },
+  () => {
+    const order = SETTINGS_TREE.flatMap((category) => [category.id, ...category.pages.map((page) => page.id)]);
+    const drawnSomewhere = [];
+    for (const { id: pageId } of SETTINGS_PAGES) {
+      useSettingsStore.setState({ settingsPage: pageId, settingsSearchQuery: '' });
+      const html = renderArranged();
+      const left = settingsLeftHtml(html);
+      const on = `on ${pageId}`;
+      const trees = (left.match(/\srole="tree"/g) ?? []).length;
+      expectThat(trees === 1 && /\srole="tree"[^>]*\saria-label="Settings pages"/.test(left), `${on}: the Settings tree is drawn ${trees} times`);
+      expectThat(!/\srole="(?:listbox|option|status)"/.test(left), `${on}: a result list is drawn with nothing typed`);
+      expectThat(attrOf(tagWith(left, 'data-settings-search'), 'aria-expanded') === 'false', `${on}: the empty search field says it is expanded`);
+
+      const items = treeItemsIn(left);
+      const level1 = items.filter((item) => item.level === '1').length;
+      const level2 = items.filter((item) => item.level === '2').length;
+      expectThat(level1 === 5 && level2 === 14 && items.length === 19, `${on}: ${level1} categories and ${level2} pages, of ${items.length} tree items`);
+      expectThat(JSON.stringify(items.map((item) => item.node)) === JSON.stringify(order), `${on}: the tree reads ${items.map((item) => item.node).join(', ')}`);
+      const stops = items.filter((item) => item.tabindex === '0').map((item) => item.node);
+      expectThat(JSON.stringify(stops) === JSON.stringify([pageId]), `${on}: the tree's Tab stops are ${JSON.stringify(stops)}`);
+      expectThat(items.every((item) => item.tabindex === '0' || item.tabindex === '-1'), `${on}: a tree item is out of the roving order`);
+      const selected = items.filter((item) => item.selected === 'true').map((item) => item.node);
+      expectThat(JSON.stringify(selected) === JSON.stringify([pageId]), `${on}: aria-selected="true" is on ${JSON.stringify(selected)}`);
+
+      const page = settingsPageHtml(html);
+      expectThat(attrOf(openingTag(page), 'data-settings-page') === pageId, `${on}: the page drawn is ${attrOf(openingTag(page), 'data-settings-page')}`);
+      const title = visibleText(/<h3\b[^>]*>([\s\S]*?)<\/h3>/.exec(page)?.[1] ?? '');
+      expectThat(title === contextLabel(pageId), `${on}: the page is titled ${JSON.stringify(title)}`);
+      const rows = attrValues(page, 'data-setting-row');
+      if (pageId === KEYBOARD_SHORTCUTS_PAGE) {
+        // Drawn by KeybindingSettings, every configurable command, nothing filtered.
+        expectThat(rows.length === 0, `${on}: setting rows ${rows.join(', ')}`);
+        const commands = attrValues(page, 'data-keybinding-row');
+        const all = configurableCommands().map((command) => command.id);
+        expectThat(JSON.stringify(commands) === JSON.stringify(all), `${on}: ${commands.length} of ${all.length} shortcuts drawn, or not in order`);
+        continue;
+      }
+      const want = declaredRows(pageId);
+      expectThat(want.length > 0, `setup: ${pageId} declares no row this platform draws`);
+      expectThat(JSON.stringify(rows) === JSON.stringify(want.map((item) => item.id)), `${on}: draws ${rows.join(', ')}; declared ${want.map((item) => item.id).join(', ')}`);
+      const keys = settingKeysIn(page);
+      const wantKeys = want.map((item) => item.settingKey).filter(Boolean);
+      expectThat(JSON.stringify(keys) === JSON.stringify(wantKeys), `${on}: setting keys ${keys.join(', ')}; declared ${wantKeys.join(', ')}`);
+      expectThat((page.match(/<div class="py-3 px-1/g) ?? []).length === want.length, `${on}: a row's markup does not start with its class`);
+      expectThat(attrValues(page, 'data-keybinding-row').length === 0, `${on}: shortcut rows on a page of settings`);
+      drawnSomewhere.push(...rows);
+    }
+    // Together the pages draw every row of the window once (Custom Directory
+    // is hidden: nothing here chose a custom start directory).
+    const shown = SETTINGS_ITEMS.filter((item) => item.visibleWhen?.(useSettingsStore.getState()) !== false).map((item) => item.id);
+    expectThat(
+      JSON.stringify([...drawnSomewhere].sort()) === JSON.stringify([...shown].sort()),
+      `the pages together draw ${drawnSomewhere.length} rows; the window has ${shown.length}`
+    );
+  }
+);
+
+scenario(
+  'RN-270',
+  'the theme gallery is drawn on Terminal ▸ Appearance and on no other page, so leaving that page takes it, and its preview, away (AC15)',
+  () => {
+    reset();
+    useSettingsStore.setState({ isSettingsModalOpen: true });
+  },
+  () => {
+    const { TERMINAL_THEME_IDS } = TERMINAL_THEMES_MODULE;
+    for (const { id: pageId } of SETTINGS_PAGES) {
+      useSettingsStore.setState({ settingsPage: pageId });
+      const html = renderArranged();
+      const cards = attrValues(html, 'data-theme-card').length;
+      const group = /<div\b[^>]*role="radiogroup"[^>]*aria-label="Terminal color themes"/.test(html);
+      if (pageId === 'terminal.appearance') {
+        expectThat(cards === TERMINAL_THEME_IDS.length && group, `Terminal ▸ Appearance draws ${cards} theme cards, radio group ${group}`);
+        expectThat(attrValues(settingsPageHtml(html), 'data-theme-card').length === cards, 'the gallery is not on the page');
+      } else {
+        expectThat(cards === 0 && !group, `${pageId} draws the theme gallery (${cards} cards)`);
+      }
+    }
+  }
+);
+
+scenario(
+  'RN-271',
+  'Settings with "font" typed: the results instead of the tree, a combobox pointing at its listbox and first option, each option its title and Category ▸ Page, a count, and the page on the right as it was (AC3)',
+  () => {
+    reset();
+    useSettingsStore.setState({ isSettingsModalOpen: true, settingsPage: 'editor.textEditor', settingsSearchQuery: 'font' });
+  },
+  (html) => {
+    const left = settingsLeftHtml(html);
+    expectThat(left && !/\srole="tree"/.test(left) && !/\srole="treeitem"/.test(left), 'the tree is drawn while searching');
+    expectThat(!/aria-label="Settings pages"/.test(html), 'the Settings tree is drawn while searching');
+    const { field, status, more } = settingsSearchIn(html);
+    expectThat(attrOf(field, 'role') === 'combobox', `the field is not a combobox: ${field}`);
+    expectThat(attrOf(field, 'value') === 'font', `the field holds ${attrOf(field, 'value')}`);
+    expectThat(attrOf(field, 'aria-expanded') === 'true', `aria-expanded is ${attrOf(field, 'aria-expanded')}`);
+    const listbox = /<div\b[^>]*\srole="listbox"[^>]*>/.exec(left)?.[0] ?? '';
+    expectThat(listbox && attrOf(field, 'aria-controls') === attrOf(listbox, 'id'), `aria-controls ${attrOf(field, 'aria-controls')} is not the listbox ${attrOf(listbox, 'id')}`);
+
+    const options = resultOptionsIn(left);
+    const count = (left.match(/\srole="option"/g) ?? []).length;
+    expectThat(options.length > 1 && options.length === count, `setup: ${options.length} options read of ${count} drawn`);
+    expectThat(attrOf(field, 'aria-activedescendant') === options[0].id, `aria-activedescendant ${attrOf(field, 'aria-activedescendant')} is not the first option ${options[0].id}`);
+    expectThat(new Set(options.map((o) => o.id)).size === options.length, 'two options share an id');
+    expectThat(
+      JSON.stringify(options.map((o) => o.selected)) === JSON.stringify(options.map((_, i) => String(i === 0))),
+      `aria-selected: ${options.map((o) => o.selected).join(', ')}`
+    );
+    for (const option of options) {
+      const want = expectedOption(option.result);
+      expectThat(want.title && option.title === want.title, `${option.result} reads ${JSON.stringify(option.title)}, not ${JSON.stringify(want.title)}`);
+      expectThat(option.context === want.context && /^.+ ▸ .+$/.test(option.context), `${option.result} says it is on ${JSON.stringify(option.context)}, not ${JSON.stringify(want.context)}`);
+    }
+    expectThat(options.some((o) => o.result === 'setting:editorFontSize'), 'Editor Font Size is not found by "font"');
+    expectThat(status === `${options.length} results` && more === null, `the count reads ${JSON.stringify(status)}, more ${JSON.stringify(more)}`);
+
+    // The page on the right is not filtered: rows "font" does not find are still there.
+    const page = settingsPageHtml(html);
+    expectThat(attrOf(openingTag(page), 'data-settings-page') === 'editor.textEditor', 'the page changed while typing');
+    const rows = attrValues(page, 'data-setting-row');
+    const want = declaredRows('editor.textEditor').map((item) => item.id);
+    expectThat(JSON.stringify(rows) === JSON.stringify(want), `the page draws ${rows.join(', ')}`);
+    const found = new Set(options.map((o) => o.result));
+    expectThat(want.some((id) => !found.has(`setting:${id}`)), 'setup: every row of the page was found, so the page being unfiltered is not shown');
+  }
+);
+
+scenario(
+  'RN-272',
+  'Settings with a shortcut\'s title typed: an option for the command, on Workbench ▸ Keyboard Shortcuts (AC3)',
+  () => {
+    reset();
+    useSettingsStore.setState({ isSettingsModalOpen: true, settingsPage: 'terminal.appearance', settingsSearchQuery: 'open recent' });
+  },
+  (html) => {
+    expectThat(configurableCommands().some((command) => command.id === 'open-recent'), 'setup: Open Recent is not a configurable command');
+    const options = resultOptionsIn(settingsLeftHtml(html));
+    const option = options.find((o) => o.result === 'shortcut:open-recent');
+    expectThat(option, `no option for the Open Recent shortcut among ${options.map((o) => o.result).join(', ')}`);
+    expectThat(option.title === COMMANDS['open-recent'].title, `it reads ${JSON.stringify(option.title)}`);
+    expectThat(option.context === 'Workbench ▸ Keyboard Shortcuts', `it says it is on ${JSON.stringify(option.context)}`);
+    expectThat(attrOf(settingsSearchIn(html).field, 'aria-activedescendant') === options[0].id, 'the first option is not the active one');
+  }
+);
+
+scenario(
+  'RN-273',
+  'Settings with nothing found: "No settings match", the combobox closed, no options, no tree, and the page still drawn (AC3)',
+  () => {
+    reset();
+    useSettingsStore.setState({ isSettingsModalOpen: true, settingsPage: 'terminal.scrollback', settingsSearchQuery: 'qzxjvqzxj' });
+  },
+  (html) => {
+    const { field, status, more } = settingsSearchIn(html);
+    expectThat(status === 'No settings match', `the status line reads ${JSON.stringify(status)}`);
+    expectThat(more === null, `a "more" line: ${more}`);
+    expectThat(attrOf(field, 'aria-expanded') === 'false', `aria-expanded is ${attrOf(field, 'aria-expanded')}`);
+    expectThat(attrOf(field, 'aria-activedescendant') === null, `an active option with no options: ${attrOf(field, 'aria-activedescendant')}`);
+    const left = settingsLeftHtml(html);
+    expectThat(left && !/\srole="(?:option|listbox)"/.test(left), 'options drawn for a query nothing matches');
+    expectThat(!/\srole="tree"/.test(left) && !/aria-label="Settings pages"/.test(html), 'the tree is drawn while searching');
+    expectThat(attrValues(settingsPageHtml(html), 'data-setting-row').includes('terminalRestoreScrollback'), 'the page on the right went away');
+  }
+);
+
+scenario(
+  'RN-274',
+  'Settings with more than 50 found: 50 options, the count of all, and "N more · keep typing" (AC3)',
+  () => {
+    reset();
+    useSettingsStore.setState({ isSettingsModalOpen: true, settingsPage: 'workbench.accessibility', settingsSearchQuery: 'e' });
+  },
+  (html) => {
+    const left = settingsLeftHtml(html);
+    const options = resultOptionsIn(left);
+    const { status, more } = settingsSearchIn(html);
+    const total = Number(/^(\d+) results$/.exec(status ?? '')?.[1]);
+    expectThat(RESULT_LIMIT === 50, `setup: the limit is ${RESULT_LIMIT}`);
+    expectThat(total > 50, `setup: "e" finds ${status}, not more than 50`);
+    expectThat(options.length === 50 && (left.match(/\srole="option"/g) ?? []).length === 50, `${options.length} options drawn`);
+    expectThat(more === `${total - 50} more · keep typing`, `the more line reads ${JSON.stringify(more)}`);
+    expectThat(options.filter((o) => o.selected === 'true').length === 1 && options[0].selected === 'true', 'not only the first option is selected');
+    expectThat(JSON.stringify(attrValues(settingsPageHtml(html), 'data-setting-row')) === '["reducedMotion"]', 'the page on the right is not Accessibility, whole');
+  }
+);
+
+scenario(
+  'RN-275',
+  'a setting a result opened: its row alone carries data-settings-target and the mark, and the row helpers still find every row; with no mark, or one for another page, none does (AC9)',
+  () => {
+    reset();
+    useSettingsStore.setState({
+      isSettingsModalOpen: true,
+      settingsPage: 'terminal.shell',
+      settingsHighlight: { kind: 'setting', id: 'terminalSplitCwd' },
+    });
+  },
+  (html) => {
+    const marked = markedIn(html);
+    expectThat(marked.length === 1, `${marked.length} elements marked: ${marked.join(' ')}`);
+    const [tag] = marked;
+    expectThat(attrOf(tag, 'data-setting-row') === 'terminalSplitCwd', `the mark is on ${tag}`);
+    expectThat(/\sdata-settings-target=""/.test(tag) && classOf(tag).split(/\s+/).includes('settings-target'), `the row lacks the attribute or the class: ${tag}`);
+    // settingRowAt and SW-15 find a row by how its markup starts: the class first.
+    const row = settingRowAt(html, 'terminal.integrated.splitCwd');
+    expectThat(row.startsWith('<div class="py-3 px-1') && openingTag(row) === tag, `settingRowAt found ${openingTag(row)}`);
+    const page = settingsPageHtml(html);
+    expectThat((page.match(/<div class="py-3 px-1/g) ?? []).length === declaredRows('terminal.shell').length, 'a row is not found by the start of its markup');
+
+    useSettingsStore.setState({ settingsHighlight: null });
+    const none = markedIn(renderArranged());
+    expectThat(none.length === 0, `marked with no result opened: ${none.join(' ')}`);
+    useSettingsStore.setState({ settingsHighlight: { kind: 'setting', id: 'terminalFontSize' } });
+    const elsewhere = markedIn(renderArranged());
+    expectThat(elsewhere.length === 0, `a mark for a row on another page lands here: ${elsewhere.join(' ')}`);
+  }
+);
+
+scenario(
+  'RN-276',
+  'a shortcut a result opened, on Workbench ▸ Keyboard Shortcuts: its row alone carries data-settings-target and the mark; SW-15\'s split still finds every row; with no mark none does (AC9)',
+  () => {
+    reset();
+    useSettingsStore.setState({
+      isSettingsModalOpen: true,
+      settingsPage: KEYBOARD_SHORTCUTS_PAGE,
+      settingsHighlight: { kind: 'shortcut', id: 'open-recent' },
+    });
+  },
+  (html) => {
+    const marked = markedIn(html);
+    expectThat(marked.length === 1, `${marked.length} elements marked: ${marked.join(' ')}`);
+    const [tag] = marked;
+    expectThat(attrOf(tag, 'data-keybinding-row') === 'open-recent', `the mark is on ${tag}`);
+    expectThat(/\sdata-settings-target=""/.test(tag) && classOf(tag).split(/\s+/).includes('settings-target'), `the row lacks the attribute or the class: ${tag}`);
+    const rows = html.split(/(?=<div class="py-1\.5 border-b)/).slice(1);
+    expectThat(rows.length === configurableCommands().length, `SW-15's split finds ${rows.length} rows of ${configurableCommands().length}`);
+    const target = rows.filter((row) => /\sdata-settings-target=""/.test(openingTag(row)));
+    expectThat(target.length === 1 && attrOf(openingTag(target[0]), 'data-keybinding-row') === 'open-recent', 'SW-15\'s split does not find the marked row');
+
+    useSettingsStore.setState({ settingsHighlight: null });
+    const none = markedIn(renderArranged());
+    expectThat(none.length === 0, `marked with no result opened: ${none.join(' ')}`);
+    // A setting's mark with a command's id is not a command's.
+    useSettingsStore.setState({ settingsHighlight: { kind: 'setting', id: 'open-recent' } });
+    const wrongKind = markedIn(renderArranged());
+    expectThat(wrongKind.length === 0, `a setting mark lands on a shortcut row: ${wrongKind.join(' ')}`);
+  }
+);
+
+scenario(
+  'RN-277',
+  'Terminal ▸ Shell & Splits with a custom start directory draws Custom Directory directly after Default Directory, and without one not at all (AC14)',
+  () => {
+    reset();
+    useSettingsStore.getState().setSetting('terminalDefaultCwd', 'custom');
+    useSettingsStore.setState({ isSettingsModalOpen: true, settingsPage: 'terminal.shell' });
+  },
+  (html) => {
+    expectThat(useSettingsStore.getState().terminalDefaultCwd === 'custom', 'setup: the start directory is not custom');
+    const page = settingsPageHtml(html);
+    const rows = attrValues(page, 'data-setting-row');
+    const at = rows.indexOf('terminalDefaultCwd');
+    expectThat(at !== -1 && rows[at + 1] === 'terminalDefaultCwdPath', `the rows read ${rows.join(', ')}`);
+    expectText(settingRowAt(page, 'terminal.integrated.cwdPath'), 'Custom Directory');
+    const keys = settingKeysIn(page);
+    expectThat(keys[keys.indexOf(SETTINGS_ITEMS.find((item) => item.id === 'terminalDefaultCwd').settingKey) + 1] === 'terminal.integrated.cwdPath', `the keys read ${keys.join(', ')}`);
+
+    useSettingsStore.getState().setSetting('terminalDefaultCwd', 'workspace');
+    const without = settingsPageHtml(renderArranged());
+    expectThat(!attrValues(without, 'data-setting-row').includes('terminalDefaultCwdPath'), 'Custom Directory is drawn for the workspace directory');
+    expectThat(!visibleText(without).includes('Custom Directory'), 'Custom Directory is on the page without a custom directory');
+  }
+);
 
 console.log('====================================================');
 console.log('  NexTerm — Render Suite (does the tree draw?)      ');

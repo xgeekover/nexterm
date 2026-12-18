@@ -375,7 +375,7 @@ export function createControlDispatcher({
   const HANDLERS = {
     notify: ({ caller, args }) => {
       if (settings.getState().terminalProgramNotifications === false) {
-        return fail(DISABLED, 'Notifications from Programs is off (Settings ▸ Terminal)');
+        return fail(DISABLED, 'Notifications from Programs is off (Settings ▸ Agents & Notifications ▸ Notifications)');
       }
       const note = makeNote(args.title, args.body ?? '', args.occasion ?? 'always');
       if (!note) return fail(BAD_REQUEST, 'notify: nothing is left to show once control characters are removed');
@@ -415,7 +415,7 @@ export function createControlDispatcher({
     },
 
     'set-progress': ({ caller, args }) => {
-      if (settings.getState().terminalProgress === false) return fail(DISABLED, 'Progress Bars is off (Settings ▸ Terminal)');
+      if (settings.getState().terminalProgress === false) return fail(DISABLED, 'Progress Bars is off (Settings ▸ Agents & Notifications ▸ Notifications)');
       store.getState().setTabProgress(caller.id, { state: args.state, value: args.value ?? null });
       return { result: { state: args.state, value: args.value ?? null } };
     },
@@ -701,7 +701,7 @@ export function createControlDispatcher({
     entry.caller = caller.id;
     entry.callerTitle = loggedTitle(caller);
     const scope = allowed(settings.getState(), payload);
-    if (!scope.enabled) return fail(DISABLED, 'programs controlling NexTerm is off (Settings ▸ Terminal ▸ Control)');
+    if (!scope.enabled) return fail(DISABLED, 'programs controlling NexTerm is off (Settings ▸ Automation ▸ Control)');
     const valid = validateRequest(payload.cmd, payload.args);
     if (valid.error) return valid;
     entry.cmd = valid.cmd;

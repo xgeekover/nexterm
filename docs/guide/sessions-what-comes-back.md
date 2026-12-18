@@ -52,7 +52,7 @@ cannot be read just then — locked, not allowed, a drive that does not
 answer — is left out but remembered and tried again, for up to three
 launches. Nothing waits for the tabs: they appear once their files are read
 (15 seconds at most), and if you open or type in a file before then they
-join its group instead of rearranging the editor. Settings ▸ Text Editor ▸
+join its group instead of rearranging the editor. Settings ▸ Editor ▸ Text Editor ▸
 *Restore Open Editors* turns it off and forgets what was saved.
 
 **Pick an agent conversation back up.** Quit NexTerm while OpenCode or Claude
@@ -382,6 +382,6 @@ what it printed last time, under a dim line:
   A secret with no recognisable shape — a base64 value under an ordinary
   name, a password typed as prose — is not caught: the file is as private as
   your shell history.
-- **Off.** Settings ▸ Terminal ▸ *Restore Scrollback* (on by default) turns
+- **Off.** Settings ▸ Terminal ▸ Scrollback ▸ *Restore Scrollback* (on by default) turns
   it off and deletes every saved file; *Clear Saved Scrollback* deletes them
   and keeps saving from then on.

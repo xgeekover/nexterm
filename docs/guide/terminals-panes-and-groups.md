@@ -10,8 +10,8 @@
 real box rather than guessed, so it names Git Bash and WSL when they are there
 and does not offer PowerShell 7 when they are not. Terminals in one window may
 differ, the status bar names the one you are looking at, and *Duplicate* keeps
-a terminal's shell as well as its directory. Settings ▸ Terminal ▸ Default
-Shell picks what a plain new terminal opens, and still takes a typed path.
+a terminal's shell as well as its directory. Settings ▸ Terminal ▸ Shell & Splits ▸ *Default
+Shell* picks what a plain new terminal opens, and still takes a typed path.
 
 **Split.** Use the split buttons in the panel header, `⌘D` (right) / `⌘⇧D`
 (down) — `Ctrl+Alt+D` / `Ctrl+Shift+D` on Windows and Linux — or drag a tab
@@ -22,7 +22,7 @@ nest arbitrarily and every divider is draggable, and where you drag a divider
 is where it stays — across a group switch and across a restart. A split carries
 on from the terminal being split: it opens in that terminal's current folder,
 in the same shell — a Git Bash split stays Git Bash, in the same directory.
-Settings ▸ Terminal ▸ *Split Directory* makes splits start like any new
+Settings ▸ Terminal ▸ Shell & Splits ▸ *Split Directory* makes splits start like any new
 terminal instead (VS Code's `terminal.integrated.splitCwd`).
 
 Dragging a divider does not take the keyboard away: once you let go, what
@@ -50,7 +50,7 @@ checked it yet:
 
 **Even out and rearrange panes.** *Equalize Splits* in the command palette
 gives every pane of the group the same share, nested splits included, and
-Settings ▸ Terminal ▸ *Equal Splits* does it on every new split. *Swap Pane
+Settings ▸ Terminal ▸ Shell & Splits ▸ *Equal Splits* does it on every new split. *Swap Pane
 With…* in the palette, or in a pane's menu, lists the other panes of the group
 and trades places with the one you pick: the terminals move as they are,
 programs and scrollback included, and the cursor stays in yours. It is
@@ -70,7 +70,7 @@ moved into a pane the zoom hides — the way tmux unzooms. Each group keeps its
 own zoom while you switch between them (its chip shows ⤢); a restart comes back
 with every pane in view.
 
-**Hide a lone tab strip.** With Settings ▸ Terminal ▸ *Hide the Tab Strip of a
+**Hide a lone tab strip.** With Settings ▸ Terminal ▸ Shell & Splits ▸ *Hide the Tab Strip of a
 Single Terminal* on, a pane with one terminal shrinks its strip to a thin
 handle along the top, and the terminal gets the rest of the row. The handle
 marks an unread entry, progress and a password lock, and says which in its
@@ -159,7 +159,7 @@ xterm would send them on as `CSI 5;5~` and `CSI 6;5~`, which vim reads as its
 own previous and next tab page. vim's `gT` and `gt` still do that. Emacs in a
 terminal loses the same two keys, which it reads as `C-<prior>` and
 `C-<next>`. If you need the chords in a program, rebind the commands in
-Settings ▸ Keyboard Shortcuts.
+Settings ▸ Workbench ▸ Keyboard Shortcuts.
 
 **Why there is no Go to Tab chord on Windows and Linux.** The obvious
 candidates already mean something there. `Alt+1` … `Alt+9` is readline's
@@ -169,7 +169,7 @@ which type characters with it: on a German layout `AltGr+7` … `AltGr+0` type
 `{ [ ] }`. The `⌘` defaults do not carry over to the Windows or Super key,
 which the desktop mostly keeps for itself: `Win+1` opens the first taskbar
 app. Any of these can still be bound to Go to Tab 1 … 8 or Go to Last Tab in
-Settings ▸ Keyboard Shortcuts, and a chord you record with the Windows key
+Settings ▸ Workbench ▸ Keyboard Shortcuts, and a chord you record with the Windows key
 works.
 
 ## Reopening a closed terminal
@@ -184,7 +184,7 @@ its terminals back one per press, in their old tab order.
 **`Ctrl+Shift+T` is not New Tab here.** In GNOME Terminal, Konsole and Windows
 Terminal `Ctrl+Shift+T` opens a new tab. In NexTerm it reopens the terminal you
 closed last, as it does in the browsers and VS Code. If your fingers expect a
-new tab, rebind *Reopen Closed Terminal* in Settings ▸ Keyboard Shortcuts.
+new tab, rebind *Reopen Closed Terminal* in Settings ▸ Workbench ▸ Keyboard Shortcuts.
 
 What comes back is a **new shell**, not the old one:
 
@@ -210,7 +210,7 @@ key does nothing.
 
 The key works while a terminal has focus. `⌘` never reaches the pty, and xterm
 sends nothing for `Ctrl+Shift+T`, so no program loses a key; `Ctrl+T` stays the
-shell's. The command has no menu entry, and Settings ▸ Keyboard Shortcuts can
+shell's. The command has no menu entry, and Settings ▸ Workbench ▸ Keyboard Shortcuts can
 rebind it.
 
 ## Recent tabs (Ctrl+Tab)
@@ -241,5 +241,5 @@ The keys work while a terminal has focus, also over vim, tmux or OpenCode. A
 program gives nothing up: xterm sends `Ctrl+Tab` as a plain `Tab` and
 `Ctrl+Shift+Tab` as `Shift+Tab` (`CSI Z`), and those two keys still reach it.
 The commands (*Switch to Recent Terminal* and *Switch to Recent Terminal
-(Backwards)*) have no menu entry. Settings ▸ Keyboard Shortcuts can rebind
+(Backwards)*) have no menu entry. Settings ▸ Workbench ▸ Keyboard Shortcuts can rebind
 them; with a chord like `Alt+Q`, letting go of `Alt` picks the terminal.

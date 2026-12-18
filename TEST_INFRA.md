@@ -2028,6 +2028,72 @@ What needs a person is README H36 (macOS: both native About items open this
 window, not the native panel) and
 [WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V87.
 
+### The Settings tree and search (T-20261213-122228-9c68)
+
+The Settings window has a left column (a search field over a tree of 5
+categories and 14 pages) and shows one page at a time. Where every row
+sits, the ranking, and the keys of the tree and of the result list are
+plain JS in src/components/common/settingsTree.js, so Node imports them
+as they are; `buildItems` and `settingsWindowKey` stay in
+SettingsWindow.jsx and are bundled with esbuild, as settings_window does.
+Which page the window shows, the search text and the marked row are store
+state (`settingsPage`, `settingsSearchQuery`, `settingsHighlight`) and not
+settings, so a render scenario picks a page or a query with `setState`.
+
+- **`settings_tree.test.js`** (ST-01 to ST-17), new, registered next to
+  settings_window. ST-01: every row of `buildItems` on exactly one page on
+  macOS and on Windows and Linux, the tree as decided. ST-02: the ranking
+  tiers and tree-order ties, and parity: for nine queries the rows and
+  commands found are exactly those the old search found, at most 50 with
+  the rest counted. ST-03 and ST-04: the page helpers, and
+  `matchingCommands` moved into src/lib/keybindings.js. ST-05 and ST-06:
+  the result list's and the tree's key reducers. ST-07: Escape in the field
+  with text clears it (SW-05 and SW-06 unchanged). ST-08: the focus trap
+  leaves out tabindex -1, disabled and not laid out. ST-09: the store's
+  place fields are never saved and survive Reset All; the window opens on
+  the page it was left on. ST-10: every NexTerm Settings path in README.md
+  and docs/guide/*.md (not after *System* or *Windows*, line breaks made
+  spaces) is Settings ▸ Category ▸ Page, optionally followed by ▸ and the
+  row title in italics, and leads to a category, a page of it and a row on that page (a command
+  on Keyboard Shortcuts); it checks its own checker on hand-written lines
+  first. ST-11: leaving Terminal ▸ Appearance unmounts the theme gallery,
+  whose cleanup puts the chosen theme back. ST-12 to ST-15 read or draw the
+  components: the combobox and listbox, the tree with one Tab stop, the
+  window wired to the store, and the marked row (its data attributes after
+  `className`, the 2000 ms timer and no fade under either reduced-motion
+  switch). ST-16: H37 and V88 are written and not performed yet. ST-17:
+  every NexTerm Settings path in a string the app can show (src/**/*.js and
+  .jsx read by esbuild with every comment dropped; the string literals of
+  src-tauri/src and src-tauri/cli/src read by a small Rust lexer that skips
+  comments, char literals and lifetimes) leads to a page as ST-10's checker
+  reads it; escapes such as `\u25b8` and `\u{25b8}` count as ▸, as the
+  control server's refusals and the mock backend's copies spell it. No
+  path is let off.
+- **Render**: the 22 Settings scenarios set `settingsPage` to the page
+  their rows are on; RN-67, RN-68, RN-87, RN-110 and RN-183 were rewritten
+  for one page at a time; RN-269 to RN-277 are new (every page drawn in the
+  tree, the result list and its limits, the marked row, Custom Directory
+  right under Default Directory). `settingRowAt` and SW-15 still find rows
+  by their leading `class`.
+- **keep_awake KA-40**: its Coding agents table row now pins
+  Settings ▸ Agents & Notifications ▸ Agents ▸ *Keep the Computer Awake
+  While an Agent Works*, where the row is now; the rest of KA-40 is
+  unchanged.
+- **The app's messages** (decisions D1 and D3): the thirteen messages that
+  named the old flat paths now name the page (Agents & Notifications ▸
+  Notifications, Automation ▸ Control, Automation ▸ User Commands),
+  among them the control server's two refusals in
+  src-tauri/src/control/server.rs and the mock backend's copies in
+  src/lib/ipc.js. The tests that pin them moved with them, path text only:
+  project_commands_palette, smoke_report, nexterm-cli's
+  `nothing_answering_names_both_reasons` and the `NOT_RUNNING` of
+  src-tauri/cli/tests/cli.rs.
+
+Each new check fails with the code it covers taken out (the evidence of
+the task lists one control per check). What needs a person is
+[docs/guide/settings-and-themes.md](docs/guide/settings-and-themes.md) H37
+and [WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V88.
+
 ## Adding a test
 
 Write the test first and **watch it fail**. A test added after the fix, that
@@ -2143,7 +2209,7 @@ What each figure means:
 
 S7 (stage 7, spec D9) runs only when named, as S6 does
 (`NEXTERM_PERF_SCENARIOS=S7`), and needs a build with `nexterm-cli` beside the
-app and Settings ▸ Terminal ▸ Control on (the default). It types
+app and Settings ▸ Automation ▸ Control on (the default). It types
 `node tests/perf/control.js --count 200 --interval 60` into a terminal of its
 own, which calls `$NEXTERM_CLI set-status "perf i/200"` 200 times and clears
 the status at the end; the runner reads the script's summary back from the

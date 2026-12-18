@@ -15,7 +15,7 @@ words. Nothing flashes for an empty prompt line.
 seconds in a terminal you are NOT looking at puts an entry in the status bar's
 bell — name, exit code, how long it took — and clicking it takes you to that
 terminal. Nothing is said about a command you watched finish, and nothing is
-said about a quick one; the threshold is Settings ▸ Terminal ▸ Notify After,
+said about a quick one; the threshold is Settings ▸ Agents & Notifications ▸ Notifications ▸ *Notify After*,
 and 0 turns it off.
 
 **Be told when Claude Code is done.** Claude Code puts a spinner (◐ ◑ ◒ ◓) in
@@ -33,7 +33,7 @@ note from it — Claude Code's own, a hook's or any other program's — updates
 that entry instead of adding one or a desktop notification, and an entry you
 have read stays read; a ring there is not listed. Once that entry is gone
 from the bell, such a note shows nothing. The threshold is Settings ▸
-Terminal ▸ *Notify When an Agent Is Done*, and 0 turns it off.
+Agents & Notifications ▸ Notifications ▸ *Notify When an Agent Is Done*, and 0 turns it off.
 
 **Claude Code's own status report (OSC 7501).** Claude Code 2.1.295 and
 later ask the terminal, as they start, whether it reads their status
@@ -41,7 +41,7 @@ reports (OSC 7501, the Program Status channel). NexTerm answers, and
 Claude Code then says itself when it is working, when it is blocked and
 when its turn is done or ended with an error. While it does, it no longer
 puts its status mark (◐ ✳) in front of the title, and NexTerm reads the
-title only for the conversation's name. Settings ▸ Terminal ▸ *Read Agent
+title only for the conversation's name. Settings ▸ Agents & Notifications ▸ Notifications ▸ *Read Agent
 Status from the Program (OSC 7501)* is on by default; off, NexTerm does not
 answer, ignores every report and reads the title as described above,
 exactly as v0.37.0 did.
@@ -147,7 +147,7 @@ what they say in the status bar's bell, unless it came from the terminal you
 are typing into. While NexTerm is in the background it also shows a desktop
 notification. Clicking the entry in the bell takes you to that terminal. One
 terminal is heard at most once every two seconds and ten times a minute; the
-rest is dropped. Settings ▸ Terminal ▸ *Notifications from Programs* turns it
+rest is dropped. Settings ▸ Agents & Notifications ▸ Notifications ▸ *Notifications from Programs* turns it
 all off.
 
 Neither program does this until you tell it to:
@@ -196,7 +196,7 @@ until you look at that terminal: it is the active one while the NexTerm window
 has focus. While it is unread you can see it from anywhere:
 
 - **An orange ring** around the pane that holds the terminal. It pulses unless
-  motion is reduced (Settings ▸ Workbench, or the operating system's own
+  motion is reduced (Settings ▸ Workbench ▸ Accessibility, or the operating system's own
   setting).
 - **A count** on the terminal's tab, on its group's chip and on its rows in the
   TERMINALS side bar.
@@ -207,7 +207,7 @@ has focus. While it is unread you can see it from anywhere:
 `⌘⇧U` (`Ctrl+Shift+U` on Windows and Linux) goes to the newest unread entry's
 terminal, in whatever group or pane it is, and puts the cursor there.
 *Go to Latest Unread Notification* and *Mark All Notifications Read* are in the
-command palette too, and both can be given other keys in Settings ▸ Keyboard Shortcuts.
+command palette too, and both can be given other keys in Settings ▸ Workbench ▸ Keyboard Shortcuts.
 On Linux the input method (IBus) may take `Ctrl+Shift+U` for itself; bind
 another key if it does nothing.
 
@@ -216,7 +216,7 @@ something finishes*), a Claude Code turn ending (see *Be told when Claude
 Code is done*), a program's notification (above), and the terminal bell
 — the `BEL` character a program prints, which Claude Code's *Terminal Bell*
 channel sends. Repeated bells from one terminal add up in one entry, and a bell
-is never a desktop notification. Settings ▸ Terminal ▸ *Terminal Bell* turns
+is never a desktop notification. Settings ▸ Agents & Notifications ▸ Notifications ▸ *Terminal Bell* turns
 bells off. Nothing is recorded for the terminal you are typing into; with
 *Flash the Terminal You Are In* on, its ring flashes once instead.
 
@@ -232,7 +232,7 @@ like fish or sh, or one inside ssh, cannot say that a command ended, so there a
 bar the program leaves behind stays until the next one replaces it or the shell
 exits. Some programs send OSC 9;4 only when they believe they are in Windows
 Terminal, so not every program that shows progress there will show it here.
-Settings ▸ Terminal ▸ *Progress Bars* turns it off. To try it:
+Settings ▸ Agents & Notifications ▸ Notifications ▸ *Progress Bars* turns it off. To try it:
 
 ```sh
 printf '\033]9;4;1;40\033\\'; sleep 5
@@ -327,7 +327,7 @@ shows no branch, and that folder is not asked again until the first answer
 has come back.
 
 **Sort by Attention**, the button in the panel's header or Settings ▸
-Terminal, lists waiting terminals first, then failed ones, then running ones,
+Terminal ▸ Side Bar, lists waiting terminals first, then failed ones, then running ones,
 in each pane and across groups. It only changes what is shown: turn it off and
 your own order is back, and menu items that act on your order, such as *Close
 Terminals to the Right*, are unavailable while it is on. The order holds still
@@ -337,7 +337,7 @@ you rename a row. A dot on the sort button says the list is waiting to
 re-sort; moving the pointer off the rows or switching to another app lets it
 catch up at once.
 
-Settings ▸ Terminal has *Show Folder*, *Show Git Branch*, *Show Agent and
+Settings ▸ Terminal ▸ Side Bar has *Show Folder*, *Show Git Branch*, *Show Agent and
 Status*, *Show Last Notification* and *Show CPU and Memory*. With the last
 four off, rows are one line again. *Show CPU and Memory* is off by default;
 on, it measures each terminal's programs every 5 seconds (and once more
@@ -346,7 +346,7 @@ and the TERMINALS panel or a tab's hover card is showing.
 
 ## CPU and memory of each terminal
 
-Turn on Settings ▸ Terminal ▸ *Show CPU and Memory* and each terminal's row
+Turn on Settings ▸ Terminal ▸ Side Bar ▸ *Show CPU and Memory* and each terminal's row
 in the TERMINALS panel ends its second line with what the terminal's
 programs use, *12% · 340 MB*, and a tab's hover card has the same on a
 *Usage* line. It is the shell and every process started under it, counted

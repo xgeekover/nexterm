@@ -222,7 +222,7 @@ What it cannot see:
   timeout (exit 6) if it shows working. For another agent (OpenCode) or a
   plain shell, which report no activity, any unread notification counts as
   blocked. All of this is for a Claude Code that does not report its state:
-  one that does (Settings ▸ Terminal ▸ *Read Agent Status from the Program
+  one that does (Settings ▸ Agents & Notifications ▸ Notifications ▸ *Read Agent Status from the Program
   (OSC 7501)*, on by default) is exit 7 the moment it asks, with no
   notification needed.
 - **A split that has just opened** shows nothing going on until the shell
@@ -268,7 +268,7 @@ nothing from `send`: it is refused with exit 4 ("that terminal is
 read-only"), whatever the switches below say, until you turn read-only off
 there; `read-screen` still reads it.
 
-**Who can do what.** Settings ▸ Terminal ▸ *Control*:
+**Who can do what.** Settings ▸ Automation ▸ Control:
 
 | Setting | Default | Opens |
 | --- | --- | --- |

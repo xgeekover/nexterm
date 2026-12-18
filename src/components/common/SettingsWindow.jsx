@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState, useId } from 'react';
-import { X, Search, RotateCcw } from 'lucide-react';
+import { X, RotateCcw } from 'lucide-react';
 import { useSettingsStore, FONT_SIZE_RANGE } from '../../stores/settingsStore.js';
 import { useSystemStore } from '../../stores/systemStore.js';
-import { fuzzyMatch, cn } from '../../lib/utils.js';
+import { cn } from '../../lib/utils.js';
 import { ThemeGallery } from './ThemeGallery.jsx';
 import { THEME_PREVIEWING, pendingThemeUndo, resetAllQuestion } from './themeGalleryModel.js';
 import { ConfirmDialog } from './ConfirmDialog.jsx';
@@ -40,14 +40,31 @@ function readInheritedMonoStack() {
 }
 
 import { KeybindingSettings, CHORD_RECORDER } from './KeybindingSettings.jsx';
+import { SettingsSearch } from './SettingsSearch.jsx';
+import { SettingsTree } from './SettingsTree.jsx';
+import {
+  KEYBOARD_SHORTCUTS_PAGE,
+  SETTINGS_SEARCH,
+  SETTINGS_TREE,
+  contextLabel,
+  focusableIn,
+  pageItems,
+  rankSettingsResults,
+} from './settingsTree.js';
+import { resolveKeybindings } from '../../lib/keybindings.js';
+
+/** How long a row a search result opened stays marked. */
+export const SETTINGS_HIGHLIGHT_MS = 2000;
 
 /**
  * What a key does to the Settings window as a whole, decided by the listener
  * that sees every key before anything inside the window does:
  *
- *   'close'  Escape
- *   'trap'   Tab: kept going round inside the window
- *   null     not the window's to handle
+ *   'close'        Escape
+ *   'clearSearch'  Escape in the search field with something typed in it:
+ *                  the text goes, the window stays
+ *   'trap'         Tab: kept going round inside the window
+ *   null           not the window's to handle
  *
  * Escape on the field recording a shortcut belongs to that field: it ends the
  * recording, and the window stays. This listener runs in the capture phase,
@@ -55,13 +72,17 @@ import { KeybindingSettings, CHORD_RECORDER } from './KeybindingSettings.jsx';
  * whole window. The same for an Escape inside the theme gallery while it is
  * previewing a theme: it takes the preview back (ThemeGallery.jsx), and a
  * second Escape closes the window. A second press, not a held one: an Escape
- * held to end a preview closed the window with its repeats.
+ * held to end a preview closed the window with its repeats — and so would an
+ * Escape held to clear the search.
  */
 export function settingsWindowKey(e) {
   if (e.key === 'Escape') {
     if (e.repeat) return null;
     const theirs = e.target?.closest?.(`[${CHORD_RECORDER}]`) || e.target?.closest?.(`[${THEME_PREVIEWING}]`);
-    return theirs ? null : 'close';
+    if (theirs) return null;
+    const search = e.target?.closest?.(`[${SETTINGS_SEARCH}]`);
+    const typed = search ? (e.target.value ?? search.value ?? '') : '';
+    return typeof typed === 'string' && typed !== '' ? 'clearSearch' : 'close';
   }
   if (e.key === 'Tab') return 'trap';
   return null;
@@ -120,17 +141,11 @@ export const CLEAR_SCROLLBACK_QUESTION = {
   confirmLabel: 'Clear',
 };
 
-const SECTIONS = [
-  { id: 'keyboard', label: 'Keyboard Shortcuts' },
-  { id: 'editor', label: 'Text Editor' },
-  { id: 'files', label: 'Files' },
-  { id: 'terminal', label: 'Terminal' },
-  { id: 'workbench', label: 'Workbench' },
-];
-
 /**
- * Every row the Settings window can render, grouped by section. Exported for
- * its tests. `keepAwake` is the backend's keep-awake support answer
+ * Every row the Settings window can render. Exported for its tests. Which
+ * page of the window draws a row, and where on it, is settingsTree.js's
+ * (`SETTINGS_TREE`); each row's `section` is the old grouping, kept for the
+ * suites that read it. `keepAwake` is the backend's keep-awake support answer
  * (`{ supported, method }`), or null while it is not known. `mac` adds the
  * rows that exist on macOS only (⌘ editing keys, Option as Meta); it is the
  * platform the window runs on unless a test says otherwise.
@@ -762,13 +777,11 @@ export function buildItems(monoPlaceholder, detectedShells, homeDir, keepAwake =
       check: userCommandsCheck,
     },
     // ---- Control (stage 7, spec D5): what programs in terminals may ask of
-    // NexTerm through nexterm-cli. Under a heading of their own, as one
-    // thing the three of them decide — and last in the section, so no other
-    // row is drawn under that heading.
+    // NexTerm through nexterm-cli. A page of their own, Automation ▸ Control
+    // (settingsTree.js), as one thing the three of them decide.
     {
       id: 'terminalControl',
       section: 'terminal',
-      subsection: 'Control',
       key: 'terminalControl',
       settingKey: 'terminal.control.enabled',
       title: 'Let Programs in Terminals Control NexTerm',
@@ -779,7 +792,6 @@ export function buildItems(monoPlaceholder, detectedShells, homeDir, keepAwake =
     {
       id: 'terminalControlTypeAndRead',
       section: 'terminal',
-      subsection: 'Control',
       key: 'terminalControlTypeAndRead',
       settingKey: 'terminal.control.typeAndRead',
       title: 'Let Programs Type Into and Read Terminals',
@@ -790,7 +802,6 @@ export function buildItems(monoPlaceholder, detectedShells, homeDir, keepAwake =
     {
       id: 'terminalControlOtherTerminals',
       section: 'terminal',
-      subsection: 'Control',
       key: 'terminalControlOtherTerminals',
       settingKey: 'terminal.control.otherTerminals',
       title: 'Let Programs Control Other Terminals',
@@ -813,6 +824,10 @@ export function buildItems(monoPlaceholder, detectedShells, homeDir, keepAwake =
 
 const inputClass =
   'ui-field h-[26px] text-vsc-fg placeholder:text-vsc-placeholder text-ui px-2';
+
+// The search field's frame (SettingsSearch.jsx draws the field inside it),
+// with the window's other field looks.
+const searchFieldClass = 'ui-field flex items-center gap-2 h-[26px] px-2';
 
 /**
  * What a number field commits when focus leaves it: the number typed, held
@@ -930,9 +945,19 @@ function TextAreaControl({ item, value, onCommit }) {
   );
 }
 
-function SettingRow({ item, value, isDefault, onChange, onReset, onAction, note }) {
+/**
+ * One setting. `target`: the Settings search opened this row, so it is
+ * marked for a moment (`data-settings-target`; the class's look and its
+ * reduced-motion rules are in src/styles/index.css). The class comes first:
+ * the suites find a row by how its markup starts.
+ */
+function SettingRow({ item, value, isDefault, onChange, onReset, onAction, note, target }) {
   return (
-    <div className="py-3 px-1 border-b border-vsc-border last:border-b-0 group">
+    <div
+      className={cn('py-3 px-1 border-b border-vsc-border last:border-b-0 group', target && 'settings-target')}
+      data-setting-row={item.id}
+      data-settings-target={target ? '' : undefined}
+    >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="text-ui text-vsc-fg font-medium">{item.title}</div>
@@ -1133,21 +1158,34 @@ export function SettingsWindow() {
     reducedMotion,
   };
 
-  const [query, setQuery] = useState('');
+  // Where the window is: the page it shows, what is typed in its search, and
+  // the row a picked result marks (settingsStore.js). Kept in the store, not
+  // here: the page outlives the window for the app session.
+  const settingsPage = useSettingsStore((s) => s.settingsPage);
+  const setSettingsPage = useSettingsStore((s) => s.setSettingsPage);
+  const query = useSettingsStore((s) => s.settingsSearchQuery);
+  const setSettingsSearchQuery = useSettingsStore((s) => s.setSettingsSearchQuery);
+  const openSettingsResult = useSettingsStore((s) => s.openSettingsResult);
+  const highlight = useSettingsStore((s) => s.settingsHighlight);
+  const clearSettingsHighlight = useSettingsStore((s) => s.clearSettingsHighlight);
+  const keybindingOverrides = useSettingsStore((s) => s.keybindings);
+
   // What Reset All is asking before it runs, or null (`resetAllQuestion`).
   const [resetQuestion, setResetQuestion] = useState(null);
   // Whether Clear Saved Scrollback is asking before it deletes anything.
   const [clearAsked, setClearAsked] = useState(false);
-  const [activeSection, setActiveSection] = useState('editor');
+  // The tree's open categories: every one at first, and kept while a search
+  // has the tree out of sight.
+  const [expanded, setExpanded] = useState(() => new Set(SETTINGS_TREE.map((category) => category.id)));
   // Per-item validation messages, keyed by item id. Async because the only
   // honest answer to "is that a directory?" comes from the backend.
   const [notes, setNotes] = useState({});
 
   const dialogRef = useRef(null);
   const searchRef = useRef(null);
-  const listRef = useRef(null);
-  const sectionNodeRefs = useRef({});
+  const pageRef = useRef(null);
   const titleId = useId();
+  const pageTitleId = useId();
 
   // Read again each time the window opens rather than once: `isOpen` is the
   // reason to look again, not something the reading uses.
@@ -1172,6 +1210,8 @@ export function SettingsWindow() {
     () => buildItems(monoPlaceholder, detectedShells, homeDir, keepAwake),
     [monoPlaceholder, detectedShells, homeDir, keepAwake]
   );
+  // The shortcuts as bound now, for the commands a search finds.
+  const bindings = useMemo(() => resolveKeybindings(keybindingOverrides).bindings, [keybindingOverrides]);
 
   const validatedSignature = ITEMS.filter((i) => i.validate)
     .map((i) => `${i.id}=${values[i.key]}`)
@@ -1200,16 +1240,17 @@ export function SettingsWindow() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, ITEMS, validatedSignature]);
 
-  // Reset transient UI state (search, scroll spy) every time the window opens.
+  // Each time the window opens, the search starts empty and the questions
+  // are asked afresh. The page is left as it was: the window opens where it
+  // was left, for the app session.
   useEffect(() => {
     if (!isOpen) return;
-    setQuery('');
-    setActiveSection('editor');
+    setSettingsSearchQuery('');
     setResetQuestion(null);
     setClearAsked(false);
     const raf = requestAnimationFrame(() => searchRef.current?.focus());
     return () => cancelAnimationFrame(raf);
-  }, [isOpen]);
+  }, [isOpen, setSettingsSearchQuery]);
 
   // Note what has focus as the window opens — the search box takes it a frame
   // later — and give it back when the window closes, however it closes.
@@ -1221,17 +1262,12 @@ export function SettingsWindow() {
     };
   }, [isOpen]);
 
-  // Escape to close + a focus trap that keeps Tab cycling inside the window.
+  // Escape to clear the search or close, and a focus trap that keeps Tab
+  // cycling inside the window — among what Tab can reach (`focusableIn`): a
+  // result option, a tree node off the Tab stop, a disabled or hidden control
+  // is never taken for the first or the last stop.
   useEffect(() => {
     if (!isOpen) return undefined;
-
-    const getFocusable = () => {
-      const dialog = dialogRef.current;
-      if (!dialog) return [];
-      return Array.from(
-        dialog.querySelectorAll('button, input, select, textarea, [tabindex]:not([tabindex="-1"])')
-      ).filter((el) => !el.disabled && el.offsetParent !== null);
-    };
 
     const onKeyDown = (e) => {
       const action = settingsWindowKey(e);
@@ -1241,8 +1277,15 @@ export function SettingsWindow() {
         setOpen(false);
         return;
       }
+      // Escape in the search field with something typed: the text goes; the
+      // window, and the focus in the field, stay.
+      if (action === 'clearSearch') {
+        e.preventDefault();
+        setSettingsSearchQuery('');
+        return;
+      }
       if (action === 'trap') {
-        const focusable = getFocusable();
+        const focusable = focusableIn(dialogRef.current);
         if (focusable.length === 0) return;
         const first = focusable[0];
         const last = focusable[focusable.length - 1];
@@ -1258,53 +1301,45 @@ export function SettingsWindow() {
 
     document.addEventListener('keydown', onKeyDown, true);
     return () => document.removeEventListener('keydown', onKeyDown, true);
-  }, [isOpen, setOpen]);
+  }, [isOpen, setOpen, setSettingsSearchQuery]);
 
-  // Scroll-spy: highlight whichever section heading is nearest the top of
-  // the scrollable list as the user scrolls, so the left nav tracks it.
+  // A page switch starts the new page at its top.
   useEffect(() => {
-    if (!isOpen) return undefined;
-    const root = listRef.current;
-    if (!root || typeof IntersectionObserver === 'undefined') return undefined;
+    if (pageRef.current) pageRef.current.scrollTop = 0;
+  }, [settingsPage]);
 
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const visible = entries
-          .filter((e) => e.isIntersecting)
-          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
-        if (visible[0]) {
-          setActiveSection(visible[0].target.dataset.section);
-        }
-      },
-      { root, rootMargin: '0px 0px -70% 0px', threshold: 0 }
-    );
-
-    Object.values(sectionNodeRefs.current).forEach((node) => {
-      if (node) observer.observe(node);
-    });
-
-    return () => observer.disconnect();
-  }, [isOpen, query]);
+  // The row a picked result marks: scrolled into view, and unmarked after
+  // SETTINGS_HIGHLIGHT_MS. Only that mark: a timer left from an earlier pick
+  // cannot take a newer one off (`clearSettingsHighlight(highlight)`).
+  // Closing the window takes it off as well. The scroll is never smooth, so
+  // with Reduce Motion the row is simply there; index.css drops the mark's
+  // fade under either reduced-motion switch.
+  useEffect(() => {
+    if (!highlight) return undefined;
+    if (!isOpen) {
+      clearSettingsHighlight(highlight);
+      return undefined;
+    }
+    pageRef.current?.querySelector('[data-settings-target]')?.scrollIntoView?.({ block: 'center' });
+    const timer = setTimeout(() => clearSettingsHighlight(highlight), SETTINGS_HIGHLIGHT_MS);
+    return () => clearTimeout(timer);
+  }, [isOpen, highlight, clearSettingsHighlight]);
 
   if (!isOpen) return null;
 
-  const q = query.trim();
-  const filteredItems = ITEMS.filter(
-    (item) =>
-      item.visibleWhen?.(values) !== false
-      && (fuzzyMatch(q, item.title) || fuzzyMatch(q, item.description) || fuzzyMatch(q, item.settingKey))
-  );
+  // Something typed: the ranked results take the tree's place on the left.
+  // The page on the right stays as it is, unfiltered.
+  const searching = query.trim() !== '';
+  const found = searching ? rankSettingsResults(query, ITEMS, values, { bindings, isMac }) : null;
+  const pageRows = pageItems(settingsPage, ITEMS, values);
 
-  const visibleSections = SECTIONS.filter((section) =>
-    // Keyboard Shortcuts builds its own rows rather than coming from ITEMS,
-    // so it decides for itself whether the query matches anything.
-    section.id === 'keyboard' ? true : filteredItems.some((item) => item.section === section.id)
-  );
-
-  const jumpToSection = (sectionId) => {
-    setActiveSection(sectionId);
-    sectionNodeRefs.current[sectionId]?.scrollIntoView({ block: 'start', behavior: 'smooth' });
-  };
+  const toggleCategory = (categoryId, open) =>
+    setExpanded((current) => {
+      const next = new Set(current);
+      if (open ?? !next.has(categoryId)) next.add(categoryId);
+      else next.delete(categoryId);
+      return next;
+    });
 
   const handleChange = (item, raw) => {
     setSetting(item.key, raw);
@@ -1338,23 +1373,11 @@ export function SettingsWindow() {
         aria-labelledby={titleId}
         className="flex flex-col w-[900px] min-w-[720px] max-w-[90vw] h-[640px] min-h-[520px] max-h-[85vh] bg-vsc-widget border border-vsc-widget-border shadow-widget rounded-popover overflow-hidden"
       >
-        {/* Header */}
+        {/* Header: the title, Reset All and Close. The search is the left column's. */}
         <div className="flex-shrink-0 flex items-center gap-3 h-panel-header px-4 border-b border-vsc-border">
           <h2 id={titleId} className="text-ui font-semibold text-vsc-fg flex-shrink-0">
             Settings
           </h2>
-
-          <div className="ui-field flex-1 flex items-center gap-2 h-[26px] px-2 max-w-[360px]">
-            <Search size={14} className="text-vsc-muted flex-shrink-0" />
-            <input
-              ref={searchRef}
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search settings"
-              className="flex-1 min-w-0 bg-transparent border-none outline-none text-ui text-vsc-fg placeholder:text-vsc-placeholder"
-            />
-          </div>
 
           <div className="flex-1" />
 
@@ -1376,78 +1399,60 @@ export function SettingsWindow() {
           </button>
         </div>
 
-        {/* Body: left section nav + right settings list */}
+        {/* Body: on the left the search, over the tree or, while something is
+            typed, the results; on the right the current page alone. */}
         <div className="flex flex-1 min-h-0">
-          <nav className="w-[180px] flex-shrink-0 border-r border-vsc-border overflow-y-auto py-2">
-            {visibleSections.map((section) => (
-              <button
-                key={section.id}
-                type="button"
-                onClick={() => jumpToSection(section.id)}
-                className={cn(
-                  'w-full text-left px-3 py-1.5 text-ui-sm transition-colors',
-                  activeSection === section.id
-                    ? 'text-vsc-fg bg-vsc-item-active font-medium'
-                    : 'text-vsc-muted hover:text-vsc-fg hover:bg-vsc-item-hover'
-                )}
-              >
-                {section.label}
-              </button>
-            ))}
-          </nav>
-
-          <div ref={listRef} className="flex-1 overflow-y-auto px-4">
-            {visibleSections.length === 0 && (
-              <div className="py-8 text-center text-vsc-muted text-ui-sm italic">
-                No matching settings.
-              </div>
+          <div className="w-[240px] flex-shrink-0 flex flex-col min-h-0 border-r border-vsc-border">
+            <SettingsSearch
+              inputRef={searchRef}
+              fieldClassName={searchFieldClass}
+              query={query}
+              onQueryChange={setSettingsSearchQuery}
+              found={found}
+              onPick={openSettingsResult}
+            />
+            {!searching && (
+              <SettingsTree
+                pageId={settingsPage}
+                expanded={expanded}
+                onOpenPage={setSettingsPage}
+                onToggle={toggleCategory}
+              />
             )}
-
-            {visibleSections.map((section) => (
-              <div
-                key={section.id}
-                data-section={section.id}
-                ref={(node) => {
-                  sectionNodeRefs.current[section.id] = node;
-                }}
-                className="pt-4"
-              >
-                <h3 className="text-ui font-semibold text-vsc-fg pb-2 border-b border-vsc-border uppercase tracking-wide text-ui-sm">
-                  {section.label}
-                </h3>
-                {section.id === 'keyboard' && <KeybindingSettings query={query} />}
-                {filteredItems
-                  .filter((item) => item.section === section.id)
-                  .map((item, i, shownHere) => {
-                    const value = item.key ? values[item.key] : undefined;
-                    // An action keeps no value, so there is nothing to reset.
-                    const isDefault = item.key ? Object.is(value, settingsDefaults[item.key]) : true;
-                    // A group of rows under a heading of its own (Terminal ▸
-                    // Control): the heading once, above the first of them
-                    // still shown — a search can leave any one of them.
-                    const heading = item.subsection && shownHere[i - 1]?.subsection !== item.subsection ? item.subsection : null;
-                    return (
-                      <React.Fragment key={item.id}>
-                        {heading && (
-                          <h4 data-settings-subsection={heading} className="m-0 pt-4 pb-1 text-ui-sm font-semibold text-vsc-fg">
-                            {section.label} ▸ {heading}
-                          </h4>
-                        )}
-                        <SettingRow
-                          note={notes[item.id]}
-                          item={item}
-                          value={value}
-                          isDefault={isDefault}
-                          onChange={(raw) => handleChange(item, raw)}
-                          onReset={() => handleReset(item)}
-                          onAction={handleAction}
-                        />
-                      </React.Fragment>
-                    );
-                  })}
-              </div>
-            ))}
           </div>
+
+          <section aria-labelledby={pageTitleId} data-settings-page={settingsPage} className="flex-1 min-w-0 flex flex-col">
+            <h3
+              id={pageTitleId}
+              className="flex-shrink-0 mx-4 pt-4 pb-2 border-b border-vsc-border text-ui font-semibold text-vsc-fg"
+            >
+              {contextLabel(settingsPage)}
+            </h3>
+            <div ref={pageRef} className="flex-1 overflow-y-auto px-4">
+              {settingsPage === KEYBOARD_SHORTCUTS_PAGE ? (
+                <KeybindingSettings target={highlight?.kind === 'shortcut' ? highlight.id : null} />
+              ) : (
+                pageRows.map((item) => {
+                  const value = item.key ? values[item.key] : undefined;
+                  // An action keeps no value, so there is nothing to reset.
+                  const isDefault = item.key ? Object.is(value, settingsDefaults[item.key]) : true;
+                  return (
+                    <SettingRow
+                      key={item.id}
+                      note={notes[item.id]}
+                      item={item}
+                      value={value}
+                      isDefault={isDefault}
+                      onChange={(raw) => handleChange(item, raw)}
+                      onReset={() => handleReset(item)}
+                      onAction={handleAction}
+                      target={highlight?.kind === 'setting' && highlight.id === item.id}
+                    />
+                  );
+                })
+              )}
+            </div>
+          </section>
         </div>
       </div>
       {/* Over the window, in the window's tree: its Escape and Tab are the

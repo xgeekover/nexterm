@@ -3,6 +3,7 @@ import { invoke } from '../lib/ipc.js';
 import { loadState, saveState } from '../lib/persistence.js';
 import { defaultRightClick } from '../lib/terminalRightClick.js';
 import { sanitizeCustomThemes } from '../lib/themeImport.js';
+import { DEFAULT_SETTINGS_PAGE, isPageId } from '../components/common/settingsTree.js';
 
 /** Where the Settings window's values live between sessions. */
 export const SETTINGS_KEY = 'nexterm.settings';
@@ -682,6 +683,51 @@ export const useSettingsStore = create((set, get) => ({
   previewTerminalTheme: (themeId) => {
     const next = themeId ?? null;
     if (get().terminalThemePreview !== next) set({ terminalThemePreview: next });
+  },
+
+  // ---- Where the Settings window is (src/components/common/settingsTree.js) ----
+  // Not settings: outside SETTINGS_DEFAULTS, so persistSettings never saves
+  // them and resetSettings leaves them alone. The page is remembered for the
+  // app session only — the window opens where it was left, and on
+  // Terminal ▸ Appearance after a restart.
+
+  /** The page the window shows, a page id of the settings tree. */
+  settingsPage: DEFAULT_SETTINGS_PAGE,
+  /** What is typed in the window's search field; non-blank shows the result list instead of the tree. */
+  settingsSearchQuery: '',
+  /** The row a picked result points at, `{ kind: 'setting' | 'shortcut', id }`, or null. */
+  settingsHighlight: null,
+
+  /** Show `pageId`. An id that is not a page of the tree is ignored. */
+  setSettingsPage: (pageId) => {
+    if (isPageId(pageId) && get().settingsPage !== pageId) set({ settingsPage: pageId });
+  },
+  setSettingsSearchQuery: (query) => set({ settingsSearchQuery: typeof query === 'string' ? query : '' }),
+
+  /**
+   * Open a result of the search (`rankSettingsResults`): its page, the field
+   * cleared, and its row marked. A result without a page of the tree changes
+   * nothing.
+   */
+  openSettingsResult: (result) => {
+    if (!result || (result.kind !== 'setting' && result.kind !== 'shortcut')) return;
+    if (!isPageId(result.pageId)) return;
+    set({
+      settingsPage: result.pageId,
+      settingsSearchQuery: '',
+      settingsHighlight: { kind: result.kind, id: result.id },
+    });
+  },
+
+  /**
+   * Take the mark off a row once it has been seen. Given the mark it means,
+   * only that one: a timer left over from an earlier pick does not take
+   * the mark off a newer one.
+   */
+  clearSettingsHighlight: (highlight) => {
+    const current = get().settingsHighlight;
+    if (current === null) return;
+    if (highlight === undefined || highlight === current) set({ settingsHighlight: null });
   },
 
   /** Defaults for every key the Settings window exposes. */

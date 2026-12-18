@@ -155,9 +155,9 @@ Reduced motion has two switches, and every animation and transition must obey
 both:
 
 - the OS setting, through `@media (prefers-reduced-motion: reduce)`;
-- Settings ▸ Workbench ▸ *Reduce Motion*, which PanelLayout mirrors onto
-  `<html>` as the `reduce-motion` class (a media query cannot read the
-  setting).
+- Settings ▸ Workbench ▸ Accessibility ▸ *Reduce Motion*, which PanelLayout
+  mirrors onto `<html>` as the `reduce-motion` class (a media query cannot
+  read the setting).
 
 Under either, a finite animation or transition is cut to 0.01 ms, so it ends
 at once in its final state. An infinite animation (a pulse, a slide) is not

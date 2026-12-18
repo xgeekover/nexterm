@@ -135,14 +135,14 @@ export function validateRequest(cmd, args) {
  */
 export function checkPolicy(cmd, args, { typeAndRead = false, otherTerminals = false } = {}) {
   if (needsTypeAndRead(cmd) && !typeAndRead) {
-    return fail(CONTROL_ERROR.DISABLED, 'typing into and reading terminals is off (Settings ▸ Terminal ▸ Control)');
+    return fail(CONTROL_ERROR.DISABLED, 'typing into and reading terminals is off (Settings ▸ Automation ▸ Control)');
   }
   // A split with a command types that command and presses Enter in a fresh
   // shell of the user's — the same power as send, so the same setting (found
   // in review: `new-split -- curl … | sh` ran with typing switched off). A
   // split without one stays on by default.
   if (cmd === 'new-split' && args?.command !== undefined && !typeAndRead) {
-    return fail(CONTROL_ERROR.DISABLED, 'a command for the new split is typing — "Let programs type into and read terminals" is off (Settings ▸ Terminal ▸ Control)');
+    return fail(CONTROL_ERROR.DISABLED, 'a command for the new split is typing — "Let programs type into and read terminals" is off (Settings ▸ Automation ▸ Control)');
   }
   if (cmd === 'read-screen' && args?.mask === false && !otherTerminals) {
     return fail(CONTROL_ERROR.FORBIDDEN, 'an unmasked read needs "Let programs control other terminals" on');
@@ -168,7 +168,7 @@ export function resolveTarget({ tabs, callerTabId, target: wanted = 'self', chil
   const isChild = Boolean(mine && mine.has(id));
   if (asChild && !isChild) return fail(CONTROL_ERROR.FORBIDDEN, `${id} was not opened by this terminal`);
   if (!isChild && !otherTerminals) {
-    return fail(CONTROL_ERROR.FORBIDDEN, 'controlling other terminals is off (Settings ▸ Terminal ▸ Control)');
+    return fail(CONTROL_ERROR.FORBIDDEN, 'controlling other terminals is off (Settings ▸ Automation ▸ Control)');
   }
   if (!exists(id)) return fail(CONTROL_ERROR.NOT_FOUND, `no terminal ${id}`);
   return { tabId: id, self: false };
