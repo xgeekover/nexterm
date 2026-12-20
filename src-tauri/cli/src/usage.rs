@@ -44,7 +44,7 @@ Options:
   -h, --help    Show this help, or a command's.
 
 It works only inside a NexTerm terminal, which sets NEXTERM_CONTROL and
-NEXTERM_CONTROL_TOKEN. Settings > Terminal > Control decides what it may do.
+NEXTERM_CONTROL_TOKEN. Settings > Automation > Control decides what it may do.
 
 Exit status:
   0  done
@@ -54,7 +54,7 @@ Exit status:
   4  refused: not allowed, no such terminal, or the socket or pipe is
      not this user's
   5  NexTerm is not running, busy, not responding, or its control is
-     turned off (Settings > Terminal > Control); try again later
+     turned off (Settings > Automation > Control); try again later
   6  wait: timed out
   7  wait: blocked, the terminal is waiting for input
   8  wait: the terminal exited or was closed before it was idle
@@ -158,7 +158,7 @@ password prompt.
   --raw          text with line breaks goes as typed even where the program
                  did not ask for bracketed paste (each line then runs)
 
-Needs Settings > Terminal > Control > \"Let programs type into and read
+Needs Settings > Automation > Control > \"Let programs type into and read
 terminals\"; another terminal than this one or its children also needs
 \"Let programs control other terminals\".
 ",
@@ -175,7 +175,7 @@ such as *_TOKEN=... are masked.
   --no-mask    leave secrets as they are (needs \"Let programs control
                other terminals\")
 
-Needs Settings > Terminal > Control > \"Let programs type into and read
+Needs Settings > Automation > Control > \"Let programs type into and read
 terminals\". A tab never shown since NexTerm started has no screen yet.
 ",
         ),
@@ -298,7 +298,7 @@ mod tests {
         let four = &OVERVIEW[OVERVIEW.find("  4  ").unwrap()..OVERVIEW.find("  5  ").unwrap()];
         let five = &OVERVIEW[OVERVIEW.find("  5  ").unwrap()..OVERVIEW.find("  6  ").unwrap()];
         assert!(!four.contains("Settings") && !four.contains("off"), "{four}");
-        assert!(five.contains("turned off (Settings > Terminal > Control)"), "{five}");
+        assert!(five.contains("turned off (Settings > Automation > Control)"), "{five}");
         assert!(five.contains("busy"), "{five}");
         assert!(OVERVIEW.contains("  2  wrong usage, found here or by NexTerm; nothing was done"));
     }

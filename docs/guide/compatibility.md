@@ -158,13 +158,22 @@ not:
 - **Commands.** `cmd` is one of `notify`, `set-status`, `set-title`, `set-progress`, `list`, `new-split`, `send`, `read-screen` and `focus` (`src-tauri/src/control/protocol.rs:145-157`).
   Their `args` are the ones `nexterm-cli` sends
   (`src-tauri/cli/src/protocol.rs:36`). `wait`, `guide` and `help` belong to
-  `nexterm-cli` alone: `wait` asks for `list` once a second.
+  `nexterm-cli` alone: `wait` asks for `list` over and over, today once a
+  second (`src-tauri/cli/src/wait.rs:29`), a rate that may change (see
+  *Not stable*).
 - **Version and unknown commands.** `v` must be 1. Another version is
   refused with `bad_request`, and an unknown `cmd` with `unknown_command`;
   neither is ignored or guessed at (`src-tauri/src/control/protocol.rs:29`,
   `src-tauri/src/control/protocol.rs:222-228`,
   `src-tauri/src/control/server.rs:362-364`, tested at
   `src-tauri/src/control/server.rs:576`).
+- **Keys a later 1.x adds.** An earlier 1.x refuses with `bad_request` a
+  request key that a later 1.x adds, and a key of a command's `args` too:
+  neither is ignored (`src-tauri/src/control/protocol.rs:219-221`,
+  `src/lib/controlScope.js:113-117`, checked for every request at
+  `src/lib/controlDispatcher.js:705`). To work with older 1.x releases as
+  well, a program sends only the five keys above and the `args` that the
+  oldest release it supports takes, as for `.nexterm/commands.json` below.
 
 **Error codes.** `error.code` is one of these, and `nexterm-cli` exits as
 shown (`src-tauri/src/control/protocol.rs:82-97`,
@@ -199,7 +208,7 @@ terminal whether it is working, blocked, done or idle. Claude Code 2.1.295
 and later speak it; what NexTerm shows for it is on
 [Knowing what every terminal is doing](knowing-what-every-terminal-is-doing.md#knowing-what-every-terminal-is-doing).
 NexTerm's side of it stays as below while Settings ▸ Agents & Notifications ▸ Notifications ▸ *Read Agent Status from the Program (OSC 7501)*
-is on, as it is by default (`src/stores/settingsStore.js:289`,
+is on, as it is by default (`src/stores/settingsStore.js:298`,
 `src/components/common/SettingsWindow.jsx:533-537`). Off, NexTerm neither
 answers nor reads (`src-tauri/src/pty/manager.rs:636-642`).
 
@@ -217,8 +226,8 @@ Below, `\e` is ESC and `\a` is BEL, as `printf` writes them.
 
 - **A report** is `\e]7501;` followed by `key=value` pairs joined with `:`,
   ended by `\a` or `\e\\`. Its body, what comes between `\e]7501;` and its
-  end, is at most 4087 bytes (`MAX_BODY_BYTES`); a longer one is ignored
-  whole (`src-tauri/src/pty/program_status.rs:55`,
+  end, is today at most 4087 bytes (`MAX_BODY_BYTES`); a longer one is
+  ignored whole (`src-tauri/src/pty/program_status.rs:55`,
   `src-tauri/src/pty/program_status.rs:188-197`). The keys:
 
 | Key | Values | Source |
@@ -230,6 +239,11 @@ Below, `\e` is ESC and `\a` is BEL, as `printf` writes them.
 | `id` | a record below the program's own, such as a subagent: up to 8 parts joined with `/`, 128 characters in all | `src-tauri/src/pty/program_status.rs:61-63`, `src-tauri/src/pty/program_status.rs:119-136` |
 | `msg` | a message, base64 of UTF-8, up to 2048 bytes once decoded | `src-tauri/src/pty/program_status.rs:57-58` |
 | `title` | a title, base64 of UTF-8, up to 192 bytes once decoded | `src-tauri/src/pty/program_status.rs:59-60` |
+
+The sizes in this section, the body limit and the sizes of `app`, `id`,
+`msg` and `title`, are today's values, not promises: they may change in any
+release, 1.x included (see *Not stable*). A program should stay well within
+them rather than build on the exact numbers.
 
 A key NexTerm does not know is ignored, a malformed pair is skipped, and a
 report without a valid `state` is ignored
@@ -243,14 +257,14 @@ Which programs and records it acts on may grow in 1.x.
 
 **The promise.** From 1.0 on, an upgrade to a later 1.x release keeps your
 settings: everything you set in the Settings window, your keyboard shortcuts
-and the themes you imported (`src/stores/settingsStore.js:460-489`).
+and the themes you imported (`src/stores/settingsStore.js:469-498`).
 
 **Why that needs a rule.** NexTerm saves your settings with a version
 number, `SCHEMA_VERSION = 2` (`src/lib/persistence.js:22`, written at
 `src/lib/persistence.js:45`). Settings saved under another version are not
 read at all: NexTerm starts from its defaults instead
 (`src/lib/persistence.js:32-33`, read for the settings at
-`src/stores/settingsStore.js:461`). So a 1.x release that changes
+`src/stores/settingsStore.js:470`). So a 1.x release that changes
 `SCHEMA_VERSION` must, in the same release, carry the settings saved under
 the old version over to the new one. The test named above pins the number
 to this page, so a change to it fails until someone has checked exactly
@@ -258,7 +272,15 @@ that.
 
 - **A new setting needs no new version.** Only what you changed is saved,
   and a setting missing from what was saved keeps its default
-  (`src/stores/settingsStore.js:454-458`).
+  (`src/stores/settingsStore.js:463-467`).
+- **A renamed key or a changed type needs a migration.** NexTerm reads a
+  saved value only under a key it knows and of its default's type, and
+  drops anything else (`src/stores/settingsStore.js:469-498`). So a 1.x
+  release that renames a setting's key or changes the type of its value
+  must carry the saved value over in the same release, or that setting
+  falls back to its default. CC-08 in
+  `tests/adversarial/compat_contract.test.js` pins every key and the kind of
+  its value, and fails until that is done.
 - **Not covered:** going back to an older version, and data edited by hand.
   Where and how the settings are stored is not part of the contract (see
   *Not stable*).
@@ -312,10 +334,13 @@ These may change in any release, 1.x included. Do not build on them.
   `src/lib/controlDispatcher.js:122-123`), how many terminals `list` gives
   (`src/lib/controlDispatcher.js:77`), the largest request, answer and
   `send` text (`src-tauri/src/control/protocol.rs:32-39`), how long a
-  connection may wait (`src-tauri/src/control/server.rs:9-31`), and how often
+  connection may wait (`src-tauri/src/control/server.rs:9-31`), how often
   NexTerm answers the OSC 7501 probe
-  (`src-tauri/src/pty/program_status.rs:69`). What stays is how a limit says
-  no: `rate_limited` or `too_large`.
+  (`src-tauri/src/pty/program_status.rs:69`), the sizes an OSC 7501 report
+  may have: its body and its `app`, `id`, `msg` and `title`
+  (`src-tauri/src/pty/program_status.rs:55-64`), and how often
+  `nexterm-cli wait` asks for `list` (`src-tauri/cli/src/wait.rs:29`). What
+  stays is how a limit says no: `rate_limited` or `too_large`.
 - **Where the socket or the pipe is.** Its folder and its name are new at
   every start (`src-tauri/src/control/mod.rs:8-18`); read them from
   `NEXTERM_CONTROL`.

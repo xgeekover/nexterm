@@ -2197,6 +2197,83 @@ machine is. No test was removed, skipped or given a longer timeout.
   never got a runner: GitHub's macOS queue had no capacity. Rerun the job.
   It says nothing about the code.
 
+### The 1.0 compatibility contract (T-20261219-224308-3eaa, T-20261220-192319-d037)
+
+[docs/guide/compatibility.md](docs/guide/compatibility.md) says what stays
+the same in every 1.x release. `tests/adversarial/compat_contract.test.js`
+(CC-01 to CC-08, CC-90) reads the page and the code and fails when they
+disagree: nexterm-cli's commands, flags and exit codes (CC-01, CC-02), the
+control API's version, keys, commands, variables and error codes (CC-03,
+CC-04), OSC 7501's answer, keys, values and body limit (CC-05),
+SCHEMA_VERSION and .nexterm/commands.json (CC-06), the page's shape (CC-07),
+and CC-90, one change at a time made in memory and reported under its area.
+Values are found in the code by pattern, never by line number.
+
+Added by T-20261220-192319-d037 (each shown red with the wording it pins
+taken out of a scratch copy of the page):
+
+- **CC-07, F-A6:** the OSC 7501 section says its sizes (the body limit and
+  the sizes of `app`, `id`, `msg` and `title`) are today's values that may
+  change; the control API section says `wait` asks for `list` today once a
+  second, a rate that may change; the unstable limits name the OSC 7501
+  report sizes (program_status.rs:55-64) and wait's poll (wait.rs:29).
+  CC-05 still pins the page's "at most 4087 bytes (`MAX_BODY_BYTES`)" to
+  the code.
+- **CC-07, F-A8:** the control API section says an earlier 1.x refuses with
+  `bad_request` a request key, or a key of a command's `args`, that a later
+  1.x adds.
+- **CC-07, F-A7:** Saved settings says that a renamed key or a changed type
+  needs a migration in the same release, and names CC-08.
+- **CC-08, F-A7:** every SETTINGS_DEFAULTS key (59) and the kind of its
+  value (boolean, number, string, array, object) against the frozen
+  SETTINGS_SHAPE. `settingsShapeProblems` is also run on changed copies: a
+  renamed key, a removed key, a type change (terminalFontSize as a string,
+  terminalCustomThemes as an object) and a new key, each with a message
+  naming the key and what to do (a migration in the same release; for a new
+  key, only the pin, no SCHEMA_VERSION change).
+- **guide.rs `settings_paths_name_the_pages_of_the_settings_tree`** (F-A5,
+  `cargo test --locked guide` in src-tauri/cli): `guide read-screen` names
+  Settings > Automation > Control, `guide wait` names Settings > Agents &
+  Notifications > Notifications, no help or guide text still puts the
+  Control page or the OSC 7501 switch under Terminal, and settingsTree.js
+  still has the pages the texts name. usage.rs's help test asserts the new
+  Control path.
+
+### Windows line endings in source-reading tests (T-20261220-192319-d037)
+
+A Windows checkout has CRLF line endings (git's autocrlf). A test that
+reads a source, doc or workflow file and matches across lines with `\n`
+fails there and passes on macOS and Linux. PR #75's Windows job failed this
+way. `include_str!` and `std::fs::read_to_string` keep the CRLF, and so
+does `readFileSync`. A source-reading test turns `\r\n` into `\n` where it
+reads the file:
+
+- update.rs: `update_the_plugin_is_reached_only_through_the_gate_and_the_hook_reuses_the_exit_cleanup`
+  (its `include_str!` of update.rs and main.rs; the one edit to that test's
+  body) and `update_install_panicking_after_the_hook_is_never_ready_again`
+  (the JoinError branch).
+- guide.rs: `settings_paths_name_the_pages_of_the_settings_tree` (its read
+  of settingsTree.js; its checks are single-line today).
+- `update_store.test.js`: the shared `source()` reader (US-21, US-22,
+  US-31). `updater_manifest.test.js`: LJ-02's read of
+  src-tauri/src/updater/mod.rs.
+- Already safe: compat_contract (`disk()`), ci_workflow (`read()`),
+  ipc_contract, update_restart, settings_tree and toast_store normalise when
+  they read; menu_contract MC-04 matches across lines with `\s*`;
+  updater_config's updates.md check folds all whitespace; power.rs's
+  `the_quit_path_calls_release` and shell_integration.rs's
+  `the_exit_event_removes_the_process_folder` find `\n` + text, which a
+  CRLF file also has, and compare lines through `lines()`; both passed in
+  PR #75's Windows run.
+
+How to check a change on CRLF without Windows: copy the tree without
+node_modules, the target folders and .git, turn every tracked text file to
+CRLF, link node_modules back and run `CI=1 node tests/adversarial/runner.js`
+in the copy (copy tests/fixtures' generated JSON along, or BT-00, NM-01 and
+AH-00 fail for want of `cargo test`). For a Rust test, turn the files it
+reads to CRLF in place, run it, and put them back, checking each file's
+sha256.
+
 ### In-app updates (T-20261219-224308-9456)
 
 NexTerm checks for, downloads and installs its own updates
@@ -2238,6 +2315,14 @@ and `cargo test --locked update_` run them alone):
   `update_install_failing_before_the_hook_stays_ready_and_ends_nothing`
   (review A-R1): an installer that fails after the hook ran ends the process
   (injected, never `ready`); one that fails before it stays `ready`.
+  `update_install_panicking_before_the_hook_goes_back_to_ready`
+  (T-20261220-192319-d037, F-B4): an install that panics before the hook is
+  not left `installing` (busy for good); a drop guard in `install()` puts
+  back `ready` with the same offer and download, and nothing restarts or
+  ends. `update_install_panicking_after_the_hook_is_never_ready_again`: a
+  panic after the hook ran leaves `installing`, a second install is `busy`,
+  and `update_install_and_restart`'s JoinError branch still ends the process
+  (read from the source, as the gate test reads it).
 - `release_on_exit` in main.rs: power.rs's `the_quit_path_calls_release` and
   shell_integration.rs's `the_exit_event_removes_the_process_folder` now
   follow the exit arm into it.
@@ -2281,7 +2366,7 @@ and `cargo test --locked update_` run them alone):
   each mode's description and the line about this build from
   `update_status`). settings_window's buildItems signature check now
   includes `{ updates }`.
-- **`update_store.test.js`** (US-01 to US-11, US-20 to US-30):
+- **`update_store.test.js`** (US-01 to US-11, US-20 to US-31):
   src/stores/updateStore.js through every state against the mock: idle,
   checking, available, downloading, ready, error, not-configured and
   manual; told once per version; "NexTerm is up to date" only when asked;
@@ -2294,6 +2379,11 @@ and `cargo test --locked update_` run them alone):
   `compareVersions` to semver §11 (beta.10 after beta.2, build metadata
   ignored); US-21 pins the palette line, true in every mode; US-30: the same
   entry posted again (Later, Cancel, the same version) keeps its read mark.
+  US-31 (T-20261220-192319-d037, F-B5): `canInstallUpdate` is the one rule
+  Restart Now goes by: true when ready, false after a `not-downloaded`
+  refusal leaves the update idle, and `confirmRestart` then answers
+  `not-ready` without running the restart preparer or the install; its
+  source check pins that `confirmRestart` asks `canInstallUpdate`.
 - **`update_restart.test.js`** (UR-01 to UR-04, UR-10 to UR-12, UR-20 to
   UR-23): src/lib/updateRestart.js counting terminals, agents working,
   waiting and idle, and unsaved tabs from store fixtures (an agent only
@@ -2302,12 +2392,17 @@ and `cargo test --locked update_` run them alone):
   `prepareRestart` (src/hooks/useUnsavedGuard.js): the unsaved prompt
   (kind 'restart') first, the flush only after it, nothing flushed on
   Cancel.
-- **`update_restart_dialog_mounted.test.js`** (UD-01 to UD-06): the warning
+- **`update_restart_dialog_mounted.test.js`** (UD-01 to UD-07): the warning
   mounted with the real store and `prepareRestart`: the counts, Later
   focused and the app held; Escape, Later and the ✕ never reach the
   command; Restart Now only after the prompt and the flush; Cancel installs
   nothing; a rejected command shown with Restart Now offered again; a click
-  in the first moment after opening does not count.
+  in the first moment after opening does not count. UD-07
+  (T-20261220-192319-d037, F-B5): after a `not-downloaded` refusal leaves
+  the update idle, the refusal is shown, Restart Now is disabled with the
+  reason (download it again), a key on it sends nothing and Escape is
+  Later. The stand-in `update_status` answers what the test sets
+  (`ready` by default, reset for each test).
 - **`about_dialog_mounted.test.js`** AB-40 and AB-41: the status line for
   each state, as a polite live region, and Check for Updates running the
   user's check once and keeping the keyboard in the dialog (the second Tab
@@ -2351,7 +2446,9 @@ RN-279 (the bell with the update entry; the ready entry has no ✕), RN-280
 chosen), RN-281 (the restart warning with its counts and the status bar's
 *Update ready*), RN-282 (the warning while installing and after a refused
 install) and RN-283 (the update-available toast with its button, fading
-in only). The
+in only). RN-284 (T-20261220-192319-d037, F-B5): the warning after a
+refusal that left the update idle, Restart Now drawn disabled with its
+reason. The
 Settings tree scenarios count 15 pages and 20 tree items.
 
 Each new check was shown red with the code it covers taken out (the task's

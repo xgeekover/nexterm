@@ -17,6 +17,7 @@ import { mockBridge, UPDATE_PROGRESS_EVENT } from '../../src/lib/ipc.js';
 import {
   RELEASES_URL,
   UPDATE_STATES,
+  canInstallUpdate,
   compareVersions,
   downloadPageUrl,
   resetUpdateStore,
@@ -32,7 +33,8 @@ import { resetToasts, setToastTimers, useToastStore } from '../../src/stores/toa
 import { paletteCommands } from '../../src/lib/paletteItems.js';
 import { runMenuAction } from '../../src/lib/menuActions.js';
 
-const source = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
+// A Windows checkout has CRLF line endings; the source checks match LF.
+const source = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const store = () => useUpdateStore.getState();
 const settle = async () => {
   for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
@@ -689,5 +691,38 @@ describe('Update store: Restart Now, Later and the restart (P6, AC9)', () => {
     store().requestRestart();
     assert.equal(await store().confirmRestart(), 'failed', 'the preparer outlived the session');
     neverInstalled();
+  });
+
+  test('US-31 canInstallUpdate is the rule Restart Now goes by: true when ready, false after the not-downloaded refusal, and confirmRestart then answers not-ready without the preparer or the install (F-B5)', async () => {
+    await readyNsis();
+    assert.equal(canInstallUpdate(store().mode, store().status), true, 'ready');
+    let prepared = 0;
+    setRestartPreparer(async () => {
+      prepared += 1;
+      return true;
+    });
+    // US-25's refusal: the backend has nothing downloaded any more.
+    mockBridge.updateStage = { state: 'idle', offer: null, downloaded: 0, total: null };
+    assert.equal(await store().confirmRestart(), 'failed');
+    assert.deepEqual(store().restartDialog, { phase: 'failed', error: 'not-downloaded' });
+    assert.equal(store().status?.state, 'idle', 'the status was not read again');
+    assert.equal(canInstallUpdate(store().mode, store().status), false, 'Restart Now can install after the refusal');
+    const asked = { prepared, installs: mockBridge.updateRequests.install };
+    assert.equal(await store().confirmRestart(), 'not-ready');
+    assert.deepEqual({ prepared, installs: mockBridge.updateRequests.install }, asked, 'the preparer or the install ran again');
+    assert.deepEqual(store().restartDialog, { phase: 'failed', error: 'not-downloaded' }, 'the warning no longer says why');
+    assert.equal(mockBridge.updateRestarts, 0);
+    // Only a finished download of a kind NexTerm installs itself.
+    const ready = { kind: 'nsis', in_app: true, configured: true, target: 'windows-x86_64-nsis', state: 'ready' };
+    assert.equal(canInstallUpdate('check', ready), true);
+    assert.equal(canInstallUpdate('check', { ...ready, in_app: false }), false, 'a .deb');
+    for (const state of ['idle', 'available', 'downloading', 'installing']) {
+      assert.equal(canInstallUpdate('check', { ...ready, state }), false, state);
+    }
+    assert.equal(canInstallUpdate('check', null), false, 'no status yet');
+    // confirmRestart asks the same rule, before anything else it does.
+    const own = source('../../src/stores/updateStore.js');
+    const confirm = own.slice(own.indexOf('confirmRestart: async () => {'));
+    assert.match(confirm, /^confirmRestart: async \(\) => \{\n(?:.*\n){2}\s+if \(!canInstallUpdate\(get\(\)\.mode, get\(\)\.status\)\) return 'not-ready';\n/);
   });
 });

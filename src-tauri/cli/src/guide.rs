@@ -165,7 +165,7 @@ nexterm-cli guide read-screen - read a terminal, and type into one with send
 
 Use read-screen to see what a terminal shows (the dev server you opened
 with new-split, say) and send to type into one. Both are off until the
-user turns them on. Settings > Terminal > Control has three switches:
+user turns them on. Settings > Automation > Control has three switches:
 
   \"Let programs in terminals control NexTerm\" (on by default)
       notify, set-status, set-title, set-progress, list, new-split, focus
@@ -228,8 +228,9 @@ prints one object on stdout instead: target, outcome (idle, exited,
 closed, blocked, timed_out), status and waited_ms; a blocked one adds
 kind: permission, question, auth or null.
 
-Claude Code that reports its own state (OSC 7501, Settings > Terminal,
-on by default) is a 7 the moment it asks: list shows its activity as
+Claude Code that reports its own state (OSC 7501,
+Settings > Agents & Notifications > Notifications, on by default) is a 7
+the moment it asks: list shows its activity as
 blocked and its activity_kind as permission (it needs your approval),
 question or auth (it needs a sign-in), and wait says which (\"needs
 approval\", \"asks a question\", \"sign-in needed\"). Without such a
@@ -462,6 +463,40 @@ mod tests {
         assert!(control.contains("`send` to a read-only terminal"), "README: the exit codes");
         assert!(control.contains("it is refused with exit 4 (\"that terminal is read-only\")"), "README: send");
         assert!(control.contains("`read-screen` still reads it"), "README: read-screen");
+    }
+
+    #[test]
+    fn settings_paths_name_the_pages_of_the_settings_tree() {
+        // v0.43.0 moved the Control switches to their own page under
+        // Automation and the OSC 7501 switch to Agents & Notifications
+        // (src/components/common/settingsTree.js); the help and the guide
+        // name those pages, in ASCII with '>'.
+        let screen = text(Some("read-screen")).unwrap();
+        assert!(screen.contains("Settings > Automation > Control has three switches"), "{screen}");
+        let wait = text(Some("wait")).unwrap();
+        assert!(
+            wait.contains("(OSC 7501,\nSettings > Agents & Notifications > Notifications, on by default)"),
+            "{wait}"
+        );
+        let mut texts: Vec<String> = all().into_iter().map(str::to_owned).collect();
+        texts.push(crate::usage::help(None));
+        texts.extend(args::COMMANDS.iter().map(|c| crate::usage::help(Some(c))));
+        // Joined, so that this file does not spell the old path itself (the
+        // repository-wide grep for it lists only deliberate fixtures).
+        let old_control = ["Settings", "Terminal", "Control"].join(" > ");
+        for t in &texts {
+            // Words only: a path may wrap at a space.
+            let said = t.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(!said.contains(&old_control), "the Control page moved to Automation: {t}");
+            assert!(!said.contains("Settings > Terminal,"), "the OSC 7501 switch moved to Agents & Notifications: {t}");
+        }
+        // A Windows checkout has CRLF line endings.
+        let tree = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../src/components/common/settingsTree.js"))
+            .unwrap()
+            .replace("\r\n", "\n");
+        for title in ["title: 'Automation'", "title: 'Control'", "title: 'Agents & Notifications'", "title: 'Notifications'"] {
+            assert!(tree.contains(title), "settingsTree.js has no {title}: fix the help and the guide");
+        }
     }
 
     #[test]

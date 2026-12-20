@@ -43,7 +43,19 @@
  * - CC-07: the page's shape: "From 1.0 on" said up front, the five stable
  *   sections, the unstable list naming what Q1 made unstable, no storage key
  *   name in the stable part, every cited path a file of the repository, and
- *   README.md and control-nexterm-from-a-terminal.md linking the page.
+ *   README.md and control-nexterm-from-a-terminal.md linking the page. Also
+ *   (T-20261220-192319-d037, F-A6..F-A8): the OSC 7501 sizes and how often
+ *   `wait` asks for `list` are said to be today's values, and the unstable
+ *   limits name both; the control API says that an earlier 1.x refuses a key
+ *   a later 1.x adds; Saved settings says that a renamed key or a changed
+ *   type needs a migration and names CC-08.
+ * - CC-08: SETTINGS_DEFAULTS (settingsStore.js), imported: every key and the
+ *   kind of its value (boolean, number, string, array, object) are the
+ *   pinned 1.0 shape, SETTINGS_SHAPE. loadSettings reads a saved value only
+ *   under a key it knows and of the default's type, so a renamed or removed
+ *   key, or a changed type, loses what users saved unless a migration ships
+ *   in the same release; a new key only has to be pinned. The comparison is
+ *   run on changed copies too, each change with its own message.
  * - CC-90: the checks on the real page and code with one value changed in
  *   memory, on the page's side or the code's: each change is reported, under
  *   the area it belongs to.
@@ -52,6 +64,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, test, assert } from '../e2e/harness/testFramework.js';
+import { SETTINGS_DEFAULTS } from '../../src/stores/settingsStore.js';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -439,6 +452,115 @@ export function contractProblems(read) {
   return problems;
 }
 
+// ---------------------------------------------------------------------------
+// CC-08: the saved settings' keys and the kinds of their values.
+
+/**
+ * Every setting of 1.0 and the kind of its value, in SETTINGS_DEFAULTS'
+ * order (src/stores/settingsStore.js). Saved settings are read by key and
+ * by type, so this is what an upgrade within 1.x has to keep (Q2). Change it
+ * only with the release that carries the saved values over.
+ */
+export const SETTINGS_SHAPE = Object.freeze({
+  terminalFontFamily: 'string',
+  terminalFontSize: 'number',
+  terminalLineHeight: 'number',
+  terminalCursorStyle: 'string',
+  terminalCursorBlink: 'boolean',
+  terminalScrollback: 'number',
+  terminalRestoreScrollback: 'boolean',
+  terminalCopyContextLines: 'number',
+  terminalTheme: 'string',
+  terminalCustomThemes: 'array',
+  terminalSuggestions: 'boolean',
+  terminalStickyHeader: 'boolean',
+  terminalPromptMarks: 'boolean',
+  terminalClaudeNormalScreen: 'boolean',
+  terminalCopyOnSelect: 'boolean',
+  terminalMouseReporting: 'boolean',
+  terminalMacEditingKeys: 'boolean',
+  terminalOptionAsMeta: 'boolean',
+  terminalBoldBrightColors: 'boolean',
+  terminalKittyKeyboard: 'boolean',
+  terminalOsc52Write: 'boolean',
+  terminalRightClick: 'string',
+  terminalMultiLinePasteWarning: 'string',
+  terminalPasteFilesAsPaths: 'boolean',
+  terminalAutoReplyBatchJob: 'boolean',
+  terminalUserCommands: 'string',
+  terminalDefaultShell: 'string',
+  terminalDefaultCwd: 'string',
+  terminalDefaultCwdPath: 'string',
+  terminalSplitCwd: 'string',
+  terminalHideSingleTabStrip: 'boolean',
+  terminalEqualizeOnSplit: 'boolean',
+  terminalNotifyAfterSeconds: 'number',
+  terminalAgentDoneAfterSeconds: 'number',
+  terminalProgramStatus: 'boolean',
+  terminalProgramNotifications: 'boolean',
+  terminalAttentionFlashFocused: 'boolean',
+  terminalBellAttention: 'boolean',
+  terminalProgress: 'boolean',
+  terminalKeepAwakeWhileAgentsWork: 'boolean',
+  terminalControl: 'boolean',
+  terminalControlTypeAndRead: 'boolean',
+  terminalControlOtherTerminals: 'boolean',
+  terminalsPanelFolder: 'boolean',
+  terminalsPanelBranch: 'boolean',
+  terminalsPanelAgent: 'boolean',
+  terminalsPanelLastNote: 'boolean',
+  terminalsPanelSortAttention: 'boolean',
+  terminalShowResources: 'boolean',
+  editorFontSize: 'number',
+  editorTabSize: 'number',
+  editorWordWrap: 'boolean',
+  editorMinimap: 'boolean',
+  editorRestoreTabs: 'boolean',
+  filesEnableTrash: 'boolean',
+  externalEditorCommand: 'string',
+  reducedMotion: 'boolean',
+  updateMode: 'string',
+  keybindings: 'object',
+});
+
+/** A value's kind: 'array' for a list, 'null', or its typeof. */
+const kindOf = (value) => (Array.isArray(value) ? 'array' : value === null ? 'null' : typeof value);
+
+/**
+ * How `defaults` differs from `shape`, one message per key naming it and
+ * what has to be done; [] when they agree. A pinned key that is gone is a
+ * rename when a new key of the same kind came with it, else a removal.
+ */
+export function settingsShapeProblems(defaults, shape = SETTINGS_SHAPE) {
+  const added = Object.keys(defaults).filter((key) => !Object.hasOwn(shape, key));
+  const out = [];
+  for (const [key, was] of Object.entries(shape)) {
+    if (!Object.hasOwn(defaults, key)) {
+      const to = added.filter((other) => kindOf(defaults[other]) === was);
+      out.push(
+        `${key} (${was}) is pinned but not in SETTINGS_DEFAULTS: ${to.length > 0 ? `renamed (to ${to.join(' or ')}?)` : 'removed'}. ` +
+          `loadSettings (src/stores/settingsStore.js) reads only the keys SETTINGS_DEFAULTS has, so what users saved under ${key} is dropped on load: ` +
+          `carry it over with a migration in the same release, then take ${key} out of SETTINGS_SHAPE.`
+      );
+      continue;
+    }
+    const now = kindOf(defaults[key]);
+    if (now !== was) {
+      out.push(
+        `${key} changed from ${was} to ${now}: loadSettings (src/stores/settingsStore.js) keeps a saved value only of the default's type, ` +
+          `so the ${was} users saved under ${key} is dropped on load: convert it with a migration in the same release, then pin ${key} as ${now} in SETTINGS_SHAPE.`
+      );
+    }
+  }
+  for (const key of added) {
+    out.push(
+      `${key} (${kindOf(defaults[key])}) is new in SETTINGS_DEFAULTS and not pinned: add it to SETTINGS_SHAPE. ` +
+        'A new setting needs no SCHEMA_VERSION change and no migration: settings saved without it load with its default.'
+    );
+  }
+  return out;
+}
+
 /** `read` with one file changed: its one occurrence of `from` made `to`. */
 function edited(rel, from, to) {
   const text = disk(rel);
@@ -506,6 +628,40 @@ describe('The 1.0 compatibility contract: docs/guide/compatibility.md against th
       assert.match(unstable, said, `the unstable list does not name ${what} (Q1)`);
     }
 
+    // F-A6: no number of a limit is promised. The stable sections say the
+    // OSC 7501 sizes and wait's rate are today's values, and the unstable
+    // limits name both.
+    const osc = flat(section(stable, '### OSC 7501'));
+    assert.match(
+      osc,
+      /The sizes in this section, the body limit and the sizes of `app`, `id`, `msg` and `title`, are today's values, not promises: they may change in any release, 1\.x included \(see \*Not stable\*\)/,
+      'the OSC 7501 section no longer says that its sizes are today\'s values that may change (F-A6)'
+    );
+    const api = flat(section(stable, '### Control API v1'));
+    assert.match(
+      api,
+      /`wait` asks for `list` over and over, today once a second \(`src-tauri\/cli\/src\/wait\.rs:29`\), a rate that may change \(see \*Not stable\*\)/,
+      'the control API section promises how often wait asks for list (F-A6)'
+    );
+    for (const [what, said] of [
+      ['the sizes of an OSC 7501 report', /the sizes an OSC 7501 report may have: its body and its `app`, `id`, `msg` and `title` \(`src-tauri\/src\/pty\/program_status\.rs:55-64`\)/],
+      ['how often wait asks for list', /how often `nexterm-cli wait` asks for `list` \(`src-tauri\/cli\/src\/wait\.rs:29`\)/],
+    ]) {
+      assert.match(unstable, said, `the unstable limits do not name ${what} (F-A6)`);
+    }
+    // F-A8: an earlier 1.x refuses a key a later one adds, as commands.json does.
+    assert.match(
+      api,
+      /An earlier 1\.x refuses with `bad_request` a request key that a later 1\.x adds, and a key of a command's `args` too: neither is ignored/,
+      'the control API section no longer says that an earlier 1.x refuses a key a later 1.x adds (F-A8)'
+    );
+    // F-A7: a renamed key or a changed type loses saved values without a migration.
+    assert.match(
+      flat(section(stable, '### Saved settings')),
+      /renames a setting's key or changes the type of its value must carry the saved value over in the same release, or that setting falls back to its default\. CC-08 in `tests\/adversarial\/compat_contract\.test\.js` pins every key/,
+      'Saved settings no longer says that a renamed key or a changed type needs a migration, pinned by CC-08 (F-A7)'
+    );
+
     const cited = [...page.matchAll(/`((?:src-tauri|src|tests)\/[\w./-]+?)(?::\d+(?:-\d+)?)?`/g)].map((m) => m[1]);
     assert.equal(cited.length >= 50, true, `only ${cited.length} citations read from the page`);
     const missing = [...new Set(cited)].filter((rel) => !existsSync(join(ROOT, ...rel.split('/'))));
@@ -513,6 +669,63 @@ describe('The 1.0 compatibility contract: docs/guide/compatibility.md against th
 
     assert.ok(disk('README.md').includes('](docs/guide/compatibility.md'), 'README.md does not link the page');
     assert.ok(disk('docs/guide/control-nexterm-from-a-terminal.md').includes('](compatibility.md'), 'control-nexterm-from-a-terminal.md does not link the page');
+  });
+
+  test('CC-08: every SETTINGS_DEFAULTS key and the kind of its value are the pinned 1.0 shape; a rename, a removal, a type change and a new key are each reported with what to do', () => {
+    assert.equal(Object.keys(SETTINGS_SHAPE).length, 59, 'the 59 settings of 1.0');
+    const problems = settingsShapeProblems(SETTINGS_DEFAULTS);
+    assert.deepEqual(problems, [], `SETTINGS_DEFAULTS (src/stores/settingsStore.js) is not the pinned shape:\n  ${problems.join('\n  ')}`);
+
+    /** The comparison on a copy of the real defaults with `change` made to it. */
+    const changed = (change) => {
+      const copy = { ...SETTINGS_DEFAULTS };
+      change(copy);
+      return settingsShapeProblems(copy);
+    };
+    const lost = (key) => new RegExp(`what users saved under ${key} is dropped on load: carry it over with a migration in the same release, then take ${key} out of SETTINGS_SHAPE\\.$`);
+    const pinIt = (key, kind) =>
+      `${key} (${kind}) is new in SETTINGS_DEFAULTS and not pinned: add it to SETTINGS_SHAPE. A new setting needs no SCHEMA_VERSION change and no migration: settings saved without it load with its default.`;
+
+    // (a) A renamed key: the old one is lost, the new one unpinned.
+    const renamed = changed((d) => {
+      d.terminalTextSize = d.terminalFontSize;
+      delete d.terminalFontSize;
+    });
+    assert.equal(renamed.length, 2, renamed.join('\n'));
+    assert.ok(renamed[0].startsWith('terminalFontSize (number) is pinned but not in SETTINGS_DEFAULTS: renamed (to terminalTextSize?). loadSettings'), renamed[0]);
+    assert.match(renamed[0], lost('terminalFontSize'));
+    assert.equal(renamed[1], pinIt('terminalTextSize', 'number'));
+
+    // (b) A removed key.
+    const removed = changed((d) => delete d.reducedMotion);
+    assert.equal(removed.length, 1, removed.join('\n'));
+    assert.ok(removed[0].startsWith('reducedMotion (boolean) is pinned but not in SETTINGS_DEFAULTS: removed. loadSettings'), removed[0]);
+    assert.match(removed[0], lost('reducedMotion'));
+
+    // (c) A changed type: a number made a string, a list made an object, an object made a list.
+    for (const [key, value, was, now] of [
+      ['terminalFontSize', '13', 'number', 'string'],
+      ['terminalCustomThemes', {}, 'array', 'object'],
+      ['keybindings', [], 'object', 'array'],
+    ]) {
+      const retyped = changed((d) => {
+        d[key] = value;
+      });
+      assert.deepEqual(
+        retyped,
+        [
+          `${key} changed from ${was} to ${now}: loadSettings (src/stores/settingsStore.js) keeps a saved value only of the default's type, ` +
+            `so the ${was} users saved under ${key} is dropped on load: convert it with a migration in the same release, then pin ${key} as ${now} in SETTINGS_SHAPE.`,
+        ],
+        key
+      );
+    }
+
+    // (d) A new key, not yet pinned: no migration, no SCHEMA_VERSION change.
+    assert.deepEqual(changed((d) => (d.terminalLigatures = true)), [pinIt('terminalLigatures', 'boolean')]);
+
+    // The pin itself is no migration: the saved settings' version is still 2 (CC-06).
+    assert.match(disk(FILES.persistence), /^export const SCHEMA_VERSION = 2;$/m);
   });
 
   test('CC-90: one value changed in memory, on the page\'s side or the code\'s, is reported under its area', () => {

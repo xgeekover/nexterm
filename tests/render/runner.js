@@ -7734,6 +7734,32 @@ scenario(
   }
 );
 
+scenario(
+  'RN-284',
+  'the restart warning after a not-downloaded refusal that left the update idle: the reason as an alert, Later, and Restart Now off with why (F-B5)',
+  () => {
+    arrangeRestart('failed', 'not-downloaded');
+    // update_status read again after the refusal: nothing is downloaded.
+    useUpdateStore.setState({ state: 'idle', status: { ...useUpdateStore.getState().status, state: 'idle' } });
+  },
+  (html) => {
+    const box = restartBox(html);
+    expectThat(/data-restart-phase="failed"/.test(box), `not failed: ${box}`);
+    const alert = /<p\b[^>]*\sdata-restart-error="not-downloaded"[^>]*>([\s\S]*?)<\/p>/.exec(box);
+    expectThat(alert && /\srole="alert"/.test(alert[0]), `no alert: ${box}`);
+    expectThat(
+      visibleText(alert[1]).trim() === 'The update has not been downloaded (not-downloaded). NexTerm did not restart: everything is still open.',
+      `the alert: ${alert?.[1]}`
+    );
+    const [close, later, restart] = buttonsIn(box);
+    expectThat(JSON.stringify([close?.title, later?.text, restart?.text]) === JSON.stringify(['Close', 'Later', 'Restart Now']), `the buttons: ${JSON.stringify(buttonsIn(box))}`);
+    expectThat(!later.disabled, 'Later is off');
+    expectThat(restart.disabled, 'a dead Restart Now is offered: nothing is downloaded to install');
+    expectThat(restart.title === 'The update has to be downloaded again before NexTerm can restart into it', `Restart Now's title: ${JSON.stringify(restart.title)}`);
+    resetUpdateStore();
+  }
+);
+
 // ---- The Settings tree, its search and the row a result marks (T-20261213-122228-9c68) ----
 //
 // The window shows one page at a time (settingsTree.js): a tree of 5

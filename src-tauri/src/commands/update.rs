@@ -68,7 +68,10 @@
 //!   [`INSTALLER_NOT_STARTED_EXIT_CODE`] instead of going back to `ready`
 //!   (the download is not kept; the next start can check again). A failure
 //!   before the hook (unpacking the download) changes nothing: still
-//!   `ready`, `install-failed`, try again.
+//!   `ready`, `install-failed`, try again. A panic is taken the same way: one
+//!   before the hook puts the download back (`ready`, [`Installing`]); one
+//!   after it leaves the session `installing` and the command ends the
+//!   process.
 //! - macOS and Linux: the install replaces the app (the .app, the AppImage)
 //!   and returns, and NexTerm restarts with `AppHandle::request_restart`
 //!   (tauri 2.11.5 app.rs:615): it asks the event loop to exit, so
@@ -398,6 +401,33 @@ impl<U> Drop for Running<'_, U> {
     }
 }
 
+/// [`Stage::Installing`] while the installer runs: put back to `ready` (the
+/// same offer and download) if it is dropped armed — the install panicked,
+/// or failed before the hook — so a session is never stuck `busy`. Not once
+/// the installer's hook ran ([`Session::cleaned_up`]): the app is shut down
+/// for the installer then, and is never `ready` again (module docs).
+struct Installing<'a, U> {
+    session: &'a Session<U>,
+    undo: Option<Stage<U>>,
+}
+
+impl<U> Installing<'_, U> {
+    /// The install went through: `installing` until the restart.
+    fn finish(mut self) {
+        self.undo = None;
+    }
+}
+
+impl<U> Drop for Installing<'_, U> {
+    fn drop(&mut self) {
+        if let Some(undo) = self.undo.take() {
+            if !self.session.cleaned_up() {
+                *self.session.stage.lock() = undo;
+            }
+        }
+    }
+}
+
 /// [`update_check`]'s work. `ask` is the request to the endpoint, given the
 /// build's target; it is called only when the build and the session allow a
 /// check, and answers the update found (or `None`) or the plugin's words.
@@ -477,7 +507,10 @@ where
 /// installer's hook ran puts the download back (`ready`, try again); one
 /// that fails after it calls `gone` — the end of the process in the app
 /// ([`INSTALLER_NOT_STARTED_EXIT_CODE`]), since the app is already shut down
-/// for the installer — and is never `ready` again (module docs).
+/// for the installer — and is never `ready` again (module docs). The same
+/// holds for an install that panics: before the hook, the download is put
+/// back ([`Installing`]); after it, the session stays `installing` and the
+/// command's JoinError branch ends the process.
 pub fn install<U, I, T, G>(updates: &Updates, session: &Session<U>, install: I, then: T, gone: G) -> Result<(), UpdateError>
 where
     U: Clone,
@@ -497,17 +530,21 @@ where
         *stage = Stage::Installing(offer.clone(), bytes.clone());
         Ok((offer, bytes))
     })??;
+    // Should `install` panic, dropping this puts the download back.
+    let installing = Installing { session, undo: Some(Stage::Ready(offer.clone(), bytes.clone())) };
     if let Err(detail) = install(&offer.update, &bytes) {
         if session.cleaned_up() {
             // The hook ran, then the installer did not start: the app is shut
-            // down and may not use Tauri's API again. No way back to `ready`.
+            // down and may not use Tauri's API again. No way back to `ready`
+            // (`installing` puts nothing back now).
             gone(&detail);
             return Err(UpdateError::with(Code::InstallFailed, detail));
         }
         // The bytes are still good: the user may try again.
-        *session.stage.lock() = Stage::Ready(offer, bytes);
+        drop(installing);
         return Err(UpdateError::with(Code::InstallFailed, detail));
     }
+    installing.finish();
     then();
     Ok(())
 }
@@ -648,7 +685,8 @@ pub async fn update_install_and_restart(app: AppHandle) -> Result<(), String> {
     })
     .await
     .map_err(|e| {
-        // The install panicked: ended too if the app was shut down for it.
+        // The install panicked: ended too if the app was shut down for it
+        // (otherwise `install` put the download back: `ready`).
         if cleaned_up.load(Ordering::SeqCst) {
             std::process::exit(INSTALLER_NOT_STARTED_EXIT_CODE);
         }
@@ -1007,6 +1045,97 @@ mod tests {
         assert_eq!((calls.installed.get(), calls.restarted.get(), calls.ended.get()), (2, 1, 0));
     }
 
+    /// F-B4: an install that panics before the installer's hook (in the
+    /// plugin's unpacking, say) is not left `installing`, busy for good: it
+    /// goes back to `ready` with the same offer and download, as a failure
+    /// there does. Nothing restarts and nothing is ended.
+    #[test]
+    fn update_install_panicking_before_the_hook_goes_back_to_ready() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        let updates = configured(BundleType::Nsis, false);
+        let session = Session::<Fake>::default();
+        let calls = Calls::default();
+        at(&session, ready("2.0.0"));
+        let panicked = catch_unwind(AssertUnwindSafe(|| {
+            install(
+                &updates,
+                &session,
+                |_, _| {
+                    calls.installed.set(calls.installed.get() + 1);
+                    panic!("the download could not be unpacked")
+                },
+                || calls.restarted.set(calls.restarted.get() + 1),
+                |_| calls.ended.set(calls.ended.get() + 1),
+            )
+        }));
+        assert!(panicked.is_err(), "the install did not panic");
+        assert!(!session.cleaned_up());
+        let status = session.status(&updates, "1.0.0");
+        assert_eq!(status.state, Phase::Ready, "left {:?}: busy until NexTerm restarts", status.state);
+        assert_eq!((status.version.as_deref(), status.downloaded), (Some("2.0.0"), 3), "not the same offer and download");
+        assert_eq!((calls.installed.get(), calls.restarted.get(), calls.ended.get()), (1, 0, 0));
+        // Not busy: Restart Now can be tried again, on the same bytes.
+        let again = std::cell::RefCell::new(Vec::<String>::new());
+        let tried = install(
+            &updates,
+            &session,
+            |update, bytes| {
+                again.borrow_mut().push(format!("install {} {bytes:?}", update.0));
+                Ok(())
+            },
+            || again.borrow_mut().push("restart".into()),
+            |_| again.borrow_mut().push("ended".into()),
+        );
+        assert_eq!(tried, Ok(()));
+        assert_eq!(*again.borrow(), ["install 2.0.0 [1, 2, 3]", "restart"]);
+    }
+
+    /// F-B4, the A-R1 side: a panic after the hook ran (the app is shut down
+    /// for the installer) never puts the session back to `ready`. It stays
+    /// `installing`, another Restart Now is busy, and the command's own
+    /// JoinError branch ends the process.
+    #[test]
+    fn update_install_panicking_after_the_hook_is_never_ready_again() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        let updates = configured(BundleType::Nsis, false);
+        let session = Session::<Fake>::default();
+        let calls = Calls::default();
+        at(&session, ready("2.0.0"));
+        let hook = installer_exit_hook(session.cleanup_marker(), || {});
+        let panicked = catch_unwind(AssertUnwindSafe(|| {
+            install(
+                &updates,
+                &session,
+                |_, _| {
+                    calls.installed.set(calls.installed.get() + 1);
+                    hook();
+                    panic!("the installer could not be started")
+                },
+                || calls.restarted.set(calls.restarted.get() + 1),
+                |_| calls.ended.set(calls.ended.get() + 1),
+            )
+        }));
+        assert!(panicked.is_err(), "the install did not panic");
+        assert!(session.cleaned_up());
+        assert_ne!(state(&updates, &session), Phase::Ready, "back to ready in a shut-down app");
+        assert_eq!(state(&updates, &session), Phase::Installing);
+        // `gone` is for an error install answers; a panic never answers.
+        assert_eq!((calls.installed.get(), calls.restarted.get(), calls.ended.get()), (1, 0, 0));
+        assert_eq!(code(calls.install(&updates, &session, Ok(()))), "busy");
+        assert_eq!(calls.installed.get(), 1, "a second install ran");
+        // The panic reaches update_install_and_restart as a JoinError, which
+        // ends the process when the hook ran. A Windows checkout has CRLF
+        // line endings, and include_str! keeps them.
+        let src = include_str!("update.rs").replace("\r\n", "\n");
+        let production = &src[..src.find("\n#[cfg(test)]").expect("update.rs's tests")];
+        let command = &production[production.find("pub async fn update_install_and_restart(").unwrap()..];
+        let joined = &command[command.find(".await\n    .map_err(|e| {").expect("the JoinError branch")..];
+        assert!(
+            joined.contains("if cleaned_up.load(Ordering::SeqCst) {\n            std::process::exit(INSTALLER_NOT_STARTED_EXIT_CODE);"),
+            "{joined}"
+        );
+    }
+
     /// A failed check puts back what was found before; a failed download
     /// leaves the update available, with nothing kept.
     #[test]
@@ -1168,7 +1297,7 @@ mod tests {
     /// `RunEvent::Exit` does, through the same function, then Tauri's cleanup.
     #[test]
     fn update_the_plugin_is_reached_only_through_the_gate_and_the_hook_reuses_the_exit_cleanup() {
-        let src = include_str!("update.rs");
+        let src = include_str!("update.rs").replace("\r\n", "\n");
         let production = &src[..src.find("\n#[cfg(test)]").expect("update.rs's tests")];
         assert_eq!(production.matches("updater_builder()").count(), 1, "one way to the plugin");
         assert_eq!(production.matches(".updater()").count(), 0);
@@ -1189,7 +1318,7 @@ mod tests {
         let command = &production[production.find("pub async fn update_install_and_restart(").unwrap()..];
         assert!(command.contains("|_| std::process::exit(INSTALLER_NOT_STARTED_EXIT_CODE),"), "{command}");
 
-        let main = include_str!("../main.rs");
+        let main = include_str!("../main.rs").replace("\r\n", "\n");
         let exit = &main[main.find("tauri::RunEvent::Exit = event").expect("the exit event")..];
         let exit = &exit[..exit.find('}').expect("the end of the exit arm")];
         assert!(exit.lines().any(|l| l.trim() == "release_on_exit(&control);"), "{exit}");

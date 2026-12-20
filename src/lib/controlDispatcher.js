@@ -825,7 +825,7 @@ async function sendControlSettings(values) {
 }
 
 /**
- * Keep the backend told what Settings ▸ Terminal ▸ Control allows: now, and
+ * Keep the backend told what Settings ▸ Automation ▸ Control allows: now, and
  * on every change to one of the three, in order. Turning the first off is
  * how the backend closes its listener and drops every token (D5).
  *

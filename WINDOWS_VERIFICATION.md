@@ -1281,7 +1281,7 @@ check is for.
 3. `nexterm-cli new-split --down -- dir` → a split below, `dir` typed and
    run there, the new tab's id printed. `nexterm-cli send --to child:<that id>
    "echo hi" --keys Enter` → refused: typing is off. Turn on Settings ▸
-   Terminal ▸ Control ▸ *Let programs type into and read terminals*, repeat →
+   Automation ▸ Control ▸ *Let programs type into and read terminals*, repeat →
    typed into the split, which flashes and shows a mark naming the caller;
    *Show Control Log* in the palette lists the call without the text.
    `nexterm-cli read-screen --of child:<id> --lines 20` → its last lines.
@@ -1755,7 +1755,7 @@ code with `$LASTEXITCODE` in PowerShell, `%ERRORLEVEL%` in cmd):
    no colour codes, no `?`, no boxes.
 2. **V58-2:** Run `nexterm-cli guide <topic>` for each of the six topics:
    each exits 0 and starts with `nexterm-cli guide <topic> - `. `guide
-   read-screen` names the three switches of Settings ▸ Terminal ▸ *Control*
+   read-screen` names the three switches of Settings ▸ Automation ▸ *Control*
    as the Settings window does (*Let Programs in Terminals Control NexTerm*,
    *Let Programs Type Into and Read Terminals*, *Let Programs Control Other
    Terminals*), says the first is on and the other two off by default, and
@@ -2189,7 +2189,7 @@ build, in a PowerShell terminal:
    with the IME: nothing reaches the prompt, and one error toast says the
    terminal is read-only, however fast you type. Select some output
    and press `Ctrl+C`: it is copied. `Shift+PageUp` scrolls.
-3. **V69-3:** In another terminal, with Settings ▸ Terminal ▸ *Control* ▸
+3. **V69-3:** In another terminal, with Settings ▸ Automation ▸ *Control* ▸
    *Let programs type into and read terminals* and *Let programs control
    other terminals* on, run `nexterm-cli send --to <the read-only one> "dir"`
    (its id from `nexterm-cli list`) and `echo $LASTEXITCODE`: 4, the message
@@ -2376,7 +2376,7 @@ agent_activity.test.js (AA-51). No suite runs wait against a real NexTerm,
 or with the real clock past a first poll; none runs Claude Code, and none
 reaches Windows' named pipe from cmd, PowerShell or WSL. The exit code is `%ERRORLEVEL%` in
 cmd, `$LASTEXITCODE` in PowerShell and `$?` in WSL. On a release build,
-with Settings ▸ Terminal ▸ *Control* ▸ *Let programs type into and read
+with Settings ▸ Automation ▸ *Control* ▸ *Let programs type into and read
 terminals* on (V74-5 types a command into a split), in a PowerShell
 terminal A:
 

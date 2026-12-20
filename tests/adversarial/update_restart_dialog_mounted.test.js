@@ -49,9 +49,10 @@ const STAND_INS = {
     export const calls = [];
     // What the bundled plain modules (openExternal.js, by way of the counts' helpers) import.
     export const invoke = async (command) => { calls.push(command); return null; };
-    export const control = { install: async () => null };
+    // What update_install_and_restart does, and the state update_status answers (ready unless a case says otherwise).
+    export const control = { install: async () => null, status: 'ready' };
     const status = (state) => ({ kind: 'nsis', in_app: true, configured: true, target: 'windows-x86_64-nsis', state, version: '2.0.0' });
-    export const updateStatus = async () => { calls.push('update_status'); return status('ready'); };
+    export const updateStatus = async () => { calls.push('update_status'); return status(control.status); };
     export const updateCheck = async () => { calls.push('update_check'); return status('ready'); };
     export const updateDownload = async () => { calls.push('update_download'); return status('ready'); };
     export const updateInstallAndRestart = async () => { calls.push('update_install_and_restart'); return control.install(); };
@@ -134,6 +135,7 @@ async function fresh() {
     log.push('command');
     return null;
   };
+  ui.control.status = 'ready';
   log = [];
   guard = deferred();
   flush = deferred();
@@ -301,6 +303,42 @@ describe('Restart warning, mounted (AC9)', () => {
       assert.deepEqual(log, [], 'the second click of a double-click started the restart');
       assert.equal(installs(), 0);
       assert.equal(isOpen(p), true);
+    });
+  });
+
+  test('UD-07 a not-downloaded refusal that leaves the update idle: said, Restart Now off with why, a key on it sends nothing, Escape is Later (F-B5)', async () => {
+    await onPage(async (p) => {
+      ui.control.install = async () => {
+        log.push('command');
+        // The backend had nothing downloaded: update_status reads idle now.
+        ui.control.status = 'idle';
+        throw new Error('not-downloaded');
+      };
+      await open(p);
+      press(p, button(p, 'Restart Now'));
+      guard.resolve('save');
+      flush.resolve();
+      await letItRun();
+      assert.equal(installs(), 1);
+      const alert = p.document.querySelector('[data-restart-error]');
+      assert.equal(alert?.getAttribute('data-restart-error'), 'not-downloaded');
+      assert.equal(alert?.getAttribute('role'), 'alert');
+      assert.ok(alert?.textContent.includes('(not-downloaded)'), alert?.textContent);
+      assert.equal(ui.useUpdateStore.getState().status?.state, 'idle', 'the status was not read again');
+      const restart = button(p, 'Restart Now');
+      assert.equal(restart.hasAttribute('disabled'), true, 'a dead Restart Now is offered');
+      assert.equal(restart.getAttribute('title'), 'The update has to be downloaded again before NexTerm can restart into it');
+      assert.ok(button(p, 'Later'), 'no Later');
+      const before = [...log];
+      press(p, restart);
+      await letItRun();
+      assert.equal(installs(), 1, 'a second update_install_and_restart');
+      assert.deepEqual(log, before, 'the unsaved prompt or the flush ran again');
+      assert.equal(isOpen(p), true);
+      p.keydown('Escape');
+      await letItRun();
+      assert.equal(isOpen(p), false, 'Escape is not Later');
+      assert.equal(installs(), 1);
     });
   });
 });

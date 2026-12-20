@@ -115,6 +115,12 @@ export const RESTART_PHASE_TEXT = Object.freeze({
   restarting: 'Restarting NexTerm\u{2026}',
 });
 
+/**
+ * Restart Now's title while it is off with nothing to install (F-B5): a
+ * refusal left the update not ready (`not-downloaded`, say).
+ */
+export const RESTART_NOT_READY_TEXT = 'The update has to be downloaded again before NexTerm can restart into it';
+
 /** Why a restart did not happen: what went wrong, and that nothing was closed. */
 export function restartErrorText(code, words) {
   const what = code === 'unsaved-check-failed' ? 'Could not check for unsaved changes' : words;

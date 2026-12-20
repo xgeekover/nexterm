@@ -20,6 +20,15 @@ export const SETTINGS_KEY = 'nexterm.settings';
  * themselves, because storage holds only what differs from this list.
  * `persistSettings` says what that means for a payload saved by v0.6.x or
  * earlier, which holds every key.
+ *
+ * Renaming a key or changing the type of its value loses what users saved:
+ * `loadSettings` reads a saved value only under a key listed here and of the
+ * default's type, and drops anything else. Either change needs a migration
+ * that carries the saved value over, in the same release (an upgrade within
+ * 1.x keeps the settings: docs/guide/compatibility.md, Saved settings).
+ * tests/adversarial/compat_contract.test.js CC-08 pins every key and the kind
+ * of its value (SETTINGS_SHAPE) and fails until that is done; a new key only
+ * has to be added there, with no SCHEMA_VERSION change.
  */
 export const SETTINGS_DEFAULTS = {
   terminalFontFamily: '',
@@ -330,7 +339,7 @@ export const SETTINGS_DEFAULTS = {
    */
   terminalKeepAwakeWhileAgentsWork: false,
   /**
-   * Settings ▸ Terminal ▸ Control (stage 7, spec D5): what a program running
+   * Settings ▸ Automation ▸ Control (stage 7, spec D5): what a program running
    * in a terminal NexTerm started may ask of NexTerm through `nexterm-cli` —
    * reachable only from those terminals (each shell gets a token of its own,
    * the address of a socket or pipe only this user can open, and nothing

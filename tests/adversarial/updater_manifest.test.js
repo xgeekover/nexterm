@@ -116,7 +116,8 @@ function inTempDir(fn) {
 
 /** The kinds' latest.json keys, as src-tauri/src/updater/mod.rs builds them. */
 function rustTargetKeys() {
-  const src = readFileSync(join(ROOT, 'src-tauri', 'src', 'updater', 'mod.rs'), 'utf8');
+  // A Windows checkout has CRLF line endings; the method ends below are LF.
+  const src = readFileSync(join(ROOT, 'src-tauri', 'src', 'updater', 'mod.rs'), 'utf8').replace(/\r\n/g, '\n');
   const body = (signature) => {
     const at = src.indexOf(signature);
     assert.ok(at >= 0, `mod.rs has ${signature}`);

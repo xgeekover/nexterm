@@ -88,7 +88,7 @@ const SETTINGS_KEYS = [
   'terminalKittyKeyboard',
   // Bundle 2, A8: programs putting text on the clipboard with OSC 52 (off).
   'terminalOsc52Write',
-  // Settings ▸ Terminal ▸ Control (stage 7, spec D5): what programs in
+  // Settings ▸ Automation ▸ Control (stage 7, spec D5): what programs in
   // terminals may ask of NexTerm through nexterm-cli.
   'terminalControl',
   'terminalControlTypeAndRead',

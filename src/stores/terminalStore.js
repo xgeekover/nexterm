@@ -1415,7 +1415,7 @@ const withoutAgentReports = (tab, since) =>
 
 /**
  * What every shell waits for before it is started: settled once the backend
- * has been told what Settings ▸ Terminal ▸ Control allows (stage 7,
+ * has been told what Settings ▸ Automation ▸ Control allows (stage 7,
  * src/lib/controlBridge.js). The backend listens from its own start with
  * the spec's defaults and gives each shell it spawns a token then; a user
  * who turned the API off must not have the first shells of a session get

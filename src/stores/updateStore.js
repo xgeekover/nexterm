@@ -224,6 +224,18 @@ export const UPDATE_OFFER_LABELS = Object.freeze({
   'try-again': 'Try Again',
 });
 
+/**
+ * Whether Restart Now can install for `mode` and `status` (the last
+ * `update_status` answer): `updateActions` answers INSTALL_AND_RESTART to
+ * RESTART_CONFIRMED — a finished download of a kind NexTerm installs itself.
+ * The one rule `confirmRestart` goes by, and the restart warning's (F-B5): it
+ * turns Restart Now off when false, as after a refusal that left the update
+ * not ready (`not-downloaded`).
+ */
+export function canInstallUpdate(mode, status) {
+  return updateActions(mode, status, { type: E.RESTART_CONFIRMED }).includes(A.INSTALL_AND_RESTART);
+}
+
 /** A test's hook for the opener; App.jsx hands in openExternal (src/lib/openExternal.js). */
 let opener = null;
 
@@ -562,8 +574,8 @@ export const useUpdateStore = create((set, get) => {
     confirmRestart: async () => {
       const dialog = get().restartDialog;
       if (dialog && (RESTART_BUSY.has(dialog.phase) || dialog.phase === 'restarting')) return 'busy';
+      if (!canInstallUpdate(get().mode, get().status)) return 'not-ready';
       const actions = updateActions(get().mode, get().status, { type: E.RESTART_CONFIRMED });
-      if (!actions.includes(A.INSTALL_AND_RESTART)) return 'not-ready';
       set({ restartDialog: { phase: 'saving', error: null } });
       let go = false;
       try {
