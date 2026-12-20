@@ -11,6 +11,7 @@ import { DEFAULT_RESOLVED, keysFor, shortcutLabel } from './keybindings.js';
 import { useSettingsStore } from '../stores/settingsStore.js';
 import { useTerminalStore } from '../stores/terminalStore.js';
 import { useEditorStore } from '../stores/editorStore.js';
+import { checkForUpdatesByUser } from '../stores/updateStore.js';
 import { closeActive, findActive, keyboardPlace, saveActive, splitActive, toggleZoomActive } from './workbenchCommands.js';
 
 /** Drive the window we are drawing chrome for. No-op in a browser. */
@@ -109,6 +110,13 @@ export function runMenuAction(id) {
       // and (on macOS) the native NexTerm and Help menus.
       settings.setAboutOpen?.(true);
       break;
+    case 'check-for-updates':
+      // Help ▸ Check for Updates… (the native Help menu on macOS, ☰ ▸ Help
+      // elsewhere): the palette's and the About window's check too
+      // (src/stores/updateStore.js). Told in a toast either way; nothing is
+      // downloaded or restarted by asking.
+      checkForUpdatesByUser();
+      break;
     default:
       break;
   }
@@ -163,10 +171,14 @@ const MENU_SPEC = [
     ],
   },
   // No shortcut: About is reached from here, the palette and the status
-  // bar's version (keybinding_table.test.js names it as the exception).
+  // bar's version; Check for Updates… from here, the palette and the About
+  // window (keybinding_table.test.js names both as the exceptions).
   {
     title: 'Help',
-    items: [{ id: 'about', label: 'About NexTerm' }],
+    items: [
+      { id: 'about', label: 'About NexTerm' },
+      { id: 'check-for-updates', label: 'Check for Updates…' },
+    ],
   },
 ];
 

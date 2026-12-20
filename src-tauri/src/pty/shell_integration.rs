@@ -2868,12 +2868,20 @@ PS0='$(__systemd_osc_context_ps0)'"${PS0:-}"
     /// `the_quit_path_calls_release` does.
     #[test]
     fn the_exit_event_removes_the_process_folder() {
+        // The exit arm hands its cleanup to `release_on_exit`, which the
+        // updater's Windows install runs too (commands/update.rs).
         let main = include_str!("../main.rs");
         let exit = &main[main.find("tauri::RunEvent::Exit = event").expect("the exit event")..];
         let exit = &exit[..exit.find('}').expect("the end of the exit arm")];
         assert!(
-            exit.lines().any(|line| line.trim() == "pty::shell_integration::remove_process_dir();"),
-            "the exit arm no longer removes the shell-integration folder:\n{exit}"
+            exit.lines().any(|line| line.trim() == "release_on_exit(&control);"),
+            "the exit arm no longer runs release_on_exit:\n{exit}"
+        );
+        let cleanup = &main[main.find("\npub fn release_on_exit(").expect("release_on_exit")..];
+        let cleanup = &cleanup[..cleanup.find("\n}").expect("the end of release_on_exit")];
+        assert!(
+            cleanup.lines().any(|line| line.trim() == "pty::shell_integration::remove_process_dir();"),
+            "release_on_exit no longer removes the shell-integration folder:\n{cleanup}"
         );
     }
 

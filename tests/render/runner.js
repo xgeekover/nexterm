@@ -95,10 +95,12 @@ const { useAgentHistoryPromptStore } = await import('../../src/stores/agentHisto
 const { useTabSwitcherStore } = await import('../../src/stores/tabSwitcherStore.js');
 const { useToastStore, setToastTimers, resetToasts, TOAST_MS } = await import('../../src/stores/toastStore.js');
 const { useResourceUsageStore } = await import('../../src/stores/resourceUsageStore.js');
+// In-app updates (B7): About's status line and the bell's update entry read it.
+const { useUpdateStore, resetUpdateStore } = await import('../../src/stores/updateStore.js');
 const { default: App } = await import('../../src/App.jsx');
 const TERMINAL_THEMES_MODULE = await import('../../src/lib/terminalThemes.js');
 
-const STORES = [useTerminalStore, useEditorStore, useSettingsStore, useGitStore, usePathDropStore, useBranchStore, useProjectCommandsStore, useSystemStore, useControlLogStore, useAgentHistoryStore, useAgentHistoryPromptStore, useTabSwitcherStore, useToastStore, useResourceUsageStore];
+const STORES = [useTerminalStore, useEditorStore, useSettingsStore, useGitStore, usePathDropStore, useBranchStore, useProjectCommandsStore, useSystemStore, useControlLogStore, useAgentHistoryStore, useAgentHistoryPromptStore, useTabSwitcherStore, useToastStore, useResourceUsageStore, useUpdateStore];
 
 /**
  * Every store as the app created it, taken before any case touches it.
@@ -5483,7 +5485,9 @@ check('RN-227', 'at 960px and wider the title bar does not overlap and the statu
   expectThat(/SHRINKS\.has\(item\.id\) \? 'min-w-0' : 'shrink-0'/.test(status), 'the folder and cwd items do not shrink');
   expectThat(/<span className="truncate">\{item\.text\}<\/span>/.test(status), "an item's text does not truncate");
   expectThat(/<div className="flex-1 min-w-0 flex items-center h-full overflow-hidden">\s*\{left\.map/.test(status), 'the left group is not flex-1 min-w-0');
-  expectThat(/<div className="shrink-0 flex items-center h-full">\s*\{right\.map\(\(it\) => \(\s*<StatusItem key=\{it\.id\} item=\{it\} \/>\s*\)\)\}\s*<NotificationCenter \/>/.test(status), 'the right group, with the bell, can shrink');
+  // B7 (P6): the Update ready chip, drawn only while an update waits, sits between the items and the bell.
+  expectThat(/<div className="shrink-0 flex items-center h-full">\s*\{right\.map\(\(it\) => \(\s*<StatusItem key=\{it\.id\} item=\{it\} \/>\s*\)\)\}\s*<UpdateReadyItem \/>\s*<NotificationCenter \/>/.test(status), 'the right group, with the bell, can shrink');
+  expectThat(/className="h-full px-2 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer [^"]*"/.test(status), 'the Update ready chip can shrink');
   expectThat(/className="h-statusbar shrink-0 flex items-center justify-between [^"]*overflow-hidden"/.test(status) && !/flex-wrap/.test(status), 'the status bar can wrap or grow');
 });
 
@@ -7528,10 +7532,212 @@ scenario(
 );
 __setBuildInfo(null);
 
+// ---- In-app updates: About's status line, the update entry (T-20261219-224308-9456, B7, P4) ----
+// The update store is one of STORES, so `reset` and `renderArranged` cover it.
+
+scenario(
+  'RN-278',
+  'About NexTerm with an update found: the line "NexTerm 2.0.0 is available" (a polite status) under Version and Updated, and a Check for Updates button after the quiet Close',
+  () => {
+    reset();
+    resetUpdateStore();
+    __setBuildInfo(BUILT);
+    useUpdateStore.setState({ state: 'available', version: '2.0.0' });
+    useSettingsStore.getState().setAboutOpen(true);
+  },
+  (html) => {
+    const box = aboutBox(html);
+    expectThat(box, 'the dialog is not open');
+    const line = /<p\b[^>]*\sdata-about-field="update"[^>]*>([\s\S]*?)<\/p>/.exec(box);
+    expectThat(line && visibleText(line[1]).trim() === 'NexTerm 2.0.0 is available', `the update line: ${line?.[1]}`);
+    expectThat(/\srole="status"/.test(line[0]) && /\saria-live="polite"/.test(line[0]), `not a polite status: ${line[0]}`);
+    // Close is named by its aria-label (an icon), Check for Updates by its words.
+    const labels = buttonsIn(box).map((b) => b.label ?? b.text);
+    expectThat(JSON.stringify(labels) === JSON.stringify(['Close', 'Check for Updates']), `the buttons: ${JSON.stringify(labels)}`);
+    const text = visibleText(box).replace(/\s+/g, ' ');
+    expectThat(text.indexOf('Updated 2026-12-10') < text.indexOf('NexTerm 2.0.0 is available'), `the line is not under the rows: ${text}`);
+    expectThat(!/#[0-9a-fA-F]{3,8}\b/.test(box.replace(/<img\b[^>]*>/, '')), 'a colour of its own (hex)');
+    expectThat(!/\b(?:transition|animate-|duration-)/.test(box), 'motion in the dialog');
+    resetUpdateStore();
+  }
+);
+__setBuildInfo(null);
+
+scenario(
+  'RN-279',
+  'the bell with only NexTerm\u{2019}s update entry: drawn, one unread, the summary names it; the ready entry says Restart Now\u{2026}, and has no \u{2715} (it stays until the restart)',
+  () => {
+    reset();
+    resetUpdateStore();
+    useUpdateStore.setState({
+      entry: { id: 'update-ready-2.0.0', kind: 'update', update: 'ready', title: 'Restart to finish updating', body: 'NexTerm 2.0.0 is downloaded and installs when NexTerm restarts', action: 'Restart Now\u{2026}', keep: true, read: false, at: 1 },
+    });
+  },
+  (html) => {
+    const bell = /<button\b[^>]*\sdata-notification-bell="([^"]+)"[^>]*>/.exec(html);
+    expectThat(bell && bell[1] === 'unread', `no unread bell for the update entry: ${bell?.[0]}`);
+    expectThat(/data-notification-count="1"/.test(html), 'the bell does not count the update entry');
+    expectThat(/aria-label="1 note about a NexTerm update \u2014 1 unread/.test(html), `the bell's name: ${bell?.[0]}`);
+    const list = renderToString(
+      React.createElement(NotificationList, {
+        notifications: [
+          useUpdateStore.getState().entry,
+          { id: 'update-available-2.1.0', kind: 'update', update: 'available', title: 'NexTerm 2.1.0 is available', body: 'b', action: 'Download and Install\u{2026}', keep: false, read: true, at: 2 },
+          programNote('p-u'),
+        ],
+        onGo() {},
+        onDismiss() {},
+      })
+    );
+    const kinds = [...list.matchAll(/\sdata-notification-entry="([^"]+)"/g)].map((m) => m[1]);
+    expectThat(JSON.stringify(kinds) === JSON.stringify(['update', 'update', 'program']), `the entries: ${JSON.stringify(kinds)}`);
+    const rows = list.split(/(?=<div\b[^>]*\sdata-notification-entry=)/).slice(1);
+    expectThat(/data-update-entry="ready"/.test(rows[0]) && /Restart Now\u2026/.test(rows[0]), `the ready row: ${rows[0]}`);
+    expectThat(!/aria-label="Dismiss"/.test(rows[0]), 'the ready entry can be dismissed');
+    expectThat(/data-update-entry="available"/.test(rows[1]) && /aria-label="Dismiss"/.test(rows[1]), `the available row: ${rows[1]}`);
+    expectThat(/Download and Install\u2026/.test(rows[1]), 'the available row does not say what it does');
+    resetUpdateStore();
+  }
+);
+
+// ---- In-app updates: the Updates row, the restart warning, the toast (T-20261219-224308-9456, B7, P6; AC10) ----
+
+scenario(
+  'RN-280',
+  'Settings ▸ Workbench ▸ Updates: the Updates row offers exactly Off, Check and Install, with Check (the default) drawn as chosen',
+  () => {
+    reset();
+    useSettingsStore.setState({ isSettingsModalOpen: true, settingsPage: 'workbench.updates' });
+  },
+  (html) => {
+    const page = settingsPageHtml(html);
+    expectThat(page, 'the Updates page is not drawn');
+    const at = page.indexOf('data-setting-row="updateMode"');
+    expectThat(at !== -1, 'no Updates row on its page');
+    expectThat(page.includes('update.mode'), 'the row has no setting key');
+    const select = /<select\b[^>]*>([\s\S]*?)<\/select>/.exec(page.slice(at))?.[1] ?? '';
+    const options = [...select.matchAll(/<option\b([^>]*)>([\s\S]*?)<\/option>/g)].map(([, attrs, label]) => ({
+      value: /\svalue="([^"]*)"/.exec(attrs)?.[1] ?? null,
+      label: visibleText(label).trim(),
+      selected: /\sselected=""/.test(attrs),
+    }));
+    expectThat(
+      JSON.stringify(options.map((o) => [o.value, o.label])) === JSON.stringify([['off', 'Off'], ['check', 'Check'], ['install', 'Install']]),
+      `the options: ${JSON.stringify(options)}`
+    );
+    expectThat(JSON.stringify(options.filter((o) => o.selected).map((o) => o.value)) === '["check"]', `chosen: ${JSON.stringify(options)}`);
+  }
+);
+
+/** The restart warning's dialog box, from its alertdialog to the end of the markup, or ''. */
+const restartBox = (html) => {
+  const at = html.indexOf('data-update-restart=""');
+  if (at === -1) return '';
+  return html.slice(html.lastIndexOf('role="alertdialog"', at));
+};
+
+/** Three agents (working, blocked, idle) and a plain shell; one unsaved file; ready, the warning open in `phase`. */
+function arrangeRestart(phase, error = null) {
+  reset();
+  const agent = (id) => tab(id, { agent: { kind: 'claude' }, agentTyped: { sessionId: `sess-${id}` } });
+  useTerminalStore.setState({
+    tabs: [tab('t1'), agent('t2'), agent('t3'), agent('t4')],
+    activeTabId: 't1',
+    groups: baseGroups(['t1', 't2', 't3', 't4']),
+    agentActivity: { t2: { state: 'working', since: 1 }, t3: { state: 'blocked', since: 1 }, t4: { state: 'idle', since: 1 } },
+  });
+  useEditorStore.setState({ tabs: [{ id: 'e1', fileName: 'notes.md', filePath: '/workspace/notes.md', isDirty: true, content: 'a', savedContent: '' }] });
+  resetUpdateStore();
+  useUpdateStore.setState({
+    state: 'ready',
+    version: '2.0.0',
+    status: { kind: 'nsis', in_app: true, configured: true, target: 'windows-x86_64-nsis', state: 'ready', version: '2.0.0' },
+    restartDialog: { phase, error },
+    entry: { id: 'update-ready-2.0.0', kind: 'update', update: 'ready', title: 'Restart to finish updating', body: 'NexTerm 2.0.0 is downloaded and installs when NexTerm restarts', action: 'Restart Now\u{2026}', keep: true, read: false, at: 1 },
+  });
+}
+
+scenario(
+  'RN-281',
+  'the restart warning: what a restart stops, counted (4 terminals, 3 agents: 1 working, 1 waiting; 1 unsaved tab), what comes back, and Close, Later and Restart Now; the status bar’s Update ready',
+  () => arrangeRestart('ask'),
+  (html) => {
+    const box = restartBox(html);
+    expectThat(box, 'the restart warning is not drawn');
+    expectThat(/aria-modal="true"/.test(box), 'not modal');
+    const items = [...box.matchAll(/<li\b[^>]*\sdata-restart-count="([^"]+)"[^>]*>([\s\S]*?)<\/li>/g)].map(([, id, text]) => [id, visibleText(text).trim()]);
+    expectThat(
+      JSON.stringify(items) ===
+        JSON.stringify([
+          ['terminals', '4 terminals close: their shells and everything running in them stop.'],
+          ['agents', '3 agents stop (1 working, 1 waiting for you).'],
+          ['unsaved', '1 editor tab has unsaved changes: you are asked to save it first.'],
+        ]),
+      `the counts: ${JSON.stringify(items)}`
+    );
+    const text = visibleText(box).replace(/\s+/g, ' ');
+    expectThat(text.includes('Restart to Update NexTerm'), 'the title');
+    expectThat(text.includes('NexTerm closes, installs 2.0.0 and opens again.'), `the lead: ${text}`);
+    expectThat(text.includes('Groups, layouts, folders and each terminal’s last output come back, with new shells.'), `what comes back: ${text}`);
+    const labels = buttonsIn(box).map((b) => b.text || b.title);
+    expectThat(JSON.stringify(labels.slice(0, 3)) === JSON.stringify(['Close', 'Later', 'Restart Now']), `the buttons: ${JSON.stringify(labels)}`);
+    expectThat(!buttonsIn(box)[2].disabled, 'Restart Now is off while asking');
+    const chip = /<button\b[^>]*\sdata-status-id="update-ready"[^>]*>([\s\S]*?)<\/button>/.exec(html);
+    expectThat(chip && visibleText(chip[1]).trim() === 'Update ready', `the status bar chip: ${chip?.[0]}`);
+    expectThat(/aria-label="Update ready, restart to install NexTerm 2.0.0"/.test(chip[0]), `the chip's name: ${chip[0]}`);
+    expectThat(html.indexOf('data-status-id="update-ready"') < html.indexOf('data-notification-bell='), 'the chip is not before the bell');
+    resetUpdateStore();
+  }
+);
+
+scenario(
+  'RN-282',
+  'the restart warning while installing (Restart Now off, "Installing the update…") and after a refused install (the reason as an alert, nothing closed, Restart Now on again)',
+  () => arrangeRestart('installing'),
+  (html) => {
+    const box = restartBox(html);
+    expectThat(/data-restart-phase="installing"/.test(box), 'not installing');
+    expectThat(/<p\b[^>]*\sdata-restart-status=""[^>]*>Installing the update…<\/p>/.test(box), 'no status line while installing');
+    expectThat(buttonsIn(box)[2]?.text === 'Restart Now' && buttonsIn(box)[2].disabled, 'Restart Now can be pressed while installing');
+    arrangeRestart('failed', 'install-failed');
+    const failed = restartBox(renderArranged());
+    const alert = /<p\b[^>]*\sdata-restart-error="install-failed"[^>]*>([\s\S]*?)<\/p>/.exec(failed);
+    expectThat(alert && /\srole="alert"/.test(alert[0]), `no alert: ${failed}`);
+    expectThat(visibleText(alert[1]).trim() === 'The update could not be installed (install-failed). NexTerm did not restart: everything is still open.', `the alert: ${alert?.[1]}`);
+    expectThat(!buttonsIn(failed)[2].disabled, 'Restart Now is off after a failure');
+    resetUpdateStore();
+  }
+);
+
+scenario(
+  'RN-283',
+  'the update-available toast: "NexTerm 2.0.0 is available" with its Download and Install… button before Dismiss, fading in only (no fade-out: it has no timer); nothing else is up',
+  () => {
+    reset();
+    resetUpdateStore();
+    useToastStore.getState().show({ text: 'NexTerm 2.0.0 is available', action: { label: 'Download and Install…', run() {} } });
+  },
+  (html) => {
+    const toasts = [...html.matchAll(/<div\b[^>]*\sdata-toast="(?:confirm|error)"[^>]*>[\s\S]*?<\/button>\s*<\/div>/g)].map((m) => m[0]);
+    expectThat(toasts.length === 1, `toasts drawn: ${toasts.length}`);
+    expectThat(visibleText(toasts[0]).includes('NexTerm 2.0.0 is available'), `the toast: ${toasts[0]}`);
+    const action = /<button\b[^>]*\sdata-toast-action=""[^>]*>([\s\S]*?)<\/button>/.exec(toasts[0]);
+    expectThat(action && visibleText(action[1]).trim() === 'Download and Install…', `the action button: ${action?.[0]}`);
+    expectThat(toasts[0].indexOf('data-toast-action') < toasts[0].indexOf('title="Dismiss"'), 'the action is not before Dismiss');
+    // It has no timer (toastStore), so it fades in only: the confirmation's
+    // fade-out would leave it up at opacity 0, its buttons still clickable.
+    const toastTag = /^<div\b[^>]*>/.exec(toasts[0])[0];
+    const animations = (attrOf(toastTag, 'class') ?? '').split(/\s+/).filter((c) => c.startsWith('animate-toast'));
+    expectThat(JSON.stringify(animations) === '["animate-toast-in"]', `the action toast fades out: ${toastTag}`);
+    expectThat(!/data-update-restart=""/.test(html), 'the restart warning opened with the toast');
+    resetToasts();
+  }
+);
+
 // ---- The Settings tree, its search and the row a result marks (T-20261213-122228-9c68) ----
 //
 // The window shows one page at a time (settingsTree.js): a tree of 5
-// categories and 14 pages on the left, or the ranked results while something
+// categories and 15 pages on the left, or the ranked results while something
 // is typed, and the chosen page on the right.
 const { SETTINGS_TREE, SETTINGS_PAGES, KEYBOARD_SHORTCUTS_PAGE, RESULT_LIMIT, contextLabel, pageOf } = await import(
   '../../src/components/common/settingsTree.js'
@@ -7615,7 +7821,7 @@ const markedIn = (html) =>
 
 scenario(
   'RN-269',
-  'Settings, every page in turn with nothing typed: a tree of 5 categories and 14 pages, one Tab stop and the selection on that page, and exactly its rows in their declared order (AC2)',
+  'Settings, every page in turn with nothing typed: a tree of 5 categories and 15 pages, one Tab stop and the selection on that page, and exactly its rows in their declared order (AC2)',
   () => {
     reset();
     useSettingsStore.setState({ isSettingsModalOpen: true });
@@ -7636,7 +7842,7 @@ scenario(
       const items = treeItemsIn(left);
       const level1 = items.filter((item) => item.level === '1').length;
       const level2 = items.filter((item) => item.level === '2').length;
-      expectThat(level1 === 5 && level2 === 14 && items.length === 19, `${on}: ${level1} categories and ${level2} pages, of ${items.length} tree items`);
+      expectThat(level1 === 5 && level2 === 15 && items.length === 20, `${on}: ${level1} categories and ${level2} pages, of ${items.length} tree items`);
       expectThat(JSON.stringify(items.map((item) => item.node)) === JSON.stringify(order), `${on}: the tree reads ${items.map((item) => item.node).join(', ')}`);
       const stops = items.filter((item) => item.tabindex === '0').map((item) => item.node);
       expectThat(JSON.stringify(stops) === JSON.stringify([pageId]), `${on}: the tree's Tab stops are ${JSON.stringify(stops)}`);

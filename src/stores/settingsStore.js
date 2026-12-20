@@ -3,6 +3,7 @@ import { invoke } from '../lib/ipc.js';
 import { loadState, saveState } from '../lib/persistence.js';
 import { defaultRightClick } from '../lib/terminalRightClick.js';
 import { sanitizeCustomThemes } from '../lib/themeImport.js';
+import { DEFAULT_UPDATE_MODE, isUpdateMode } from '../lib/updateMode.js';
 import { DEFAULT_SETTINGS_PAGE, isPageId } from '../components/common/settingsTree.js';
 
 /** Where the Settings window's values live between sessions. */
@@ -421,6 +422,15 @@ export const SETTINGS_DEFAULTS = {
   externalEditorCommand: '',
   reducedMotion: false,
   /**
+   * B7: whether NexTerm looks for updates on its own — 'off', 'check' or
+   * 'install' (src/lib/updateMode.js says what each does). 'check' by
+   * default (HUMAN DECISION Q1): told, never downloaded or installed until
+   * the user asks. A saved value that is not one of the three loads as the
+   * default (`loadSettings`). No mode restarts NexTerm without the user's
+   * Restart Now.
+   */
+  updateMode: DEFAULT_UPDATE_MODE,
+  /**
    * Shortcut overrides, `{ [commandId]: 'mod+shift+b' | ['a','b'] | null }`.
    * Only what the user changed — the defaults live in src/lib/keybindings.js,
    * so a command that gains a shortcut later gets it without anyone having to
@@ -466,6 +476,12 @@ function loadSettings() {
       // load. A list of anything else would reach the registry's resolver
       // and the gallery as colours nobody checked.
       if (key in saved) out[key] = sanitizeCustomThemes(saved[key]);
+      continue;
+    }
+    if (key === 'updateMode') {
+      // One of the three modes, and nothing else: a string a hand edit or
+      // another release wrote is not a mode, and falls back to Check.
+      if (isUpdateMode(saved[key])) out[key] = saved[key];
       continue;
     }
     if (key in saved && typeof saved[key] === typeof SETTINGS_DEFAULTS[key]) {

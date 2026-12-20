@@ -2000,7 +2000,9 @@ Linux, and NexTerm ▸ About and Help ▸ About on macOS.
   lists were retargeted from thirty and thirty-one to 31 and 32 (About
   NexTerm is always listed, last).
 - **The menu contract.** `cargo test menu::` in `src-tauri`: the titles end
-  with Help on both platforms; Help holds only the custom item `about`;
+  with Help on both platforms; Help held only the custom item `about` (since
+  in-app updates it holds `about`, then `check-for-updates`; see *In-app
+  updates* below);
   macOS's NexTerm menu starts with it and has no predefined About (the
   variant is gone); the id test allows `about` twice on macOS, and only
   that id, as a named exception; `about` is accelerator-less on every
@@ -2009,9 +2011,11 @@ Linux, and NexTerm ▸ About and Help ▸ About on macOS.
   checks that it found `about`; native_menu NM-01 and NM-02 and
   keybinding_table KB-00 share one named exception, `about`, for a menu
   entry no keybinding serves: it must be in the menu, show no shortcut
-  (`null` in the fixture) and have no command. MENU_ITEMS, the entries
+  (`null` in the fixture) and have no command. In-app updates made it two,
+  `about` and `check-for-updates` (NO_SHORTCUT, NO_COMMAND). MENU_ITEMS, the entries
   with a shortcut, stays at 22. app_menu APPM-09: the keyboard reaches
-  Help ▸ About NexTerm, down past the other menus or up once.
+  Help ▸ About NexTerm, down past the other menus or up once (now also: Help
+  holds About NexTerm, then Check for Updates…; APPM-10 and MC-04 below).
 
 Each of these fails with the code it covers taken out: the version item
 not pushed, its `ariaLabel` or the button's `aria-label` dropped, git's
@@ -2031,7 +2035,8 @@ window, not the native panel) and
 ### The Settings tree and search (T-20261213-122228-9c68)
 
 The Settings window has a left column (a search field over a tree of 5
-categories and 14 pages) and shows one page at a time. Where every row
+categories and 15 pages; the 15th, Workbench ▸ Updates, came with in-app
+updates) and shows one page at a time. Where every row
 sits, the ranking, and the keys of the tree and of the result list are
 plain JS in src/components/common/settingsTree.js, so Node imports them
 as they are; `buildItems` and `settingsWindowKey` stay in
@@ -2040,7 +2045,8 @@ Which page the window shows, the search text and the marked row are store
 state (`settingsPage`, `settingsSearchQuery`, `settingsHighlight`) and not
 settings, so a render scenario picks a page or a query with `setState`.
 
-- **`settings_tree.test.js`** (ST-01 to ST-17), new, registered next to
+- **`settings_tree.test.js`** (ST-01 to ST-17; ST-18 and ST-19 came with
+  in-app updates, below), new, registered next to
   settings_window. ST-01: every row of `buildItems` on exactly one page on
   macOS and on Windows and Linux, the tree as decided. ST-02: the ranking
   tiers and tree-order ties, and parity: for nine queries the rows and
@@ -2190,6 +2196,169 @@ machine is. No test was removed, skipped or given a longer timeout.
   cancelled about 15 minutes in, with an empty runner name and no step run,
   never got a runner: GitHub's macOS queue had no capacity. Rerun the job.
   It says nothing about the code.
+
+### In-app updates (T-20261219-224308-9456)
+
+NexTerm checks for, downloads and installs its own updates
+([docs/guide/updates.md](docs/guide/updates.md)): the setting Off / Check /
+Install (Check by default), Help ▸ Check for Updates…, the palette and the
+About window, the toasts and the bell's entry, the status bar's *Update
+ready*, the restart warning, and the signed release files. The updater runs
+in Rust (tauri-plugin-updater 2.12.0); the page holds no permission of its
+own for it and no npm package. No suite makes a network request, and no key is written
+anywhere: the signature tests make throwaway Ed25519 pairs in memory with
+node:crypto.
+
+**Rust** (`cargo test --locked` in src-tauri; `cargo test --locked updater`
+and `cargo test --locked update_` run them alone):
+
+- `src-tauri/src/updater/mod.rs` (`updater_*`): the install kind for every
+  bundle type with and without the `NexTerm.portable` marker, the marker
+  winning over NSIS and MSI, only app/nsis/msi/appimage installing in the
+  app, the kinds in lower case, a build from source being unknown, the .app
+  bundle and the marker found by path, the latest.json key for every kind,
+  OS and architecture (MSI and NSIS keys never swapped), an unconfigured or
+  broken configuration and an unsupported platform asking nothing, a
+  configured build checking with the exact key, and
+  `updater_shipped_config_starts_the_plugin_but_is_not_configured`: the
+  shipped tauri.conf.json, with its empty key, is not configured.
+- `src-tauri/src/commands/update.rs` (`update_*`): not-configured and
+  unsupported-platform without a request
+  (`update_check_with_the_shipped_config_asks_nothing` reads the shipped
+  file), download and install refused for manual kinds and before a
+  download (`manual-install`, `no-update`, `not-downloaded`, `busy`), check →
+  download → install → restart in order, a failed install restarting
+  nothing, failures going back where they started, a check while ready
+  asking nothing, dropped work not stuck busy, the error codes named and
+  distinct, a signature failure as `bad-signature`, the restart after an
+  install except on Windows (the installer exits there), progress per
+  percent, the status in snake_case, and the plugin reached only through
+  the gate with the Windows exit hook reusing the exit cleanup.
+  `update_install_failing_after_the_hook_ran_ends_the_process_not_ready` and
+  `update_install_failing_before_the_hook_stays_ready_and_ends_nothing`
+  (review A-R1): an installer that fails after the hook ran ends the process
+  (injected, never `ready`); one that fails before it stays `ready`.
+- `release_on_exit` in main.rs: power.rs's `the_quit_path_calls_release` and
+  shell_integration.rs's `the_exit_event_removes_the_process_folder` now
+  follow the exit arm into it.
+- menu.rs: `help_is_the_last_menu_and_holds_about_nexterm_then_check_for_updates`
+  (was `help_is_the_last_menu_and_holds_only_about_nexterm`) and
+  `check_for_updates_is_listed_once_and_only_in_help`. `cargo test menu::`
+  writes `tests/fixtures/menu-accelerators.json` with
+  `"check-for-updates": null`.
+
+**Adversarial** (new files registered in tests/adversarial/runner.js):
+
+- **`updater_config.test.js`** (UC-01 to UC-06, UC-90): plugins.updater is
+  exactly the one endpoint, `pubkey: ''` and `windows.installMode:
+  'passive'`; `createUpdaterArtifacts` only in the tag-only overlay
+  `src-tauri/tauri.updater.conf.json`, which holds nothing else (UC-02); no
+  `updater:` or `process:` permission in any capability (UC-03); package.json
+  gains no dependency (UC-04); the CSP's connect-src is unchanged (UC-05);
+  UC-90 puts one change at a time into each check in memory. Pasting the
+  real key means changing UC-01 and the two shipped-config Rust tests above
+  in the same change. UC-06 pins docs/guide/updates.md: the key is
+  permanent, what a lost or new key does, the whole tag build sees it, and
+  NexTerm quits when the Windows installer cannot start.
+- **`ipc_contract.test.js`** UP-01 to UP-06: every `update_*` command in
+  `generate_handler!` is in the browser mock and takes nothing from the
+  page; the error codes are the backend's, in order, and the mock rejects
+  with each; the status, the progress event and the states carry the Rust
+  names; refusals before anything is asked; the mock's latest.json key is
+  `target_key`'s; inside Tauri the backend answers, never the mock.
+- **`update_mode.test.js`** (UM-01 to UM-10): src/lib/updateMode.js with a
+  clock moved by hand: the three modes and their labels, Off making no
+  `update_check` in 48 h, Check checking at 30 s and 24 h without
+  downloading, Install downloading only for in-app kinds, every mode, kind,
+  state and event (install-and-restart only for Restart Now with an update
+  ready), every sequence of up to three steps restarting nothing, the
+  table, mode changes (never a burst), and the scheduler's start, stop and
+  early or late timers.
+- **`settings.test.js`** SET-40: Updates is Check by default, saved only once
+  changed, and a saved value that is not a mode falls back to Check.
+  **`settings_tree.test.js`** ST-18 ('update', 'updates', 'auto-update' and
+  the settingKey find the row first) and ST-19 (the row, its three options,
+  each mode's description and the line about this build from
+  `update_status`). settings_window's buildItems signature check now
+  includes `{ updates }`.
+- **`update_store.test.js`** (US-01 to US-11, US-20 to US-30):
+  src/stores/updateStore.js through every state against the mock: idle,
+  checking, available, downloading, ready, error, not-configured and
+  manual; told once per version; "NexTerm is up to date" only when asked;
+  the modes; one scheduler; progress; the download page only ever the
+  release tag over https; `runMenuAction('check-for-updates')` and the
+  palette entry as the user's check; only `confirmRestart` calls
+  `update_install_and_restart`, after the restart preparer resolved true;
+  Cancel in the unsaved prompt is Later; a rejected install shown with
+  nothing restarted; Install mode over 48 h stopping at ready. US-11 holds
+  `compareVersions` to semver §11 (beta.10 after beta.2, build metadata
+  ignored); US-21 pins the palette line, true in every mode; US-30: the same
+  entry posted again (Later, Cancel, the same version) keeps its read mark.
+- **`update_restart.test.js`** (UR-01 to UR-04, UR-10 to UR-12, UR-20 to
+  UR-23): src/lib/updateRestart.js counting terminals, agents working,
+  waiting and idle, and unsaved tabs from store fixtures (an agent only
+  offered back, an exited shell and a preview tab not counted); the words,
+  which promise only what the two Restore settings bring back; and
+  `prepareRestart` (src/hooks/useUnsavedGuard.js): the unsaved prompt
+  (kind 'restart') first, the flush only after it, nothing flushed on
+  Cancel.
+- **`update_restart_dialog_mounted.test.js`** (UD-01 to UD-06): the warning
+  mounted with the real store and `prepareRestart`: the counts, Later
+  focused and the app held; Escape, Later and the ✕ never reach the
+  command; Restart Now only after the prompt and the flush; Cancel installs
+  nothing; a rejected command shown with Restart Now offered again; a click
+  in the first moment after opening does not count.
+- **`about_dialog_mounted.test.js`** AB-40 and AB-41: the status line for
+  each state, as a polite live region, and Check for Updates running the
+  user's check once and keeping the keyboard in the dialog (the second Tab
+  stop, after Close).
+- **`toast_store.test.js`** TO-16: a toast's `action` is drawn as a button
+  after its words; a click runs it once, takes the toast down and keeps
+  focus; a confirmation with an action is not timed (it stays until chosen
+  or dismissed) and only fades in, as an error does, while a plain one
+  still fades out; an action without a label or a function is left out.
+- **The menus.** app_menu APPM-09 (Help holds About NexTerm then Check for
+  Updates…, neither with a shortcut) and APPM-10 (the keyboard reaches
+  Check for Updates… and running it closes the menu); menu_contract MC-04
+  (Help the same in both menus, by id and label) and NO_SHORTCUT; native_menu
+  and keybinding_table's NO_COMMAND exception now `about` and
+  `check-for-updates`; palette_mounted's lucide stand-in gained `Download`.
+- **`diagnostics_console_sites.test.js`**: the five `[updates] …`
+  console.warn sites of updateStore.js are listed, and `[updates] ` is one
+  of the report's known prefixes.
+- **`updater_manifest.test.js`** (LJ-01 to LJ-08): scripts/updater-manifest.mjs
+  on fixture asset names and .sig texts writes exactly the expected
+  latest.json (keys as `target_key` asks), and refuses a missing .sig, an
+  unknown asset, an empty or malformed signature and a tag/version
+  mismatch, writing nothing; its command line, exit codes and URLs.
+- **`updater_signatures.test.js`** (VS-01 to VS-11):
+  scripts/verify-updater-signatures.mjs against minisign's own test vectors,
+  prehashed and legacy signatures over fixture files, a tampered file, a
+  wrong key, a tampered signature, bad public keys, a whole release in a
+  temporary folder, and `--check-pubkey` (the tag preflight). VS-10: text
+  that is not UTF-8 in a signature or the key is refused, as the app
+  refuses it; VS-11: a `--manifest` holding null, false, 0, '' or no
+  platforms object fails the run.
+- **`ci_workflow.test.js`** CW-40 to CW-48 and CW-80 to CW-86: see *CI*.
+
+**e2e**: `tests/e2e/tier1-features/commandPalette.test.js` TC-PAL-03's
+exact lists went from 31 and 32 to 32 and 33 (Check for Updates… is always
+listed).
+
+**Render** (tests/render/runner.js): RN-278 (About with an update found),
+RN-279 (the bell with the update entry; the ready entry has no ✕), RN-280
+(Settings ▸ Workbench ▸ Updates: exactly Off, Check and Install, Check
+chosen), RN-281 (the restart warning with its counts and the status bar's
+*Update ready*), RN-282 (the warning while installing and after a refused
+install) and RN-283 (the update-available toast with its button, fading
+in only). The
+Settings tree scenarios count 15 pages and 20 tree items.
+
+Each new check was shown red with the code it covers taken out (the task's
+evidence lists one control per check). What needs a person is
+[docs/guide/updates.md](docs/guide/updates.md) H38 to H42 and
+[WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V89: no release has been
+signed yet, so no real update has run.
 
 ## Adding a test
 
@@ -2736,6 +2905,26 @@ Windows portable zip's packaging step does not copy docs/guide, the pages
 README's stubs link to, recursively into `$name/docs/guide` right after the
 README copy and before Compress-Archive, or copies it with
 `-ErrorAction SilentlyContinue`; it has no CW-9x case of its own.
+
+**Signed updater files, on tags only** (in-app updates,
+[docs/guide/updates.md](docs/guide/updates.md#for-maintainers-signing-the-updates)).
+A `v*` tag build runs *Updater signing preflight (tags)* (fails on an empty
+`TAURI_SIGNING_PRIVATE_KEY` or an app without a readable public key) and
+*Build bundles (tag, signed updater artifacts)* with
+`src-tauri/tauri.updater.conf.json` on top; branch and PR builds run the old
+*Build bundles* with no secret. *Collect installers* takes the four `.sig`
+files and, on a tag, refuses an updater file without one; the portable zip
+carries `NexTerm.portable`. The release job writes latest.json
+(scripts/updater-manifest.mjs), checks every signature again
+(scripts/verify-updater-signatures.mjs) and expects exactly 13 assets.
+CW-40 to CW-47 pin this: the overlay on tags only, the two secrets only in
+tag-gated steps, the preflight's place and checks, the .sig collection,
+latest.json and the re-check before the draft, the 13 assets and the
+allow-list, the marker, and a branch build unchanged. CW-48 runs the
+preflight, the collect step and the asset check as written on fixtures
+(bash; not on Windows). CW-80 to CW-86 put one regression of each into the
+real file in memory. Until the maintainer sets up the key, every tag build
+fails at the preflight by design.
 
 **Vulnerable dependencies** are reported by GitHub's Dependabot alerts, which
 are on for the repository. They cover `package-lock.json`,

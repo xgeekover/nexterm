@@ -849,6 +849,41 @@ describe('Toasts (bundle 3, U6)', () => {
     assert.match(center, /\sdata-bell-list=""\n/, 'the list says what it is');
   }));
 
+  test('TO-16: a toast with an action (B7 updates): the label drawn as a button after the words; a click runs it once, takes the toast down and keeps focus; such a confirmation stays until then and only fades in (no fade-out), the plain ones still fade out; an action without a label or a function is left off', cleanly(async () => {
+    const { ToastHost } = await loadHost();
+    const time = onFakeTime();
+    const ran = [];
+    store().show({ text: 'NexTerm 2.0.0 is available', action: { label: ' Download and Install… ', run: () => ran.push('download') } });
+    assert.deepEqual(store().toasts.map((t) => t.action?.label), ['Download and Install…'], 'the label, trimmed');
+    assert.equal(time.live, 0, 'a confirmation with an action was put on a timer');
+    store().show({ text: 'No label', action: { label: '  ', run: () => ran.push('no-label') } });
+    store().show({ text: 'No function', action: { label: 'Go', run: 'nope' } });
+    assert.deepEqual(store().toasts.map((t) => 'action' in t), [true, false, false], 'a broken action was kept');
+    assert.equal(time.live, 2, 'the two without an action go by themselves');
+    await onPage(async (p) => {
+      const terminal = p.el('textarea', { 'data-terminal': '' });
+      terminal.focus();
+      p.render(React.createElement(ToastHost));
+      const buttons = p.document.querySelectorAll('[data-toast-action]');
+      assert.equal(buttons.length, 1, 'one action button for one action');
+      // A toast with an action has no timer, so it only fades in, as an
+      // error does: the confirmation's fade-out would leave it up at opacity
+      // 0 with its buttons still taking clicks (B7 review B-R1). The two
+      // plain confirmations still fade out.
+      const animations = [...p.document.querySelectorAll('[data-toast]')].map((el) =>
+        el.getAttribute('class').split(/\s+/).filter((c) => c.startsWith('animate-toast'))
+      );
+      assert.deepEqual(animations, [['animate-toast-in'], ['animate-toast-in-out'], ['animate-toast-in-out']], 'an action toast fades out, or a plain confirmation stays');
+      assert.equal(buttons[0].textContent, 'Download and Install…');
+      const press = p.settled(() => dispatch(p.window, buttons[0], { type: 'mousedown' }));
+      assert.ok(press.defaultPrevented, 'a press on the action takes focus');
+      p.click(buttons[0]);
+      assert.deepEqual(ran, ['download'], 'the action ran other than once');
+      assert.deepEqual(texts(), ['No label', 'No function'], 'the acted-on toast stayed up');
+      assert.ok(p.document.activeElement === terminal, 'focus left the terminal');
+    });
+  }));
+
   test('TO-99: teardown — no toast, no timer, the global timers back, the store as it started', cleanly(() => {
     const time = onFakeTime();
     store().show({ text: 'left behind' });

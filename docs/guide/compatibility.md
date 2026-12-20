@@ -199,8 +199,8 @@ terminal whether it is working, blocked, done or idle. Claude Code 2.1.295
 and later speak it; what NexTerm shows for it is on
 [Knowing what every terminal is doing](knowing-what-every-terminal-is-doing.md#knowing-what-every-terminal-is-doing).
 NexTerm's side of it stays as below while Settings ▸ Agents & Notifications ▸ Notifications ▸ *Read Agent Status from the Program (OSC 7501)*
-is on, as it is by default (`src/stores/settingsStore.js:288`,
-`src/components/common/SettingsWindow.jsx:529-533`). Off, NexTerm neither
+is on, as it is by default (`src/stores/settingsStore.js:289`,
+`src/components/common/SettingsWindow.jsx:533-537`). Off, NexTerm neither
 answers nor reads (`src-tauri/src/pty/manager.rs:636-642`).
 
 Below, `\e` is ESC and `\a` is BEL, as `printf` writes them.
@@ -243,14 +243,14 @@ Which programs and records it acts on may grow in 1.x.
 
 **The promise.** From 1.0 on, an upgrade to a later 1.x release keeps your
 settings: everything you set in the Settings window, your keyboard shortcuts
-and the themes you imported (`src/stores/settingsStore.js:450-470`).
+and the themes you imported (`src/stores/settingsStore.js:460-489`).
 
 **Why that needs a rule.** NexTerm saves your settings with a version
 number, `SCHEMA_VERSION = 2` (`src/lib/persistence.js:22`, written at
 `src/lib/persistence.js:45`). Settings saved under another version are not
 read at all: NexTerm starts from its defaults instead
 (`src/lib/persistence.js:32-33`, read for the settings at
-`src/stores/settingsStore.js:451`). So a 1.x release that changes
+`src/stores/settingsStore.js:461`). So a 1.x release that changes
 `SCHEMA_VERSION` must, in the same release, carry the settings saved under
 the old version over to the new one. The test named above pins the number
 to this page, so a change to it fails until someone has checked exactly
@@ -258,7 +258,7 @@ that.
 
 - **A new setting needs no new version.** Only what you changed is saved,
   and a setting missing from what was saved keeps its default
-  (`src/stores/settingsStore.js:444-448`).
+  (`src/stores/settingsStore.js:454-458`).
 - **Not covered:** going back to an older version, and data edited by hand.
   Where and how the settings are stored is not part of the contract (see
   *Not stable*).
@@ -295,10 +295,10 @@ These may change in any release, 1.x included. Do not build on them.
   `nexterm-cli --json new-split` gives the new terminal as `id`.
 - **The `message` of a control API error.** Its `code` is stable.
 - **NexTerm's internal commands** between its window and its own backend,
-  the Tauri IPC (`src/lib/ipc.js`, `src-tauri/src/main.rs:227`). They are
+  the Tauri IPC (`src/lib/ipc.js`, `src-tauri/src/main.rs:245`). They are
   not an interface for other programs.
 - **Where and how NexTerm keeps what it saves:** the storage, its key names
-  (such as `nexterm.settings`, `src/stores/settingsStore.js:9`) and the
+  (such as `nexterm.settings`, `src/stores/settingsStore.js:10`) and the
   layout of what is stored (`src/lib/persistence.js:45`). The promise under
   *Saved settings* is about your settings, not about how they are kept.
 - **Performance mode and the Copy Diagnostics report:** what they measure

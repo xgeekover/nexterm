@@ -363,6 +363,12 @@ says it in a toast, over the bottom right corner above the status bar
 - Errors stay until they are dismissed, and are announced at once
   (`role="alert"`). An error that went while the user looked away would never
   have been said.
+- A toast may offer one action as a button after its words (the update
+  toasts' *Download and Install…*, *Open Download Page*, *Restart Now…*).
+  A confirmation with an action stays until it is chosen or dismissed, as an
+  error does: an offer that went by itself could not be taken up. Like an
+  error, it fades in and never fades out. Choosing it takes the toast down
+  and keeps focus where it was.
 - At most three are up, the newest at the bottom; a fourth drops the oldest.
   The same text again replaces the toast already up and starts its 3 s again,
   so it is never shown twice.

@@ -7,6 +7,7 @@ import { CommandPalette } from './components/command/CommandPalette.jsx';
 import { SettingsWindow } from './components/common/SettingsWindow.jsx';
 import { ControlLogDialog } from './components/common/ControlLogDialog.jsx';
 import { AboutDialog } from './components/common/AboutDialog.jsx';
+import { UpdateRestartDialog } from './components/common/UpdateRestartDialog.jsx';
 import { OpenFailureNotice } from './components/editor/OpenFailureNotice.jsx';
 import { AgentHistoryNotice } from './components/terminal/AgentHistoryNotice.jsx';
 import { ToastHost } from './components/common/ToastHost.jsx';
@@ -17,7 +18,7 @@ import { ProjectCommandDialog } from './components/command/ProjectCommandDialog.
 import { ProjectCommandsTrustDialog } from './components/command/ProjectCommandsTrustDialog.jsx';
 import { useKeybindings } from './hooks/useKeybindings.js';
 import { useMenuEvents } from './hooks/useMenuEvents.js';
-import { useUnsavedGuard } from './hooks/useUnsavedGuard.js';
+import { prepareRestart, useUnsavedGuard } from './hooks/useUnsavedGuard.js';
 import { useTerminalFileDrop } from './hooks/useTerminalFileDrop.js';
 import { useAttention } from './hooks/useAttention.js';
 import { useBranchLookups } from './hooks/useBranchLookups.js';
@@ -30,6 +31,8 @@ import { mockBridge } from './lib/ipc.js';
 import { startPerfMode } from './lib/perf/perfMode.js';
 import { startControl } from './lib/controlBridge.js';
 import { startKeepAwake } from './lib/keepAwake.js';
+import { openExternal } from './lib/openExternal.js';
+import { startUpdates, useUpdateStore } from './stores/updateStore.js';
 import { useResourceSampler } from './hooks/useResourceSampler.js';
 import { useControlLogStore } from './stores/controlLogStore.js';
 import { useAgentHistoryStore } from './stores/agentHistoryStore.js';
@@ -109,6 +112,19 @@ export default function App() {
   // stops Working, and told "off" on unmount / HMR. See src/lib/keepAwake.js.
   useEffect(() => startKeepAwake({ store: useTerminalStore, settings: useSettingsStore }), []);
 
+  // In-app updates (B7): the automatic checks of Settings ▸ Workbench ▸
+  // Updates — 30 s after start, then every 24 h, never in Off — and the
+  // download's progress, from one scheduler started here and stopped on
+  // unmount / HMR (React's development double mount stops the first before
+  // the second starts). The download page opens through openExternal. Nothing
+  // here downloads in Check or Off, and nothing restarts on its own: only
+  // the restart warning's Restart Now does, after `prepareRestart` (the
+  // unsaved prompt, then the scrollback saved). See src/stores/updateStore.js.
+  const updateMode = useSettingsStore((s) => s.updateMode);
+  useEffect(() => startUpdates({ mode: useSettingsStore.getState().updateMode, open: openExternal, prepareRestart }), []);
+  // Changed in Settings while NexTerm runs: followed at once.
+  useEffect(() => useUpdateStore.getState().setMode(updateMode), [updateMode]);
+
   // Settings ▸ Terminal ▸ Show CPU and Memory (off by default): every 5 s,
   // only while the window can be seen and the TERMINALS panel or a hover card
   // is on screen. See src/hooks/useResourceSampler.js.
@@ -156,6 +172,9 @@ export default function App() {
 
       {/* About NexTerm: icon, version, update day — the status bar's version, the palette, the menus */}
       <AboutDialog />
+
+      {/* Restart to Update NexTerm: what a restart stops, Later and Restart Now (B7) */}
+      <UpdateRestartDialog />
 
       {/* "Paste N lines?" before a multi-line paste a program would run line by line */}
       <PasteWarningDialog />

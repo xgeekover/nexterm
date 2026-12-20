@@ -23,7 +23,8 @@ import { clearSavedScrollback } from '../../lib/scrollbackSession.js';
 import { expandHome } from '../../lib/paths.js';
 import { isNetworkPath } from '../../lib/terminalLinks.js';
 import { NETWORK_START_DIR } from '../../lib/terminalCwd.js';
-import { invoke } from '../../lib/ipc.js';
+import { invoke, updateStatus } from '../../lib/ipc.js';
+import { UPDATE_MODE_OPTIONS, updateModeDescription } from '../../lib/updateMode.js';
 import { keepAwakeDescription, keepAwakeSupport } from '../../lib/keepAwake.js';
 import { userCommandsCheck } from '../../stores/projectCommandsStore.js';
 import { COMMANDS_FILE } from '../../lib/projectCommands.js';
@@ -148,9 +149,12 @@ export const CLEAR_SCROLLBACK_QUESTION = {
  * suites that read it. `keepAwake` is the backend's keep-awake support answer
  * (`{ supported, method }`), or null while it is not known. `mac` adds the
  * rows that exist on macOS only (⌘ editing keys, Option as Meta); it is the
- * platform the window runs on unless a test says otherwise.
+ * platform the window runs on unless a test says otherwise. `updates` is
+ * `update_status`'s answer, or null while it is not known: the Updates row
+ * says when this build never checks or is a copy NexTerm does not update
+ * itself.
  */
-export function buildItems(monoPlaceholder, detectedShells, homeDir, keepAwake = null, { mac = isMac } = {}) {
+export function buildItems(monoPlaceholder, detectedShells, homeDir, keepAwake = null, { mac = isMac, updates = null } = {}) {
   return [
     // ---- Text Editor ----
     {
@@ -819,6 +823,19 @@ export function buildItems(monoPlaceholder, detectedShells, homeDir, keepAwake =
       description: 'Reduces the motion used for animations and transitions across the UI.',
       control: 'checkbox',
     },
+    // ---- Updates (B7): src/lib/updateMode.js ----
+    {
+      id: 'updateMode',
+      section: 'workbench',
+      key: 'updateMode',
+      settingKey: 'update.mode',
+      title: 'Updates',
+      // What each mode does, then the line about this build: kept usable
+      // when this build never checks, so the choice is there for one that does.
+      description: updateModeDescription(updates),
+      control: 'select',
+      options: UPDATE_MODE_OPTIONS.map(({ value, label }) => ({ value, label })),
+    },
   ];
 }
 
@@ -1098,6 +1115,7 @@ export function SettingsWindow() {
   const filesEnableTrash = useSettingsStore((s) => s.filesEnableTrash);
   const externalEditorCommand = useSettingsStore((s) => s.externalEditorCommand);
   const reducedMotion = useSettingsStore((s) => s.reducedMotion);
+  const updateMode = useSettingsStore((s) => s.updateMode);
 
   const values = {
     terminalFontFamily,
@@ -1156,6 +1174,7 @@ export function SettingsWindow() {
     filesEnableTrash,
     externalEditorCommand,
     reducedMotion,
+    updateMode,
   };
 
   // Where the window is: the page it shows, what is typed in its search, and
@@ -1206,9 +1225,26 @@ export function SettingsWindow() {
       cancelled = true;
     };
   }, [isOpen, keepAwake]);
+  // What this build may do about updates, for the Updates row: `update_status`,
+  // read when the window first opens. It never fails and asks nothing of the
+  // network; if it cannot be read the row just goes without the line.
+  const [updates, setUpdates] = useState(null);
+  useEffect(() => {
+    if (!isOpen || updates) return undefined;
+    let cancelled = false;
+    updateStatus().then(
+      (answer) => {
+        if (!cancelled && answer && typeof answer === 'object') setUpdates(answer);
+      },
+      () => {}
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, updates]);
   const ITEMS = useMemo(
-    () => buildItems(monoPlaceholder, detectedShells, homeDir, keepAwake),
-    [monoPlaceholder, detectedShells, homeDir, keepAwake]
+    () => buildItems(monoPlaceholder, detectedShells, homeDir, keepAwake, { updates }),
+    [monoPlaceholder, detectedShells, homeDir, keepAwake, updates]
   );
   // The shortcuts as bound now, for the commands a search finds.
   const bindings = useMemo(() => resolveKeybindings(keybindingOverrides).bindings, [keybindingOverrides]);

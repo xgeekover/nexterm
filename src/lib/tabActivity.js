@@ -150,14 +150,17 @@ export function notificationSummary(notifications = []) {
   const list = Array.isArray(notifications) ? notifications : [];
   const programs = list.filter((n) => n?.kind === 'program').length;
   const bells = list.filter((n) => n?.kind === 'bell').length;
-  const commands = list.length - programs - bells;
+  // NexTerm's own update entry (src/stores/updateStore.js), at most one.
+  const updates = list.filter((n) => n?.kind === 'update').length;
+  const commands = list.length - programs - bells - updates;
   const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
   const messages = programs > 0 ? count(programs, 'message from a program', 'messages from programs') : '';
   const rings = bells > 0 ? count(bells, 'bell from a terminal', 'bells from terminals') : '';
+  const news = updates > 0 ? count(updates, 'note about a NexTerm update', 'notes about NexTerm updates') : '';
   // "a and b", "a, b and c".
   const joined = (parts) => (parts.length <= 2 ? parts.join(' and ') : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`);
-  const all = (commandWords) => joined([commands > 0 ? commandWords : '', messages, rings].filter(Boolean));
-  const notOnlyCommands = programs > 0 || bells > 0;
+  const all = (commandWords) => joined([commands > 0 ? commandWords : '', messages, rings, news].filter(Boolean));
+  const notOnlyCommands = programs > 0 || bells > 0 || updates > 0;
   return {
     label: all(count(commands, 'finished command', 'finished commands')),
     title: `${all(`${count(commands, 'command', 'commands')} finished`)} while you were elsewhere`,

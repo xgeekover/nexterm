@@ -9,6 +9,7 @@ import { runMenuAction } from '../../lib/menuActions.js';
 import { BUILD_INFO } from '../../lib/buildInfo.js';
 import { useGitStore } from '../../stores/gitStore.js';
 import { NotificationCenter } from './NotificationCenter.jsx';
+import { useUpdateStore } from '../../stores/updateStore.js';
 import { cn } from '../../lib/utils.js';
 
 const ICONS = { folder: Folder, terminal: TerminalSquare, x: XCircle, branch: GitBranch };
@@ -60,6 +61,30 @@ function StatusItem({ item }) {
     <div data-status-id={item.id} title={item.title || undefined} className={className}>
       {body}
     </div>
+  );
+}
+
+/**
+ * 'Update ready' (B7, HUMAN DECISION Q2): while a downloaded update waits for
+ * the restart — after Later too — a chip before the bell that opens the
+ * restart warning (`requestRestart`). Nothing restarts from here.
+ */
+export function UpdateReadyItem() {
+  const ready = useUpdateStore((s) => s.state === 'ready' && s.status?.in_app === true);
+  const version = useUpdateStore((s) => s.version);
+  if (!ready) return null;
+  const what = version ? `NexTerm ${version}` : 'The update';
+  return (
+    <button
+      type="button"
+      data-status-id="update-ready"
+      title={`${what} is downloaded: restart to finish updating`}
+      aria-label={`Update ready, restart to install ${what}`}
+      onClick={() => useUpdateStore.getState().requestRestart()}
+      className="h-full px-2 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer bg-vsc-accent-solid text-vsc-accent-fg font-medium"
+    >
+      <span className="truncate">Update ready</span>
+    </button>
   );
 }
 
@@ -155,6 +180,7 @@ export function StatusBar() {
         {right.map((it) => (
           <StatusItem key={it.id} item={it} />
         ))}
+        <UpdateReadyItem />
         <NotificationCenter />
       </div>
     </footer>

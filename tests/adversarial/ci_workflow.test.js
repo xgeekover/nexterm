@@ -37,9 +37,25 @@
  *   cargo test in the workflow runs without it (T-20261219-224308-3eaa,
  *   AC10). Unlocked, cargo rewrites a Cargo.lock that no longer matches
  *   Cargo.toml on the runner, and CI tests versions nobody committed.
+ * - CW-40..48: signed updater artifacts and latest.json on version tags
+ *   (T-20261219-224308-9456, B7, plan step P7; AC12). createUpdaterArtifacts
+ *   only through src-tauri/tauri.updater.conf.json, which only the tag-only
+ *   "Build bundles (tag, …)" step passes (CW-40); TAURI_SIGNING_* secrets
+ *   only in steps gated on refs/tags/v (CW-41); a tag-only preflight that
+ *   exits non-zero on an empty secret or an empty/undecodable pubkey and
+ *   never prints the secret (CW-42); the four .sig files collected, and on a
+ *   tag required (CW-43); the release job writes latest.json and re-checks
+ *   the signatures after gathering and before the draft, the upload and
+ *   Publish (CW-44); it expects exactly 13 assets, the allow-list extended to
+ *   match (CW-45); the portable zip carries NexTerm.portable, the name
+ *   src-tauri/src/updater/mod.rs looks for, and its check asserts it
+ *   (CW-46); a branch or PR build runs the steps it ran before, with no
+ *   secret, no overlay and no preflight (CW-47); and the preflight's, the
+ *   collect step's and the asset check's bash, run as written on fixtures
+ *   (CW-48, where bash runs: not on Windows).
  * - CW-90..: the checks themselves, run on the real file with one regression
  *   put in, in memory. Each must report it, so a reader that finds nothing
- *   cannot pass everything.
+ *   cannot pass everything. CW-80..86 do the same for CW-40..46.
  *
  * The reader knows only what build.yml uses: top-level keys at column 0, jobs
  * at two spaces under `jobs:`, job keys at four, steps as `      - ` items,
@@ -47,7 +63,10 @@
  * trailing comment and quotes are dropped. Comment lines are skipped
  * everywhere, so a comment that mentions a key never counts as one.
  */
-import { existsSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, test, assert } from '../e2e/harness/testFramework.js';
 
 const ROOT = new URL('../../', import.meta.url);
@@ -578,6 +597,370 @@ function cargoTestProblems(workflow) {
 }
 
 // ---------------------------------------------------------------------------
+// Signed updater artifacts and latest.json on version tags (CW-40..48, P7).
+
+/** A step's `if:` that runs it on version tags only, and its opposite. */
+const TAG_IF = "startsWith(github.ref, 'refs/tags/v')";
+const NOT_TAG_IF = "${{ !startsWith(github.ref, 'refs/tags/v') }}";
+const UPDATER_OVERLAY = 'src-tauri/tauri.updater.conf.json';
+const SIDECAR_ARGS = '--config src-tauri/tauri.sidecar.conf.json';
+const TAG_ARGS = `${SIDECAR_ARGS} --config ${UPDATER_OVERLAY}`;
+const BUILD_STEP = 'Build bundles';
+const TAG_BUILD_STEP = 'Build bundles (tag, signed updater artifacts)';
+const PREFLIGHT_STEP = 'Updater signing preflight (tags)';
+const COLLECT_STEP = 'Collect installers';
+const MANIFEST_STEP = 'Write latest.json';
+const SIGCHECK_STEP = 'Check the updater signatures';
+const ASSETS_STEP = 'Verify every expected asset is present';
+/** Which signing secret each tag-only step gets, and nothing more. */
+const SIGNING_ENV = {
+  [PREFLIGHT_STEP]: { TAURI_SIGNING_PRIVATE_KEY: '${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}' },
+  [TAG_BUILD_STEP]: {
+    TAURI_SIGNING_PRIVATE_KEY: '${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}',
+    TAURI_SIGNING_PRIVATE_KEY_PASSWORD: '${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}',
+  },
+};
+/** The preflight's two checks: the secret's emptiness, the app's public key. */
+const SECRET_TEST = 'if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then';
+const PUBKEY_CHECK = 'node scripts/verify-updater-signatures.mjs --check-pubkey src-tauri/tauri.conf.json || fail=1';
+const MANIFEST_RUN = 'node scripts/updater-manifest.mjs --assets installers --tag "$TAG" --out installers/latest.json';
+const SIGCHECK_RUN = 'node scripts/verify-updater-signatures.mjs --assets installers --manifest installers/latest.json --config src-tauri/tauri.conf.json';
+/** The release's installers, as before P7, and the updater's signatures. */
+const INSTALLER_PATTERNS = ['*.dmg', '*.app.tar.gz', '*.msi', '*-setup.exe', '*.AppImage', '*.deb', '*.rpm'];
+const SIG_PATTERNS = ['*.app.tar.gz.sig', '*-setup.exe.sig', '*.msi.sig', '*.AppImage.sig'];
+/** Exactly what a release publishes: 8 installers, 4 signatures, latest.json. */
+const RELEASE_ASSETS = [
+  '*.dmg',
+  '*.app.tar.gz',
+  '*.app.tar.gz.sig',
+  '*-setup.exe',
+  '*-setup.exe.sig',
+  '*.msi',
+  '*.msi.sig',
+  'NexTerm-windows-x64-portable.zip',
+  '*.AppImage',
+  '*.AppImage.sig',
+  '*.deb',
+  '*.rpm',
+  'latest.json',
+];
+/** The release job's steps, in order, from gathering to publishing. */
+const RELEASE_ORDER = ['Gather assets', MANIFEST_STEP, SIGCHECK_STEP, ASSETS_STEP, 'Create draft release', 'Upload assets', 'Verify the uploaded release', 'Publish'];
+/** The build job's steps a branch or PR build runs: the ones it ran before P7 (e9637cc). */
+const BRANCH_BUILD_STEPS = [
+  'uses:actions/checkout',
+  'Install Tauri Linux dependencies',
+  'uses:actions/setup-node',
+  'uses:dtolnay/rust-toolchain',
+  'uses:Swatinem/rust-cache',
+  'Install npm dependencies',
+  'Build nexterm-cli',
+  'Build bundles',
+  'The app must not be a console application',
+  'nexterm-cli must be a standalone console application',
+  'Package Windows portable build',
+  'nexterm-cli must be inside every bundle (macOS, Linux)',
+  'nexterm-cli must be inside every bundle (Windows)',
+  'The built app must start (smoke, macOS)',
+  'The built app must start (smoke, Linux)',
+  'The built app must start (smoke, Windows)',
+  "Keep the smoke check's output",
+  'Collect installers',
+  'Upload bundles',
+];
+/** The marker file's line in the portable zip's step. */
+const MARKER_WRITE = 'Set-Content -Path "$name/NexTerm.portable"';
+const WINDOWS_CHECK_STEP = 'nexterm-cli must be inside every bundle (Windows)';
+
+/** The `key: value` pairs under one of a step's keys (`env:`), as `{ key: scalar }`; null when absent. */
+function stepBlock(step, key) {
+  const at = step.findIndex((line) => new RegExp(`^ {6}(?:- | {2})${escapeRe(key)}:\\s*$`).test(line));
+  if (at < 0) return null;
+  const out = {};
+  for (const line of step.slice(at + 1)) {
+    if (!/^ {10}/.test(line)) break;
+    const m = /^ {10}([\w-]+):\s*(.*)$/.exec(line);
+    if (m) out[m[1]] = scalar(m[2]);
+  }
+  return out;
+}
+
+/** A step's label: its name, or `uses:<action>` for an unnamed one. */
+const stepLabel = (step) => stepField(step, 'name') ?? `uses:${usesOf(step).split('@')[0]}`;
+
+/** Every step of every job, as `{ job, step, label }`. */
+function allSteps(workflow) {
+  return [...jobsOf(workflow)].flatMap(([job, lines]) => stepsOf(lines).map((step) => ({ job, step, label: stepLabel(step) })));
+}
+
+/** The non-comment lines of the whole file that match `re`. */
+const fileLines = (workflow, re) => linesOf(workflow).filter((line) => !isComment(line) && re.test(line));
+
+/** createUpdaterArtifacts only through the tag-only overlay, passed only by the tag build (CW-40). */
+function overlayProblems(workflow) {
+  const lines = jobsOf(workflow).get('build');
+  if (!lines) return ['no build job under jobs:'];
+  const problems = [];
+  const builds = stepsOf(lines).filter((s) => usesOf(s).startsWith('tauri-apps/tauri-action@'));
+  const names = builds.map(stepLabel);
+  if (names.join('|') !== [BUILD_STEP, TAG_BUILD_STEP].join('|')) {
+    problems.push(`build: the tauri-action steps are [${names.join(', ')}], not "${BUILD_STEP}" then "${TAG_BUILD_STEP}"`);
+  }
+  const branch = builds.find((s) => stepLabel(s) === BUILD_STEP);
+  const tag = builds.find((s) => stepLabel(s) === TAG_BUILD_STEP);
+  if (branch) {
+    if (stepField(branch, 'if') !== NOT_TAG_IF) problems.push(`build: "${BUILD_STEP}" has if: ${stepField(branch, 'if') ?? '(unset)'}, not ${NOT_TAG_IF}`);
+    if (withField(branch, 'args') !== SIDECAR_ARGS) problems.push(`build: "${BUILD_STEP}" passes ${withField(branch, 'args') ?? '(no args)'}, not ${SIDECAR_ARGS}`);
+    if (stepBlock(branch, 'env') !== null) problems.push(`build: "${BUILD_STEP}" has an env: block; a branch build gets nothing more than before`);
+  }
+  if (tag) {
+    if (stepField(tag, 'if') !== TAG_IF) problems.push(`build: "${TAG_BUILD_STEP}" has if: ${stepField(tag, 'if') ?? '(unset)'}, not ${TAG_IF}`);
+    if (withField(tag, 'args') !== TAG_ARGS) problems.push(`build: "${TAG_BUILD_STEP}" passes ${withField(tag, 'args') ?? '(no args)'}, not ${TAG_ARGS}`);
+  }
+  if (branch && tag && usesOf(branch) !== usesOf(tag)) problems.push(`build: "${TAG_BUILD_STEP}" uses ${usesOf(tag)}, not the branch build's ${usesOf(branch)}`);
+  // The overlay is named once, by the tag build; the switch is never written into the workflow.
+  const named = fileLines(workflow, /tauri\.updater\.conf\.json/);
+  const inTag = tag ? tag.filter((line) => /tauri\.updater\.conf\.json/.test(line)).length : 0;
+  if (named.length !== 1 || inTag !== 1) problems.push(`${UPDATER_OVERLAY} is named on ${named.length} line(s) of the workflow, ${inTag} of them in "${TAG_BUILD_STEP}"; expected exactly its args line`);
+  for (const line of fileLines(workflow, /createUpdaterArtifacts/)) problems.push(`the workflow sets createUpdaterArtifacts itself: ${line.trim()}`);
+  return problems;
+}
+
+/** TAURI_SIGNING_* secrets only in the steps gated on refs/tags/v (CW-41). */
+function secretProblems(workflow) {
+  const problems = [];
+  const steps = allSteps(workflow);
+  let inSteps = 0;
+  const seen = {};
+  for (const { job, step, label } of steps) {
+    const mentions = step.filter((line) => /TAURI_SIGNING_/.test(line));
+    inSteps += mentions.length;
+    if (mentions.length === 0) continue;
+    if (stepField(step, 'if') !== TAG_IF) problems.push(`${job}: "${label}" names a signing secret without if: ${TAG_IF} (it has ${stepField(step, 'if') ?? 'none'})`);
+    seen[label] = stepBlock(step, 'env') ?? {};
+  }
+  const total = fileLines(workflow, /TAURI_SIGNING_/).length;
+  if (total !== inSteps) problems.push(`${total - inSteps} line(s) name a signing secret outside any step (a job's or the workflow's env reaches every step)`);
+  // Exactly the expected steps get exactly their secrets, as ${{ secrets.X }}.
+  for (const [label, env] of Object.entries(SIGNING_ENV)) {
+    const got = Object.fromEntries(Object.entries(seen[label] ?? {}).filter(([k]) => k.startsWith('TAURI_SIGNING_')));
+    if (JSON.stringify(got) !== JSON.stringify(env)) problems.push(`"${label}" gets ${JSON.stringify(got)}, not ${JSON.stringify(env)}`);
+  }
+  for (const label of Object.keys(seen)) {
+    if (!(label in SIGNING_ENV)) problems.push(`"${label}" names a signing secret; only ${Object.keys(SIGNING_ENV).join(' and ')} may`);
+  }
+  // No other repository secret outside a tag-only step or job.
+  for (const { job, step, label } of steps) {
+    if (job === 'release' || stepField(step, 'if') === TAG_IF) continue;
+    for (const line of step.filter((l) => /\bsecrets\./.test(l))) problems.push(`${job}: "${label}" reads a secret on branch builds: ${line.trim()}`);
+  }
+  return problems;
+}
+
+/** The tag-only preflight: secret and pubkey checked, loudly, before the build (CW-42). */
+function preflightProblems(workflow) {
+  const lines = jobsOf(workflow).get('build');
+  if (!lines) return ['no build job under jobs:'];
+  const steps = stepsOf(lines);
+  const found = steps.filter((s) => stepField(s, 'name') === PREFLIGHT_STEP);
+  if (found.length !== 1) return [`build: ${found.length} steps named "${PREFLIGHT_STEP}", expected 1`];
+  const step = found[0];
+  const problems = [];
+  if (stepField(step, 'if') !== TAG_IF) problems.push(`build: "${PREFLIGHT_STEP}" has if: ${stepField(step, 'if') ?? '(unset)'}, not ${TAG_IF}`);
+  if (stepField(step, 'shell') !== 'bash') problems.push(`build: "${PREFLIGHT_STEP}" does not run in bash`);
+  if (stepField(step, 'continue-on-error') !== undefined) problems.push(`build: "${PREFLIGHT_STEP}" has continue-on-error; it must stop the tag build`);
+  const at = steps.indexOf(step);
+  const node = steps.findIndex((s) => usesOf(s).startsWith('actions/setup-node@'));
+  const tag = steps.findIndex((s) => stepField(s, 'name') === TAG_BUILD_STEP);
+  if (!(at > node && node >= 0)) problems.push(`build: "${PREFLIGHT_STEP}" runs before setup-node, which its pubkey check needs`);
+  if (!(tag > at)) problems.push(`build: "${PREFLIGHT_STEP}" does not come before "${TAG_BUILD_STEP}"`);
+  const run = (runOf(step) ?? '').split('\n');
+  const at0 = run.indexOf('fail=0');
+  const secret = run.indexOf(SECRET_TEST);
+  const pubkey = run.indexOf(PUBKEY_CHECK);
+  if (!run.includes('set -euo pipefail')) problems.push(`build: "${PREFLIGHT_STEP}" lacks set -euo pipefail`);
+  if (at0 < 0) problems.push(`build: "${PREFLIGHT_STEP}" does not start from fail=0`);
+  if (secret < 0) problems.push(`build: "${PREFLIGHT_STEP}" does not test the secret for emptiness (${SECRET_TEST})`);
+  else if (!/^echo "::error::.*TAURI_SIGNING_PRIVATE_KEY/.test(run[secret + 1] ?? '') || run[secret + 2] !== 'fail=1' || run[secret + 3] !== 'fi') {
+    problems.push(`build: "${PREFLIGHT_STEP}": an empty secret does not say ::error:: and set fail=1`);
+  }
+  if (pubkey < 0) problems.push(`build: "${PREFLIGHT_STEP}" does not check the pubkey (${PUBKEY_CHECK})`);
+  if (run[run.length - 1] !== 'exit "$fail"') problems.push(`build: "${PREFLIGHT_STEP}" does not end with exit "$fail"`);
+  // The secret is tested, never shown.
+  run.forEach((line, i) => {
+    if (i !== secret && /\$\{?TAURI_SIGNING/.test(line)) problems.push(`build: "${PREFLIGHT_STEP}" expands the secret outside its emptiness test: ${line}`);
+    if (/\bset\s+(?:-\w*x|-o\s+xtrace)|\bprintenv\b|^env\b|\bdeclare\s+-p\b/.test(line)) problems.push(`build: "${PREFLIGHT_STEP}" could print the secret: ${line}`);
+  });
+  if (!existsSync(new URL('scripts/verify-updater-signatures.mjs', ROOT))) problems.push('scripts/verify-updater-signatures.mjs is missing');
+  // Only this step checks the pubkey, so a branch build never fails on the empty one.
+  for (const { job, label, step: s } of allSteps(workflow)) {
+    if (!(job === 'build' && label === PREFLIGHT_STEP) && s.some((line) => /--check-pubkey/.test(line))) problems.push(`"${label}" checks the pubkey too`);
+  }
+  return problems;
+}
+
+/** The four .sig files collected, and required on a tag (CW-43). */
+function collectProblems(workflow) {
+  const lines = jobsOf(workflow).get('build');
+  if (!lines) return ['no build job under jobs:'];
+  const found = stepsOf(lines).filter((s) => stepField(s, 'name') === COLLECT_STEP);
+  if (found.length !== 1) return [`build: ${found.length} steps named "${COLLECT_STEP}", expected 1`];
+  const run = runOf(found[0]) ?? '';
+  const problems = [];
+  const names = [...run.matchAll(/-name '([^']+)'/g)].map((m) => m[1]);
+  const expected = [...INSTALLER_PATTERNS, ...SIG_PATTERNS];
+  if (JSON.stringify([...names].sort()) !== JSON.stringify([...expected].sort())) {
+    problems.push(`build: "${COLLECT_STEP}" collects [${names.join(', ')}], not [${expected.join(', ')}]`);
+  }
+  const lines_ = run.split('\n');
+  const gate = lines_.indexOf('if [[ "$GITHUB_REF" == refs/tags/v* ]]; then');
+  const loop = lines_.indexOf('for f in installers/*.app.tar.gz installers/*-setup.exe installers/*.msi installers/*.AppImage; do');
+  const required = lines_.findIndex((l) => l.startsWith('[ -s "$f.sig" ] || { echo "::error::') && l.endsWith('exit 1; }'));
+  if (gate < 0 || !(loop > gate) || !(required > loop)) problems.push(`build: "${COLLECT_STEP}" does not require each updater artifact's .sig on a tag`);
+  return problems;
+}
+
+/** latest.json written and the signatures re-checked before anything is published (CW-44). */
+function releaseUpdaterProblems(workflow) {
+  const lines = jobsOf(workflow).get('release');
+  if (!lines) return ['no release job under jobs:'];
+  const problems = [];
+  const steps = stepsOf(lines);
+  const names = steps.map(stepLabel);
+  const order = RELEASE_ORDER.map((name) => names.indexOf(name));
+  RELEASE_ORDER.forEach((name, i) => {
+    const count = names.filter((n) => n === name).length;
+    if (count !== 1) problems.push(`release: ${count} steps named "${name}", expected 1`);
+    else if (i > 0 && order[i - 1] >= 0 && !(order[i] > order[i - 1])) problems.push(`release: "${name}" does not come after "${RELEASE_ORDER[i - 1]}"`);
+  });
+  const manifest = steps.find((s) => stepLabel(s) === MANIFEST_STEP);
+  const sigcheck = steps.find((s) => stepLabel(s) === SIGCHECK_STEP);
+  if (manifest) {
+    if (runOf(manifest) !== MANIFEST_RUN) problems.push(`release: "${MANIFEST_STEP}" runs ${JSON.stringify(runOf(manifest))}, not ${JSON.stringify(MANIFEST_RUN)}`);
+    if (JSON.stringify(stepBlock(manifest, 'env')) !== JSON.stringify({ TAG: '${{ github.ref_name }}' })) problems.push(`release: "${MANIFEST_STEP}" does not get TAG from github.ref_name`);
+  }
+  if (sigcheck && runOf(sigcheck) !== SIGCHECK_RUN) problems.push(`release: "${SIGCHECK_STEP}" runs ${JSON.stringify(runOf(sigcheck))}, not ${JSON.stringify(SIGCHECK_RUN)}`);
+  for (const step of [manifest, sigcheck].filter(Boolean)) {
+    for (const key of ['if', 'continue-on-error']) {
+      if (stepField(step, key) !== undefined) problems.push(`release: "${stepLabel(step)}" has ${key}: ${stepField(step, key)}; it must always run and always block`);
+    }
+  }
+  for (const script of ['scripts/updater-manifest.mjs', 'scripts/verify-updater-signatures.mjs']) {
+    if (!existsSync(new URL(script, ROOT))) problems.push(`${script} is missing`);
+  }
+  return problems;
+}
+
+/** The release expects exactly 13 assets; the allow-list is the same 13 (CW-45). */
+function assetProblems(workflow) {
+  const lines = jobsOf(workflow).get('release');
+  if (!lines) return ['no release job under jobs:'];
+  const found = stepsOf(lines).filter((s) => stepField(s, 'name') === ASSETS_STEP);
+  if (found.length !== 1) return [`release: ${found.length} steps named "${ASSETS_STEP}", expected 1`];
+  const run = (runOf(found[0]) ?? '').split('\n');
+  const problems = [];
+  const checks = run.map((line) => /^check "[^"]+"\s+"([^"]+)"$/.exec(line)).filter(Boolean).map((m) => m[1]);
+  if (JSON.stringify(checks) !== JSON.stringify(RELEASE_ASSETS)) problems.push(`release: the asset checks are [${checks.join(', ')}], not the 13 [${RELEASE_ASSETS.join(', ')}]`);
+  const at = run.indexOf('case "$(basename "$f")" in');
+  const arm = /^(.*)\) ;;$/.exec(run[at + 1] ?? '');
+  const allowed = arm ? arm[1].split('|') : [];
+  if (JSON.stringify([...allowed].sort()) !== JSON.stringify([...RELEASE_ASSETS].sort())) {
+    problems.push(`release: the allow-list is [${allowed.join(', ')}], not the 13 [${RELEASE_ASSETS.join(', ')}]`);
+  }
+  if (!run.includes('if [ "$found" -eq 1 ]; then')) problems.push('release: an asset check passes with more than one file matching its pattern');
+  if (!run.includes("count=$(find installers -type f | wc -l | tr -d ' ')") || !run.some((l) => /^\[ "\$count" -eq 13 \] \|\| \{ echo "::error::.*exit 1; \}$/.test(l))) {
+    problems.push('release: no check that exactly 13 assets are there');
+  }
+  return problems;
+}
+
+/** The portable zip carries NexTerm.portable and its check asserts it (CW-46). */
+function portableMarkerProblems(workflow) {
+  const lines = jobsOf(workflow).get('build');
+  if (!lines) return ['no build job under jobs:'];
+  const steps = stepsOf(lines);
+  const problems = [];
+  const rust = /pub const PORTABLE_MARKER: &str = "([^"]+)";/.exec(read('src-tauri/src/updater/mod.rs'));
+  if (!rust || rust[1] !== 'NexTerm.portable') problems.push(`src-tauri/src/updater/mod.rs looks for ${rust ? rust[1] : '(no PORTABLE_MARKER)'}, not NexTerm.portable`);
+  const zip = steps.find((s) => stepField(s, 'name') === PORTABLE_STEP);
+  const run = (runOf(zip ?? []) ?? '').split('\n');
+  const writes = run.map((line, at) => ({ line, at })).filter(({ line }) => line.includes('NexTerm.portable'));
+  const zipped = run.findIndex((line) => line.startsWith('Compress-Archive -Path "$name/*"'));
+  const guide = run.indexOf(GUIDE_COPY);
+  if (writes.length !== 1 || !writes[0].line.startsWith(MARKER_WRITE)) problems.push(`build: "${PORTABLE_STEP}" does not write the marker once (${MARKER_WRITE} …)`);
+  else {
+    if (!(writes[0].at > guide && guide >= 0 && writes[0].at < zipped)) problems.push(`build: the marker is not written after the guide copy and before Compress-Archive`);
+    if (/-ErrorAction|SilentlyContinue/i.test(writes[0].line)) problems.push('build: the marker is written with SilentlyContinue');
+  }
+  const check = steps.find((s) => stepField(s, 'name') === WINDOWS_CHECK_STEP);
+  const checkRun = (runOf(check ?? []) ?? '').split('\n');
+  const expand = checkRun.findIndex((line) => line.startsWith('Expand-Archive "NexTerm-windows-x64-portable.zip"'));
+  const loop = checkRun.findIndex((line) => line.startsWith('foreach ($f in '));
+  const listed = loop >= 0 ? [...checkRun[loop].matchAll(/'([^']+)'/g)].map((m) => m[1]) : [];
+  if (!listed.includes('NexTerm.portable') || !listed.includes('NexTerm.exe') || !listed.includes('nexterm-cli.exe')) {
+    problems.push(`build: "${WINDOWS_CHECK_STEP}" asserts [${listed.join(', ')}] in the portable zip, not NexTerm.exe, nexterm-cli.exe and NexTerm.portable`);
+  }
+  if (!(loop > expand && expand >= 0) || !/^if \(-not \(Test-Path \(Join-Path \$zip \$f\)\)\) \{ throw /.test(checkRun[loop + 1] ?? '')) {
+    problems.push(`build: "${WINDOWS_CHECK_STEP}" does not throw for a file missing from the unpacked portable zip`);
+  }
+  return problems;
+}
+
+/** A branch or PR build runs what it ran before: no secret, no overlay, no preflight (CW-47). */
+function branchBuildProblems(workflow) {
+  const problems = [];
+  const lines = jobsOf(workflow).get('build');
+  if (!lines) return ['no build job under jobs:'];
+  const onBranch = stepsOf(lines).filter((s) => stepField(s, 'if') !== TAG_IF);
+  const labels = onBranch.map(stepLabel);
+  if (JSON.stringify(labels) !== JSON.stringify(BRANCH_BUILD_STEPS)) {
+    problems.push(`build: a branch build runs [${labels.join(', ')}], not the steps it ran before P7 [${BRANCH_BUILD_STEPS.join(', ')}]`);
+  }
+  for (const { job, step, label } of allSteps(workflow)) {
+    if (job === 'release' || stepField(step, 'if') === TAG_IF) continue;
+    for (const line of step.filter((l) => /TAURI_SIGNING_|tauri\.updater\.conf\.json|--check-pubkey|createUpdaterArtifacts/.test(l))) {
+      problems.push(`${job}: "${label}" runs on branch builds and names ${line.trim()}`);
+    }
+  }
+  return problems;
+}
+
+/** A bash step's run text, run as GitHub runs it (`bash --noprofile --norc -eo pipefail`) in `cwd`. */
+function runBash(text, cwd, env) {
+  const file = join(cwd, '.step.sh');
+  writeFileSync(file, `${text}\n`);
+  try {
+    const r = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', file], { cwd, env: { PATH: process.env.PATH, ...env }, encoding: 'utf8' });
+    return { code: r.status, out: `${r.stdout}${r.stderr}` };
+  } finally {
+    rmSync(file, { force: true });
+  }
+}
+
+/** Whether CW-48 can run the steps' bash here (not on Windows: Git Bash is not the runner's Linux bash). */
+const canRunBash = () => process.platform !== 'win32' && spawnSync('bash', ['--version']).status === 0;
+
+/** `fn(dir)` with a temporary folder, always removed. */
+function inTempDir(fn) {
+  const dir = mkdtempSync(join(tmpdir(), 'nexterm-ci-steps-'));
+  try {
+    return fn(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** A step's run text by job and name. */
+const runText = (workflow, job, name) => runOf(stepsOf(jobsOf(workflow).get(job)).find((s) => stepField(s, 'name') === name)) ?? '';
+
+/**
+ * A public key as tauri.conf.json holds one: minisign-verify 0.2.5's
+ * published test-vector key (made by minisign itself). No key pair is made
+ * here, and no key of ours is written anywhere.
+ */
+const VECTOR_PUBKEY = Buffer.from('untrusted comment: minisign public key E7620F1842B4E81F\nRWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3\n').toString('base64');
+
+// ---------------------------------------------------------------------------
 
 const workflow = () => read(WORKFLOW);
 const nvmrc = () => read('.nvmrc');
@@ -776,6 +1159,182 @@ describe('CI workflow: Node from .nvmrc, the pinned clippy job, the smoke check,
     assert.deepEqual(problems, [], showProblems(problems));
   });
 
+  test('CW-40: createUpdaterArtifacts only through the tag-only overlay: "Build bundles" on branches with the sidecar overlay alone, "Build bundles (tag, …)" on v* tags with tauri.updater.conf.json on top', () => {
+    const text = workflow();
+    const builds = stepsOf(jobsOf(text).get('build')).filter((s) => usesOf(s).startsWith('tauri-apps/tauri-action@'));
+    assert.deepEqual(
+      builds.map((s) => [stepField(s, 'name'), stepField(s, 'if'), withField(s, 'args')]),
+      [
+        [BUILD_STEP, NOT_TAG_IF, SIDECAR_ARGS],
+        [TAG_BUILD_STEP, TAG_IF, TAG_ARGS],
+      ]
+    );
+    assert.deepEqual(JSON.parse(read(UPDATER_OVERLAY)), { bundle: { createUpdaterArtifacts: true } }, 'the overlay is the switch and nothing else');
+    const problems = overlayProblems(text);
+    assert.deepEqual(problems, [], showProblems(problems));
+  });
+
+  test('CW-41: the TAURI_SIGNING_* secrets are named only in steps gated on refs/tags/v: the preflight (the key) and the tag build (key and password)', () => {
+    const text = workflow();
+    const named = allSteps(text).filter(({ step }) => step.some((line) => /TAURI_SIGNING_/.test(line)));
+    assert.deepEqual(
+      named.map(({ job, step, label }) => [job, label, stepField(step, 'if'), stepBlock(step, 'env')]),
+      [
+        ['build', PREFLIGHT_STEP, TAG_IF, SIGNING_ENV[PREFLIGHT_STEP]],
+        ['build', TAG_BUILD_STEP, TAG_IF, SIGNING_ENV[TAG_BUILD_STEP]],
+      ]
+    );
+    assert.equal(fileLines(text, /TAURI_SIGNING_/).length, named.flatMap(({ step }) => step).filter((l) => /TAURI_SIGNING_/.test(l)).length, 'no line outside those steps');
+    const problems = secretProblems(text);
+    assert.deepEqual(problems, [], showProblems(problems));
+  });
+
+  test('CW-42: a tag-only preflight, after setup-node and before the tag build, exits non-zero on an empty secret or an empty pubkey and never prints the secret', () => {
+    const text = workflow();
+    const steps = stepsOf(jobsOf(text).get('build'));
+    const step = steps.find((s) => stepField(s, 'name') === PREFLIGHT_STEP);
+    assert.ok(step, `a step named ${PREFLIGHT_STEP}`);
+    assert.deepEqual([stepField(step, 'if'), stepField(step, 'shell'), stepBlock(step, 'env')], [TAG_IF, 'bash', SIGNING_ENV[PREFLIGHT_STEP]]);
+    const run = runOf(step).split('\n');
+    assert.deepEqual(
+      [run[0], run[1], run[2], run[4], run[5], run[6], run[7], run[8]],
+      ['set -euo pipefail', 'fail=0', SECRET_TEST, 'fail=1', 'fi', PUBKEY_CHECK, 'exit "$fail"', undefined]
+    );
+    assert.match(run[3], /^echo "::error::the repository secret TAURI_SIGNING_PRIVATE_KEY is empty or not set: /);
+    const problems = preflightProblems(text);
+    assert.deepEqual(problems, [], showProblems(problems));
+  });
+
+  test('CW-43: "Collect installers" collects the four updater signatures beside the installers, and on a tag requires one beside each updater artifact', () => {
+    const text = workflow();
+    const run = runText(text, 'build', COLLECT_STEP);
+    assert.deepEqual([...run.matchAll(/-name '([^']+)'/g)].map((m) => m[1]), [...['*.dmg', '*.app.tar.gz', '*.msi', '*-setup.exe', '*.AppImage', '*.deb', '*.rpm'], ...SIG_PATTERNS]);
+    const problems = collectProblems(text);
+    assert.deepEqual(problems, [], showProblems(problems));
+  });
+
+  test('CW-44: the release job writes latest.json and re-checks every signature after gathering the assets and before the draft, the upload and Publish', () => {
+    const text = workflow();
+    const steps = stepsOf(jobsOf(text).get('release'));
+    assert.deepEqual(steps.map(stepLabel), ['uses:actions/checkout', 'uses:actions/download-artifact', ...RELEASE_ORDER]);
+    assert.equal(runText(text, 'release', MANIFEST_STEP), MANIFEST_RUN);
+    assert.equal(runText(text, 'release', SIGCHECK_STEP), SIGCHECK_RUN);
+    const problems = releaseUpdaterProblems(text);
+    assert.deepEqual(problems, [], showProblems(problems));
+  });
+
+  test('CW-45: the release expects exactly 13 assets — the 8 installers, the 4 signatures, latest.json — each pattern once, and the allow-list is the same 13', () => {
+    const text = workflow();
+    const run = runText(text, 'release', ASSETS_STEP).split('\n');
+    assert.deepEqual(run.map((line) => /^check "[^"]+"\s+"([^"]+)"$/.exec(line)?.[1]).filter(Boolean), RELEASE_ASSETS);
+    assert.equal(RELEASE_ASSETS.length, 13);
+    const problems = assetProblems(text);
+    assert.deepEqual(problems, [], showProblems(problems));
+  });
+
+  test('CW-46: the portable zip carries NexTerm.portable, the marker src-tauri/src/updater/mod.rs looks for, and the Windows bundle check asserts it', () => {
+    const text = workflow();
+    const run = runText(text, 'build', PORTABLE_STEP).split('\n');
+    assert.ok(run[run.indexOf(GUIDE_COPY) + 1].startsWith(MARKER_WRITE), 'right after the guide copy');
+    assert.ok(run[run.indexOf(GUIDE_COPY) + 2].startsWith('Compress-Archive -Path "$name/*"'), 'and before the zip');
+    assert.ok(runText(text, 'build', WINDOWS_CHECK_STEP).includes("foreach ($f in 'NexTerm.exe', 'nexterm-cli.exe', 'NexTerm.portable') {"));
+    const problems = portableMarkerProblems(text);
+    assert.deepEqual(problems, [], showProblems(problems));
+  });
+
+  test('CW-47: a branch or PR build runs the steps it ran before P7, with no secret, no updater overlay and no preflight', () => {
+    const text = workflow();
+    const problems = branchBuildProblems(text);
+    assert.deepEqual(problems, [], showProblems(problems));
+    // The test and clippy jobs never name the updater at all.
+    for (const job of ['test', 'clippy']) {
+      assert.deepEqual(jobsOf(text).get(job).filter((l) => /TAURI_SIGNING_|updater|--check-pubkey/.test(l)), [], job);
+    }
+  });
+
+  test('CW-48: the preflight, the collect step and the asset check, run as written on fixtures, pass and fail as they should (bash, not on Windows)', () => {
+    if (!canRunBash()) return; // Windows: CW-42/43/45 still pin the text.
+    const text = workflow();
+    const SECRET = 'fixture-secret-value-never-a-key';
+
+    // The preflight, in a checkout-shaped folder: its scripts and a tauri.conf.json.
+    inTempDir((dir) => {
+      mkdirSync(join(dir, 'scripts'));
+      mkdirSync(join(dir, 'src-tauri'));
+      for (const script of ['verify-updater-signatures.mjs', 'updater-manifest.mjs']) copyFileSync(new URL(`scripts/${script}`, ROOT), join(dir, 'scripts', script));
+      const preflight = runText(text, 'build', PREFLIGHT_STEP);
+      const conf = (pubkey) => writeFileSync(join(dir, 'src-tauri', 'tauri.conf.json'), JSON.stringify({ version: '0.44.0', plugins: { updater: { pubkey } } }));
+      const cases = [
+        ['secret and pubkey empty', '', '', 1, 2],
+        ['secret unset, pubkey empty', undefined, '', 1, 2],
+        ['secret set, pubkey empty', SECRET, '', 1, 1],
+        ['secret set, pubkey a placeholder', SECRET, 'PASTE THE KEY HERE', 1, 1],
+        ['secret empty, pubkey set', '', VECTOR_PUBKEY, 1, 1],
+        ['secret and pubkey set', SECRET, VECTOR_PUBKEY, 0, 0],
+      ];
+      for (const [what, secret, pubkey, code, errors] of cases) {
+        conf(pubkey);
+        const r = runBash(preflight, dir, secret === undefined ? {} : { TAURI_SIGNING_PRIVATE_KEY: secret });
+        assert.equal(r.code, code, `${what}: ${r.out}`);
+        assert.equal(r.out.split('\n').filter((l) => l.startsWith('::error::')).length, errors, `${what}: ${r.out}`);
+        assert.equal(r.out.includes(SECRET), false, `${what}: the secret is never printed`);
+      }
+    });
+
+    // Collecting: a tag needs a .sig beside each updater artifact; a branch does not.
+    inTempDir((dir) => {
+      const collect = runText(text, 'build', COLLECT_STEP);
+      const bundle = join(dir, 'src-tauri', 'target', 'release', 'bundle');
+      const put = (rel, body = 'x') => {
+        mkdirSync(join(bundle, rel, '..'), { recursive: true });
+        writeFileSync(join(bundle, rel), body);
+      };
+      put('macos/NexTerm.app.tar.gz');
+      put('dmg/NexTerm_0.44.0_aarch64.dmg');
+      let r = runBash(collect, dir, { GITHUB_REF: 'refs/heads/main' });
+      assert.equal(r.code, 0, `a branch build without signatures: ${r.out}`);
+      r = runBash(collect, dir, { GITHUB_REF: 'refs/tags/v0.44.0' });
+      assert.equal(r.code, 1, `a tag build without signatures: ${r.out}`);
+      assert.match(r.out, /::error::installers\/NexTerm\.app\.tar\.gz has no signature/);
+      put('macos/NexTerm.app.tar.gz.sig', 'c2ln');
+      r = runBash(collect, dir, { GITHUB_REF: 'refs/tags/v0.44.0' });
+      assert.equal(r.code, 0, `a tag build with its signature: ${r.out}`);
+      assert.match(r.out, /NexTerm\.app\.tar\.gz\.sig/, 'the .sig was collected');
+    });
+
+    // The asset check: exactly the 13, each once, nothing else.
+    inTempDir((dir) => {
+      const check = runText(text, 'release', ASSETS_STEP);
+      const NAMES = [
+        'NexTerm_0.44.0_aarch64.dmg', 'NexTerm.app.tar.gz', 'NexTerm.app.tar.gz.sig', 'NexTerm_0.44.0_x64-setup.exe', 'NexTerm_0.44.0_x64-setup.exe.sig',
+        'NexTerm_0.44.0_x64_en-US.msi', 'NexTerm_0.44.0_x64_en-US.msi.sig', 'NexTerm-windows-x64-portable.zip', 'NexTerm_0.44.0_amd64.AppImage',
+        'NexTerm_0.44.0_amd64.AppImage.sig', 'NexTerm_0.44.0_amd64.deb', 'NexTerm-0.44.0-1.x86_64.rpm', 'latest.json',
+      ];
+      const release = (names, empty = []) => {
+        rmSync(join(dir, 'installers'), { recursive: true, force: true });
+        mkdirSync(join(dir, 'installers'));
+        for (const name of names) writeFileSync(join(dir, 'installers', name), empty.includes(name) ? '' : 'x');
+        return runBash(check, dir, {});
+      };
+      assert.equal(NAMES.length, 13);
+      let r = release(NAMES);
+      assert.equal(r.code, 0, `the 13: ${r.out}`);
+      const failing = [
+        ['the 8 of before P7', NAMES.filter((n) => !n.endsWith('.sig') && n !== 'latest.json'), /missing release asset: macOS app archive signature/],
+        ['no latest.json', NAMES.filter((n) => n !== 'latest.json'), /missing release asset: Updater manifest/],
+        ['no MSI signature', NAMES.filter((n) => n !== 'NexTerm_0.44.0_x64_en-US.msi.sig'), /missing release asset: Windows MSI signature/],
+        ['a second MSI', [...NAMES, 'NexTerm_0.44.0_x64_ko-KR.msi'], /2 files match installers\/\*\.msi \(Windows MSI\), expected exactly 1/],
+        ['a .sig beside the .dmg', [...NAMES, 'NexTerm_0.44.0_aarch64.dmg.sig'], /not a release asset, refusing to publish it: installers\/NexTerm_0\.44\.0_aarch64\.dmg\.sig/],
+        ['an empty signature', NAMES, /empty asset: installers\/NexTerm\.app\.tar\.gz\.sig/, ['NexTerm.app.tar.gz.sig']],
+      ];
+      for (const [what, names, why, empty] of failing) {
+        r = release(names, empty);
+        assert.equal(r.code, 1, `${what}: ${r.out}`);
+        assert.match(r.out, why, what);
+      }
+    });
+  });
+
   // The checks against the real file with one regression each (AC3 and its kin).
 
   test('CW-90: a setup-node step back on node-version: 20 is caught', () => {
@@ -914,4 +1473,133 @@ describe('CI workflow: Node from .nvmrc, the pinned clippy job, the smoke check,
     const problems = cargoTestProblems(mutate(text, cli, cli.replace('cargo test --locked', 'cargo test -- --locked')));
     assert.ok(problems.includes('test: "CLI test" runs cargo test without --locked ("cargo test -- --locked")'), showProblems(problems));
   });
+
+  // The P7 checks against the real file with one regression each (AC12).
+
+  /** `check(text)` on each `[what, from, to, expected problem]`: every one reported. */
+  const caught = (check, cases) => {
+    const text = workflow();
+    for (const [what, from, to, why] of cases) {
+      const problems = check(mutate(text, from, to));
+      assert.ok(problems.some((p) => why.test(p)), `${what}: ${showProblems(problems)}`);
+    }
+  };
+  const BRANCH_IF = `- name: ${BUILD_STEP}\n        if: ${NOT_TAG_IF}\n`;
+  const TAG_STEP_IF = `- name: ${TAG_BUILD_STEP}\n        if: ${TAG_IF}\n`;
+  const PREFLIGHT_IF = `- name: ${PREFLIGHT_STEP}\n        if: ${TAG_IF}\n`;
+
+  test('CW-80: the overlay on a branch build, the tag build run always, the switch written inline, or the overlay dropped from the tag build is caught', () => {
+    caught(overlayProblems, [
+      ['the overlay on branches', `if: ${NOT_TAG_IF}\n        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0\n        with:\n          args: ${SIDECAR_ARGS}\n`, `if: ${NOT_TAG_IF}\n        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0\n        with:\n          args: ${TAG_ARGS}\n`, /"Build bundles" passes .*tauri\.updater\.conf\.json, not --config src-tauri\/tauri\.sidecar\.conf\.json$/],
+      ['the branch build on tags too', BRANCH_IF, `- name: ${BUILD_STEP}\n`, /"Build bundles" has if: \(unset\)/],
+      ['the tag build always', TAG_STEP_IF, `- name: ${TAG_BUILD_STEP}\n        if: always()\n`, /"Build bundles \(tag, signed updater artifacts\)" has if: always\(\), not startsWith/],
+      ['the overlay dropped', `args: ${TAG_ARGS}`, `args: ${SIDECAR_ARGS}`, /tauri\.updater\.conf\.json is named on 0 line/],
+      ['the switch inline', `args: ${TAG_ARGS}`, `args: ${SIDECAR_ARGS} --config '{"bundle":{"createUpdaterArtifacts":true}}'`, /the workflow sets createUpdaterArtifacts itself/],
+      ['a third tauri-action step', TAG_STEP_IF, `- name: Build bundles (extra)\n        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0\n      ${TAG_STEP_IF}`, /the tauri-action steps are \[Build bundles, Build bundles \(extra\), Build bundles \(tag/],
+    ]);
+  });
+
+  test('CW-81: a signing secret on a step without the tag gate, in a job’s or the workflow’s env, in the test job, or a secret added to a branch step is caught', () => {
+    caught(secretProblems, [
+      ['the tag build ungated', TAG_STEP_IF, `- name: ${TAG_BUILD_STEP}\n`, /"Build bundles \(tag, signed updater artifacts\)" names a signing secret without if: startsWith/],
+      ['the preflight ungated', PREFLIGHT_IF, `- name: ${PREFLIGHT_STEP}\n`, /"Updater signing preflight \(tags\)" names a signing secret without if/],
+      ['the workflow env', 'env:\n  CARGO_TERM_COLOR: always\n', 'env:\n  CARGO_TERM_COLOR: always\n  TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}\n', /1 line\(s\) name a signing secret outside any step/],
+      ['the build job env', '    needs: test\n', '    needs: test\n    env:\n      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}\n', /outside any step/],
+      ['on the branch build', BRANCH_IF, `${BRANCH_IF}        env:\n          TAURI_SIGNING_PRIVATE_KEY: \${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}\n`, /"Build bundles" names a signing secret without if/],
+      ['the password to the preflight', `          TAURI_SIGNING_PRIVATE_KEY: \${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}\n        run: |\n          set -euo pipefail\n          fail=0\n`, `          TAURI_SIGNING_PRIVATE_KEY: \${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}\n          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: \${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}\n        run: |\n          set -euo pipefail\n          fail=0\n`, /"Updater signing preflight \(tags\)" gets .*PASSWORD.*, not/],
+      ['the wrong secret', 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}', 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}', /"Build bundles \(tag, signed updater artifacts\)" gets/],
+      ['in the test job', '      - name: E2E tests\n', '      - name: E2E tests\n        env:\n          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}\n', /test: "E2E tests" names a signing secret without if/],
+      ['another secret on a branch step', '      - name: Build nexterm-cli\n', '      - name: Build nexterm-cli\n        env:\n          TOKEN: ${{ secrets.SOMETHING }}\n', /build: "Build nexterm-cli" reads a secret on branch builds/],
+    ]);
+  });
+
+  test('CW-82: a preflight that is not tag-only, comes after the tag build, no longer tests the secret or the pubkey, swallows its failure, or prints the secret is caught', () => {
+    const run = runText(workflow(), 'build', PREFLIGHT_STEP);
+    assert.ok(run.includes(SECRET_TEST), 'setup');
+    const preflightBlock = (s) => s.slice(s.indexOf(`      - name: ${PREFLIGHT_STEP}`), s.indexOf('      # Pinned, unlike the test job.'));
+    caught(preflightProblems, [
+      ['on every build', PREFLIGHT_IF, `- name: ${PREFLIGHT_STEP}\n`, /"Updater signing preflight \(tags\)" has if: \(unset\)/],
+      ['no secret test', `          ${SECRET_TEST}\n`, '          if false; then\n', /does not test the secret for emptiness/],
+      ['an empty secret not failing', '            fail=1\n          fi\n          node scripts/verify', '            true\n          fi\n          node scripts/verify', /an empty secret does not say ::error:: and set fail=1/],
+      ['no pubkey check', `          ${PUBKEY_CHECK}\n`, '', /does not check the pubkey/],
+      ['always exit 0', '          exit "$fail"\n', '          exit 0\n', /does not end with exit "\$fail"/],
+      ['the secret echoed', '          fail=0\n', '          fail=0\n          echo "key: $TAURI_SIGNING_PRIVATE_KEY"\n', /expands the secret outside its emptiness test/],
+      ['xtrace on', '          set -euo pipefail\n          fail=0\n', '          set -euxo pipefail\n          fail=0\n', /could print the secret: set -euxo pipefail/],
+      ['continue-on-error', PREFLIGHT_IF, `${PREFLIGHT_IF}        continue-on-error: true\n`, /has continue-on-error/],
+    ]);
+    // Moved after the tag build.
+    const text = workflow();
+    const block = preflightBlock(text);
+    assert.ok(block.length > 100, 'setup: the preflight block');
+    const moved = mutate(text, block, '').replace(`      - name: ${COLLECT_STEP}`, `${block}      - name: ${COLLECT_STEP}`);
+    const problems = preflightProblems(moved);
+    assert.ok(problems.some((p) => /does not come before "Build bundles \(tag/.test(p)), showProblems(problems));
+    // A second pubkey check on branch builds.
+    const twice = mutate(text, '      - name: Build nexterm-cli\n        run: npm run build:cli\n', '      - name: Build nexterm-cli\n        run: npm run build:cli && node scripts/verify-updater-signatures.mjs --check-pubkey src-tauri/tauri.conf.json\n');
+    assert.ok(preflightProblems(twice).some((p) => p === '"Build nexterm-cli" checks the pubkey too'), showProblems(preflightProblems(twice)));
+  });
+
+  test('CW-83: a signature pattern dropped from "Collect installers", or the tag-only requirement gone, is caught', () => {
+    caught(collectProblems, [
+      ['no .msi.sig', "               -o -name '*.msi.sig' -o -name '*.AppImage.sig' \\) \\\n", "               -o -name '*.AppImage.sig' \\) \\\n", /collects \[.*\], not \[/],
+      ['a .sig for the .dmg', "-o -name '*.AppImage.sig' \\)", "-o -name '*.AppImage.sig' -o -name '*.dmg.sig' \\)", /collects \[.*\*\.dmg\.sig.*\], not/],
+      ['no tag requirement', '              [ -s "$f.sig" ] || { echo "::error::$f has no signature ($f.sig) on a tag build"; exit 1; }\n', '', /does not require each updater artifact's \.sig on a tag/],
+      ['on branches too', '          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then\n', '          if true; then\n', /does not require each updater artifact's \.sig on a tag/],
+    ]);
+  });
+
+  test('CW-84: latest.json not written, the signature re-check dropped, moved after Publish or the upload, softened, or pointed elsewhere is caught', () => {
+    const text = workflow();
+    const sigStep = text.slice(text.indexOf(`      - name: ${SIGCHECK_STEP}`), text.indexOf('      # The release is only worth publishing'));
+    assert.ok(sigStep.startsWith('      - name: Check the updater signatures') && sigStep.length < 400, 'setup: the re-check step');
+    let problems = releaseUpdaterProblems(mutate(text, sigStep, ''));
+    assert.ok(problems.some((p) => p === 'release: 0 steps named "Check the updater signatures", expected 1'), showProblems(problems));
+    problems = releaseUpdaterProblems(`${mutate(text, sigStep, '')}${sigStep.replace(/\n+$/, '\n')}`);
+    assert.ok(problems.some((p) => p === 'release: "Verify every expected asset is present" does not come after "Check the updater signatures"'), showProblems(problems));
+    caught(releaseUpdaterProblems, [
+      ['no manifest', `      - name: ${MANIFEST_STEP}\n`, '      - name: Write something else\n', /0 steps named "Write latest\.json"/],
+      ['the manifest elsewhere', MANIFEST_RUN, MANIFEST_RUN.replace('--out installers/latest.json', '--out latest.json'), /"Write latest\.json" runs .*, not/],
+      ['the tag from elsewhere', '          TAG: ${{ github.ref_name }}\n        run: node scripts/updater-manifest.mjs', '          TAG: v0.0.0\n        run: node scripts/updater-manifest.mjs', /does not get TAG from github\.ref_name/],
+      ['the re-check without the manifest', SIGCHECK_RUN, SIGCHECK_RUN.replace(' --manifest installers/latest.json', ''), /"Check the updater signatures" runs .*, not/],
+      ['the re-check soft', `      - name: ${SIGCHECK_STEP}\n`, `      - name: ${SIGCHECK_STEP}\n        continue-on-error: true\n`, /"Check the updater signatures" has continue-on-error: true/],
+      ['the re-check skippable', `      - name: ${SIGCHECK_STEP}\n`, `      - name: ${SIGCHECK_STEP}\n        if: success() && false\n`, /"Check the updater signatures" has if: success\(\) && false/],
+    ]);
+  });
+
+  test('CW-85: the asset check back on 8, missing a signature or latest.json, the allow-list without them, the count gone, or patterns allowed twice is caught', () => {
+    caught(assetProblems, [
+      ['no latest.json check', '          check "Updater manifest"      "latest.json"\n', '', /the asset checks are \[.*\], not the 13/],
+      ['no .sig check', '          check "Windows MSI signature" "*.msi.sig"\n', '', /the asset checks are/],
+      ['the allow-list of before', '|*.app.tar.gz.sig|*-setup.exe.sig|*.msi.sig|*.AppImage.sig|latest.json) ;;', ') ;;', /the allow-list is \[.*\], not the 13/],
+      ['the allow-list without latest.json', '|*.AppImage.sig|latest.json) ;;', '|*.AppImage.sig) ;;', /the allow-list is/],
+      ['no count', '          [ "$count" -eq 13 ] || { echo "::error::$count release assets, expected exactly 13"; exit 1; }\n', '', /no check that exactly 13 assets are there/],
+      ['count 8', '[ "$count" -eq 13 ]', '[ "$count" -eq 8 ]', /no check that exactly 13 assets are there/],
+      ['more than one allowed', 'if [ "$found" -eq 1 ]; then', 'if [ "$found" -ge 1 ]; then', /passes with more than one file matching its pattern/],
+    ]);
+  });
+
+  test('CW-86: the marker not written, written after the zip or quietly, under another name than mod.rs looks for, or no longer checked is caught', () => {
+    const text = workflow();
+    const marker = run0(text, MARKER_WRITE);
+    caught(portableMarkerProblems, [
+      ['not written', `${marker}\n`, '', /does not write the marker once/],
+      ['quietly', marker, `${marker} -ErrorAction SilentlyContinue`, /the marker is written with SilentlyContinue/],
+      ['after the zip', `${marker}\n          Compress-Archive -Path "$name/*" -DestinationPath "$name.zip" -Force\n`, `Compress-Archive -Path "$name/*" -DestinationPath "$name.zip" -Force\n          ${marker}\n`, /the marker is not written after the guide copy and before Compress-Archive/],
+      ['another name', marker, marker.replace('NexTerm.portable', 'portable.txt'), /does not write the marker once/],
+      ['not checked', "foreach ($f in 'NexTerm.exe', 'nexterm-cli.exe', 'NexTerm.portable') {", "foreach ($f in 'NexTerm.exe', 'nexterm-cli.exe') {", /asserts \[NexTerm\.exe, nexterm-cli\.exe\] in the portable zip/],
+      ['checked without failing', '            if (-not (Test-Path (Join-Path $zip $f))) { throw "the portable zip has no $f" }\n', '            if (-not (Test-Path (Join-Path $zip $f))) { Write-Warning "the portable zip has no $f" }\n', /does not throw for a file missing from the unpacked portable zip/],
+    ]);
+    // And branch builds: a step added or one lost is caught (CW-47).
+    let problems = branchBuildProblems(mutate(text, '      - name: Build nexterm-cli\n', '      - name: Sign something\n        run: echo hi\n\n      - name: Build nexterm-cli\n'));
+    assert.ok(problems.some((p) => /a branch build runs \[.*Sign something.*\], not the steps it ran before P7/.test(p)), showProblems(problems));
+    problems = branchBuildProblems(mutate(text, BRANCH_IF, `- name: ${BUILD_STEP}\n        if: ${TAG_IF}\n`));
+    assert.ok(problems.some((p) => /a branch build runs \[.*\], not the steps/.test(p)), showProblems(problems));
+  });
 });
+
+/** The full line of `text` that starts (after indentation) with `start`, trimmed. */
+function run0(text, start) {
+  const line = linesOf(text).find((l) => l.trim().startsWith(start));
+  assert.ok(line, `setup: a line starting ${start}`);
+  return line.trim();
+}

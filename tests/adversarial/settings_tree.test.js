@@ -1,6 +1,6 @@
 /**
  * The Settings window's tree and search (T-20261213-122228-9c68):
- * src/components/common/settingsTree.js — the 5 categories and 14 pages every
+ * src/components/common/settingsTree.js — the 5 categories and 15 pages every
  * row of `buildItems` sits on, the ranked result list a search shows, and the
  * keys of that list and of the tree — plus the store's place in the window
  * (settingsPage, settingsSearchQuery, settingsHighlight), Escape clearing the
@@ -136,17 +136,19 @@ const TAXONOMY = [
   ['workbench', 'Workbench', [
     ['workbench.keyboardShortcuts', 'Keyboard Shortcuts', []],
     ['workbench.accessibility', 'Accessibility', ['reducedMotion']],
+    // B7 (HUMAN DECISION Q4, 2026-12-19): Workbench ▸ Updates, the 15th page.
+    ['workbench.updates', 'Updates', ['updateMode']],
   ]],
 ];
 
 const MAC_ONLY = ['terminalMacEditingKeys', 'terminalOptionAsMeta'];
 
 describe('Settings tree: every row on exactly one page', () => {
-  test('ST-01: 5 categories and 14 pages as decided, 2 levels deep, ids unique; every row of buildItems on exactly one page on both platforms, no page empty', async () => {
+  test('ST-01: 5 categories and 15 pages as decided, 2 levels deep, ids unique; every row of buildItems on exactly one page on both platforms, no page empty', async () => {
     const shape = SETTINGS_TREE.map((c) => [c.id, c.title, c.pages.map((p) => [p.id, p.title, [...p.items]])]);
     assert.deepEqual(shape, TAXONOMY, 'the tree is not the decided taxonomy');
     assert.equal(SETTINGS_TREE.length, 5);
-    assert.equal(SETTINGS_PAGES.length, 14);
+    assert.equal(SETTINGS_PAGES.length, 15);
 
     // Depth 2: categories hold pages, pages hold row ids and nothing deeper.
     for (const category of SETTINGS_TREE) {
@@ -168,8 +170,8 @@ describe('Settings tree: every row on exactly one page', () => {
 
     const macRows = await rowsOn(true);
     const otherRows = await rowsOn(false);
-    assert.equal(macRows.length, 57, 'buildItems on macOS');
-    assert.equal(otherRows.length, 55, 'buildItems off macOS');
+    assert.equal(macRows.length, 58, 'buildItems on macOS');
+    assert.equal(otherRows.length, 56, 'buildItems off macOS');
     assert.deepEqual(
       macRows.map((r) => r.id).filter((id) => !otherRows.some((r) => r.id === id)).sort(),
       [...MAC_ONLY].sort()
@@ -519,7 +521,7 @@ describe('Settings tree: the keys of the tree', () => {
   test('ST-06: Up, Down, Left, Right, Home, End, Enter and Space on categories and pages, with a category collapsed', () => {
     const act = (expanded, focused, k) => treeKeyAction(SETTINGS_TREE, expanded, focused, k);
 
-    assert.equal(visibleTreeNodes(SETTINGS_TREE, ALL_OPEN).length, 19);
+    assert.equal(visibleTreeNodes(SETTINGS_TREE, ALL_OPEN).length, 20);
     assert.equal(visibleTreeNodes(SETTINGS_TREE, new Set()).length, 5);
     assert.deepEqual(
       visibleTreeNodes(SETTINGS_TREE, ['automation']).map((n) => [n.id, n.level]),
@@ -533,7 +535,9 @@ describe('Settings tree: the keys of the tree', () => {
     assert.deepEqual(act(ALL_OPEN, 'terminal.sideBar', 'ArrowDown'), { focus: 'agents' }, 'a category gets focus, the page stays');
     assert.deepEqual(act(ALL_OPEN, 'agents', 'ArrowUp'), { focus: 'terminal.sideBar', page: 'terminal.sideBar' });
     assert.deepEqual(act(ALL_OPEN, 'terminal', 'ArrowUp'), { focus: 'terminal' }, 'stops at the top');
-    assert.deepEqual(act(ALL_OPEN, 'workbench.accessibility', 'ArrowDown'), { focus: 'workbench.accessibility', page: 'workbench.accessibility' }, 'stops at the bottom');
+    // B7: Updates is the last page now, after Accessibility.
+    assert.deepEqual(act(ALL_OPEN, 'workbench.accessibility', 'ArrowDown'), { focus: 'workbench.updates', page: 'workbench.updates' });
+    assert.deepEqual(act(ALL_OPEN, 'workbench.updates', 'ArrowDown'), { focus: 'workbench.updates', page: 'workbench.updates' }, 'stops at the bottom');
 
     // A collapsed category: its pages are skipped.
     const agentsClosed = withClosed('agents');
@@ -544,7 +548,7 @@ describe('Settings tree: the keys of the tree', () => {
 
     // Home and End: the first and last node drawn.
     assert.deepEqual(act(ALL_OPEN, 'editor.files', 'Home'), { focus: 'terminal' });
-    assert.deepEqual(act(ALL_OPEN, 'terminal', 'End'), { focus: 'workbench.accessibility', page: 'workbench.accessibility' });
+    assert.deepEqual(act(ALL_OPEN, 'terminal', 'End'), { focus: 'workbench.updates', page: 'workbench.updates' });
     assert.deepEqual(act(withClosed('workbench'), 'terminal', 'End'), { focus: 'workbench' });
 
     // Right: expand a collapsed category, step into an open one; nothing on a page.
@@ -1021,7 +1025,7 @@ describe('Settings search: the field and the result list as drawn', () => {
 });
 
 describe('Settings tree: the tree as drawn', () => {
-  test('ST-13: role=tree, 5 categories and 14 pages in order, one Tab stop, the current page alone selected; a closed category hides its pages and takes the Tab stop', async () => {
+  test('ST-13: role=tree, 5 categories and 15 pages in order, one Tab stop, the current page alone selected; a closed category hides its pages and takes the Tab stop', async () => {
     const { SettingsTree } = await loadComponent('SettingsTree.jsx');
     const draw = (pageId, expanded) => renderToString(h(SettingsTree, { pageId, expanded, onOpenPage() {}, onToggle() {} }));
 
@@ -1044,7 +1048,7 @@ describe('Settings tree: the tree as drawn', () => {
     const items = withRole(html, 'treeitem');
     const editor = items.find((t) => t.attrs.get('data-settings-node') === 'editor');
     assert.equal(editor.attrs.get('aria-expanded'), 'false');
-    assert.equal(items.filter((t) => t.attrs.get('aria-level') === '2').length, 12);
+    assert.equal(items.filter((t) => t.attrs.get('aria-level') === '2').length, 13);
     assert.equal(items.some((t) => /^editor\./.test(t.attrs.get('data-settings-node'))), false, 'a closed category draws its pages');
     assert.deepEqual(items.filter((t) => t.attrs.get('tabindex') === '0').map((t) => t.attrs.get('data-settings-node')), ['editor']);
     assert.equal(items.some((t) => t.attrs.get('aria-selected') === 'true'), false, 'a page out of sight is drawn selected');
@@ -1390,5 +1394,102 @@ describe('Settings tree: the app names every setting by its place in the tree', 
     // The control server's refusals spell the arrow \u{25b8}, and so do the mock's copies (\u25b8): read through the escapes.
     assert.equal(readIn('src-tauri/src/control/server.rs'), 2, 'the control server\'s two refusals were not read as Automation ▸ Control');
     assert.equal(readIn('src/lib/ipc.js'), 2, 'the mock backend\'s two refusals were not read as Automation ▸ Control');
+  });
+});
+
+describe('Settings tree: Workbench ▸ Updates (B7)', () => {
+  test("ST-18: 'update', 'updates', 'auto-update' and the settingKey find the Updates row first, on its page, on both platforms", async () => {
+    for (const mac of [true, false]) {
+      const rows = await rowsOn(mac);
+      for (const query of ['update', 'Update', '  UPDATE ', 'updates', 'auto-update', 'update.mode']) {
+        const { results } = rankSettingsResults(query, rows, SETTINGS_DEFAULTS, { isMac: mac });
+        assert.ok(results.length > 0, `${query}: nothing found`);
+        assert.deepEqual(
+          [results[0].kind, results[0].id, results[0].pageId, results[0].context],
+          ['setting', 'updateMode', 'workbench.updates', 'Workbench ▸ Updates'],
+          `${mac ? 'macOS' : 'Windows/Linux'}, ${JSON.stringify(query)}: first is ${results[0].id}`
+        );
+      }
+      // 'update' is a title prefix: no other row or command ranks with it.
+      const { results } = rankSettingsResults('update', rows, SETTINGS_DEFAULTS, { isMac: mac });
+      assert.equal(results[0].tier, TIER.TITLE_PREFIX);
+      assert.equal(results.filter((r) => r.tier <= TIER.TITLE_PREFIX).length, 1, 'another title starts with "update"');
+    }
+  });
+
+  test('ST-19: the Updates row — a select of Off, Check and Install, a description per mode, and the line about this build read from update_status; the window asks for it and hands the row its value', async () => {
+    const { UPDATE_MODE_OPTIONS, UPDATE_MODES } = await import('../../src/lib/updateMode.js');
+    const { mockBridge, updateStatus } = await import('../../src/lib/ipc.js');
+    const buildItems = await exported('buildItems');
+    const rowFor = (updates) => buildItems('', [], '', null, { mac: false, updates }).find((r) => r.id === 'updateMode');
+
+    const row = rowFor(null);
+    assert.ok(row, 'no Updates row');
+    assert.equal(buildItems('', [], '').filter((r) => r.key === 'updateMode').length, 1, 'one row for the setting');
+    assert.deepEqual(
+      [row.section, row.key, row.settingKey, row.title, row.control],
+      ['workbench', 'updateMode', 'update.mode', 'Updates', 'select']
+    );
+    assert.deepEqual(row.options, [
+      { value: 'off', label: 'Off' },
+      { value: 'check', label: 'Check' },
+      { value: 'install', label: 'Install' },
+    ]);
+    assert.deepEqual(row.options.map((o) => o.value), [...UPDATE_MODES]);
+    assert.ok(row.options.every((o, i) => o !== UPDATE_MODE_OPTIONS[i]), 'the row hands out its own option objects');
+    assert.ok(row.options.some((o) => o.value === SETTINGS_DEFAULTS.updateMode), 'the default is one of the options');
+    assert.deepEqual(pageItems('workbench.updates', [row], SETTINGS_DEFAULTS).map((r) => r.id), ['updateMode']);
+
+    // A description per mode, and Q2's restart rule, in the row's words.
+    const words = row.description;
+    for (const said of [
+      /auto-update/,
+      /Off: nothing is asked at startup or later; Check for Updates… still checks when you ask\./,
+      /Check: once 30 seconds after NexTerm starts and once a day while it runs;/,
+      /nothing is downloaded until you choose it\./,
+      /Install: the same checks, and a newer version is downloaded in the background; you are then told to restart to finish updating\./,
+      /restarts only after Restart Now — never on its own, and not when you quit\./,
+    ]) {
+      assert.match(words, said);
+    }
+
+    // The line about this build: none while unknown or for a copy NexTerm
+    // updates itself; said when it never checks or is updated by hand.
+    const configured = (kind, target) => ({ kind, in_app: ['app', 'nsis', 'msi', 'appimage'].includes(kind), configured: true, target, state: 'idle' });
+    assert.equal(rowFor(null).description, words, 'unknown: no line');
+    for (const kind of ['app', 'nsis', 'msi', 'appimage']) {
+      assert.equal(rowFor(configured(kind, `x-${kind}`)).description, words, `${kind}: updated in the app, no line`);
+    }
+    const notConfigured = rowFor({ kind: 'app', in_app: true, configured: false, target: 'darwin-aarch64-app', state: 'idle' }).description;
+    assert.match(notConfigured, /This build was made without an update key, so it never checks for updates and Check for Updates… says so; the choice is kept for a build that has one\.$/);
+    assert.match(rowFor(configured('app', null)).description, /NexTerm publishes no updates for this system, so this copy never checks for them\.$/);
+    for (const [kind, start] of [
+      ['deb', 'This copy was installed from the .deb package'],
+      ['rpm', 'This copy was installed from the .rpm package'],
+      ['portable', 'This copy is the portable zip'],
+      ['unknown', 'This copy is not one NexTerm installed (a build from source, for example)'],
+    ]) {
+      const line = rowFor(configured(kind, 'linux-x86_64')).description.slice(words.length);
+      assert.equal(line, ` ${start}, which NexTerm does not update itself: a newer version is told with its download page, and Install works as Check.`, kind);
+    }
+
+    // Through the run-2 wrapper: the shipped build (the mock's default) is not configured.
+    mockBridge.resetUpdates();
+    const shipped = await updateStatus();
+    assert.equal(shipped.configured, false, 'the mock starts as the shipped build');
+    assert.match(rowFor(shipped).description, /without an update key/);
+    mockBridge.updateFacts = { kind: 'portable', configured: true };
+    try {
+      assert.match(rowFor(await updateStatus()).description, /This copy is the portable zip, which NexTerm does not update itself/);
+    } finally {
+      mockBridge.resetUpdates();
+    }
+
+    // The window asks update_status when it opens, hands the answer to the rows, and the row its value.
+    const src = read('src/components/common/SettingsWindow.jsx');
+    assert.match(src, /updateStatus\(\)\.then\(\s*\(answer\) => \{\s*if \(!cancelled && answer && typeof answer === 'object'\) setUpdates\(answer\);/);
+    assert.match(src, /buildItems\(monoPlaceholder, detectedShells, homeDir, keepAwake, \{ updates \}\),\s*\[monoPlaceholder, detectedShells, homeDir, keepAwake, updates\]/);
+    assert.match(src, /const updateMode = useSettingsStore\(\(s\) => s\.updateMode\);/);
+    assert.match(src, /const values = \{[^}]*\n    updateMode,\n/);
   });
 });

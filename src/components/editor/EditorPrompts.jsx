@@ -17,18 +17,20 @@ import { focusWorkspace } from '../../lib/workspaceFocus.js';
 // launch nothing (see the note above PanelLayout's lazy EditorPanel).
 
 /**
- * What the Save / Don't Save / Cancel prompt says. Opening another folder
- * also says why it is asking: nothing about choosing a folder suggests that
- * every editor tab is about to close.
+ * What the Save / Don't Save / Cancel prompt says. Opening another folder,
+ * and restarting to update (B7), also say why it is asking: nothing about
+ * either suggests that every editor tab is about to close.
  */
-function unsavedPromptText({ kind, names }) {
+export function unsavedPromptText({ kind, names }) {
   const many = names.length > 1;
   const reason =
     kind === 'root'
       ? 'Opening another folder closes every editor tab. '
       : kind === 'group'
         ? 'Closing the group closes the editor tabs in it. '
-        : '';
+        : kind === 'restart'
+          ? 'Restarting to update closes every editor tab. '
+          : '';
   return {
     title: many ? 'Unsaved Changes' : `Save ${names[0]}?`,
     message: many

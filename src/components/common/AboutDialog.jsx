@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { useSettingsStore } from '../../stores/settingsStore.js';
+import { checkForUpdatesByUser, updateStatusLine, useUpdateStore } from '../../stores/updateStore.js';
 import { BUILD_INFO, updatedLabel } from '../../lib/buildInfo.js';
 import { APP_ICON_URL } from '../../lib/appIcon.js';
 import { dialogReturn, focusBack } from '../../lib/dialogReturn.js';
@@ -20,6 +21,13 @@ import { holdModal } from '../../lib/modalLock.js';
  * stays inside, a click beside it closes it, and the app's chords and menu do
  * nothing behind it (modalLock.js).
  *
+ * Under them, where an update is (B7, src/stores/updateStore.js): "NexTerm is
+ * up to date", "NexTerm 1.2.0 is available", "Downloading… 40%", "Restart to
+ * finish updating", or why this build never checks — said as it changes (a
+ * polite live region) — and a Check for Updates button, the same check as
+ * Help ▸ Check for Updates… and the palette's. The button is never disabled:
+ * a check asked for while one is out waits on that one.
+ *
  * Drawn in the app's tree, not a portal, so the render suite draws it. No
  * motion of its own, so reduced motion has nothing to stop.
  */
@@ -32,6 +40,26 @@ function AboutRow({ label, value, field }) {
       <dd data-about-field={field} className="m-0 tabular-nums select-text">
         {value}
       </dd>
+    </div>
+  );
+}
+
+/** Where an update is, and Check for Updates. */
+function AboutUpdate() {
+  const line = useUpdateStore(updateStatusLine);
+  return (
+    <div className="flex flex-col items-center gap-2 text-ui-sm">
+      <p data-about-field="update" role="status" aria-live="polite" className="m-0 text-center text-vsc-muted">
+        {line}
+      </p>
+      <button
+        type="button"
+        data-about-check-updates=""
+        onClick={() => checkForUpdatesByUser()}
+        className="px-3 py-1 rounded-sm border border-vsc-widget-border text-vsc-fg hover:bg-vsc-item-hover"
+      >
+        Check for Updates
+      </button>
     </div>
   );
 }
@@ -64,10 +92,10 @@ function AboutBox() {
       }
       if (e.key !== 'Tab') return;
       // Plain 'button', filtered here: the test DOM (tests/adversarial/react_page.js)
-      // takes neither `:not()` nor a selector list. Close is the only stop
-      // today; add a link or a tabindex="0" element and this must become
-      // ControlLogDialog's 'button:not([disabled]), [tabindex="0"]', or Tab
-      // will never reach it.
+      // takes neither `:not()` nor a selector list. Close and Check for
+      // Updates are the stops today; add a link or a tabindex="0" element and
+      // this must become ControlLogDialog's 'button:not([disabled]),
+      // [tabindex="0"]', or Tab will never reach it.
       const stops = Array.from(box?.querySelectorAll('button') ?? []).filter((b) => !b.disabled);
       if (stops.length === 0) return;
       e.preventDefault();
@@ -132,6 +160,7 @@ function AboutBox() {
           <AboutRow label="Version" field="version" value={BUILD_INFO.version ?? 'unknown'} />
           <AboutRow label="Updated" field="updated" value={updatedLabel(BUILD_INFO)} />
         </dl>
+        <AboutUpdate />
       </div>
     </div>
   );

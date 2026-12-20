@@ -460,7 +460,8 @@ describe('Settings: Keep the Computer Awake While an Agent Works (bundle 1, A4)'
     // The window asks the shared support question when it opens, hands the answer to the rows, and the row its value.
     const src = readFileSync(new URL('../../src/components/common/SettingsWindow.jsx', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
     assert.match(src, /keepAwakeSupport\(\)\.then\(\(answer\) => \{\s*if \(!cancelled\) setKeepAwake\(answer\);/);
-    assert.match(src, /buildItems\(monoPlaceholder, detectedShells, homeDir, keepAwake\),\s*\[monoPlaceholder, detectedShells, homeDir, keepAwake\]/);
+    // B7 added the Updates row's status (`{ updates }`, ST-19) after the keep-awake answer.
+    assert.match(src, /buildItems\(monoPlaceholder, detectedShells, homeDir, keepAwake, \{ updates \}\),\s*\[monoPlaceholder, detectedShells, homeDir, keepAwake, updates\]/);
     assert.match(src, /const terminalKeepAwakeWhileAgentsWork = useSettingsStore\(\(s\) => s\.terminalKeepAwakeWhileAgentsWork\);/);
     assert.match(src, /const values = \{[^}]*\n    terminalKeepAwakeWhileAgentsWork,\n/);
   });
@@ -530,7 +531,7 @@ describe('Settings: bundle 2 rows', () => {
     }
     // The window hands each row its value, and asks for the rows of the platform it runs on.
     const src = readFileSync(new URL('../../src/components/common/SettingsWindow.jsx', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
-    assert.match(src, /export function buildItems\(monoPlaceholder, detectedShells, homeDir, keepAwake = null, \{ mac = isMac \} = \{\}\)/);
+    assert.match(src, /export function buildItems\(monoPlaceholder, detectedShells, homeDir, keepAwake = null, \{ mac = isMac, updates = null \} = \{\}\)/);
     for (const [key] of [...MAC_ONLY, ['terminalOsc52Write'], ['externalEditorCommand']]) {
       assert.match(src, new RegExp(`const ${key} = useSettingsStore\\(\\(s\\) => s\\.${key}\\);`));
       assert.match(src, new RegExp(`const values = \\{[^}]*\\n    ${key},\\n`));

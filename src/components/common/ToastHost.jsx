@@ -109,7 +109,8 @@ function useCornerRoom(active, noticesKey) {
  * drawn confirmation is not a live region itself, and its words are
  * aria-hidden, so the region is their one copy and they are said and read
  * once. It fades in and, over the last 150 ms of TOAST_MS, out; an error is
- * an alert and stays until dismissed. By opacity only, and not at all under reduced
+ * an alert and stays until dismissed, and a toast with an action stays until
+ * acted on or dismissed, so both only fade in. By opacity only, and not at all under reduced
  * motion (index.css). Nothing here takes focus: no toast is focused when it
  * appears, and Dismiss keeps focus where it was (usually the terminal being
  * typed in), as the notices' Dismiss does. So an error is also taken down
@@ -155,6 +156,11 @@ export function ToastHost() {
         >
           {toasts.map((toast) => {
             const error = toast.kind === 'error';
+            // A toast that stays (an error, or one with an action, which
+            // toastStore puts on no timer) only fades in: the confirmation's
+            // fade-out would leave it in place at opacity 0, its buttons
+            // invisible and still taking clicks.
+            const stays = error || Boolean(toast.action);
             return (
               <div
                 key={toast.id}
@@ -162,7 +168,7 @@ export function ToastHost() {
                 data-toast={toast.kind}
                 className={
                   'pointer-events-auto flex items-start gap-2 px-3 py-2 bg-vsc-widget border border-vsc-widget-border shadow-widget rounded-popover text-ui text-vsc-fg ' +
-                  (error ? 'animate-toast-in' : 'animate-toast-in-out')
+                  (stays ? 'animate-toast-in' : 'animate-toast-in-out')
                 }
               >
                 {error ? (
@@ -178,6 +184,23 @@ export function ToastHost() {
                 <div aria-hidden={error ? undefined : 'true'} className="min-w-0 flex-1 break-words">
                   {toast.text}
                 </div>
+                {/* What the toast offers (toastStore's `action`): run, and the
+                    toast taken down. Focus is kept where it is, as Dismiss
+                    keeps it. */}
+                {toast.action && (
+                  <button
+                    type="button"
+                    data-toast-action=""
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      dismiss(toast.id);
+                      toast.action.run();
+                    }}
+                    className="shrink-0 text-ui-sm text-vsc-link hover:underline"
+                  >
+                    {toast.action.label}
+                  </button>
+                )}
                 <button
                   type="button"
                   title="Dismiss"

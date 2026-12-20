@@ -53,5 +53,16 @@
       }
     },
     "category": "DeveloperTool"
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/xgeekover/nexterm/releases/latest/download/latest.json"
+      ],
+      "pubkey": "",
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

@@ -363,6 +363,18 @@ export function paletteCommands(bindings = DEFAULT_RESOLVED) {
       // "Clear Agent Session History?" takes the keyboard as it opens.
       opensDialog: true,
     },
+    // Check for Updates… (B7): the Help menu's and the About window's
+    // check. Answered in a toast — no dialog, so the keyboard goes back to
+    // what had it. No chord. True in every mode (updateMode.js): Install
+    // downloads an update NexTerm installs itself as soon as one is found,
+    // Check and Off only when it is chosen, and none restarts by itself.
+    {
+      type: 'command',
+      id: 'cmd-check-for-updates',
+      command: 'check_for_updates',
+      title: 'Check for Updates…',
+      subtitle: 'Ask whether a newer NexTerm is published; Install mode downloads an in-app update at once, the others only when you choose; nothing restarts until Restart Now',
+    },
     // About NexTerm: the version and update day of this build, in the same
     // window the status bar's version and the menus open. No chord.
     {

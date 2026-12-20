@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Bell, BellRing, Check, Circle, MessageSquareText, X, XCircle } from 'lucide-react';
+import { Bell, BellRing, Check, Circle, Download, MessageSquareText, X, XCircle } from 'lucide-react';
 import { useTerminalStore } from '../../stores/terminalStore.js';
+import { useUpdateStore } from '../../stores/updateStore.js';
 import { durationLabel, isFailure, notificationSummary } from '../../lib/tabActivity.js';
 import { bellText, hasUnreadFailure, isUnread, unreadLabel, unreadTotal } from '../../lib/attention.js';
 import { cn } from '../../lib/utils.js';
@@ -12,7 +13,7 @@ import { focusWorkspace } from '../../lib/workspaceFocus.js';
  * finished, not one that failed. A program's message and a terminal's bell
  * carry no code at all, and are never one.
  */
-const failed = (note) => note.kind !== 'program' && note.kind !== 'bell' && isFailure(note.exitCode);
+const failed = (note) => note.kind !== 'program' && note.kind !== 'bell' && note.kind !== 'update' && isFailure(note.exitCode);
 
 /**
  * What had the keyboard before the list opened, if it can have it back:
@@ -103,10 +104,25 @@ export function listAnchor(el, win = globalThis.window) {
  * much as a terminal; see `focusBackTarget`.
  */
 export function NotificationCenter() {
-  const notifications = useTerminalStore((s) => s.notifications);
-  const dismiss = useTerminalStore((s) => s.dismissNotification);
-  const clearAll = useTerminalStore((s) => s.clearNotifications);
-  const markAllRead = useTerminalStore((s) => s.markAllNotificationsRead);
+  const terminalNotes = useTerminalStore((s) => s.notifications);
+  // NexTerm's own update entry (src/stores/updateStore.js) first: it is about
+  // NexTerm, not a terminal, and there is at most one. Its control does what
+  // its toast offered (`actOnEntry`), and a 'ready' one has no ✕ and stays
+  // through Clear all until the restart (HUMAN DECISION Q2).
+  const updateEntry = useUpdateStore((s) => s.entry);
+  const notifications = updateEntry ? [updateEntry, ...terminalNotes] : terminalNotes;
+  const dismissTerminalNote = useTerminalStore((s) => s.dismissNotification);
+  const clearTerminalNotes = useTerminalStore((s) => s.clearNotifications);
+  const markTerminalNotesRead = useTerminalStore((s) => s.markAllNotificationsRead);
+  const dismiss = (id) => (id === updateEntry?.id ? useUpdateStore.getState().dismissEntry() : dismissTerminalNote(id));
+  const clearAll = () => {
+    useUpdateStore.getState().dismissEntry();
+    clearTerminalNotes();
+  };
+  const markAllRead = () => {
+    useUpdateStore.getState().markEntryRead();
+    markTerminalNotesRead();
+  };
   // A store action, which shows the terminal's group, pane and panel as
   // well as switching to it. Not TerminalsPanel's `activateTab`: that is a
   // local helper there, and calling it through `?.()` here once made this a
@@ -248,7 +264,8 @@ export function NotificationCenter() {
             setOpen(false);
           }}
           onGo={(note) => {
-            goToNotification(note.id);
+            if (note.kind === 'update') useUpdateStore.getState().actOnEntry();
+            else goToNotification(note.id);
             setOpen(false);
           }}
           onDismiss={(note, e) => {
@@ -358,7 +375,9 @@ export function NotificationList({ notifications, onGo, onDismiss }) {
       {notifications.map((note) => {
         const program = note.kind === 'program';
         const bell = note.kind === 'bell';
+        const update = note.kind === 'update';
         const unread = isUnread(note);
+        if (update) return <UpdateEntry key={note.id} note={note} unread={unread} muted={muted} onGo={onGo} onDismiss={onDismiss} />;
         return (
           <div
             key={note.id}
@@ -424,6 +443,64 @@ export function NotificationList({ notifications, onGo, onDismiss }) {
           </div>
         );
       })}
+    </div>
+  );
+}
+
+/**
+ * NexTerm's own update entry (src/stores/updateStore.js): its title over what
+ * to do, and its control named for what it does — Download and Install…, Open
+ * Download Page, Restart Now…, Check Again or Try Again — as the toast that
+ * came with it offered. A 'ready' entry (`keep`) has no ✕: it stays until the
+ * restart.
+ */
+function UpdateEntry({ note, unread, muted, onGo, onDismiss }) {
+  return (
+    <div
+      data-notification-entry="update"
+      data-update-entry={note.update}
+      data-unread={unread ? 'true' : 'false'}
+      className="group/note flex items-center gap-1.5 px-2 py-1 hover:bg-vsc-item-hover"
+    >
+      <span
+        aria-hidden="true"
+        data-unread-dot={unread ? '' : undefined}
+        className={cn('w-[6px] h-[6px] rounded-full shrink-0', unread && 'bg-vsc-attention')}
+      />
+      <button
+        type="button"
+        data-notification-go=""
+        onClick={() => onGo?.(note)}
+        className="flex-1 min-w-0 flex items-center gap-2 text-left"
+        title={note.action ?? note.title}
+      >
+        {unread && <span className="sr-only">Unread: </span>}
+        {note.update === 'error' ? (
+          <XCircle size={13} className="shrink-0 text-vsc-error" />
+        ) : (
+          <Download size={13} className="shrink-0 text-vsc-info" />
+        )}
+        <span className="flex-1 min-w-0 flex flex-col">
+          <span className={cn('truncate text-ui', unread ? 'text-vsc-fg font-semibold' : muted)}>{note.title}</span>
+          <span className={cn('truncate text-ui-sm', muted)} title={note.body}>
+            {note.action ? `${note.action} — ${note.body}` : note.body}
+          </span>
+        </span>
+      </button>
+      {!note.keep && (
+        <button
+          type="button"
+          aria-label="Dismiss"
+          title="Dismiss"
+          onClick={(e) => onDismiss?.(note, e)}
+          className={cn(
+            'shrink-0 p-0.5 rounded-sm text-vsc-muted hover:bg-vsc-item-hover hover:text-vsc-fg',
+            'opacity-0 group-hover/note:opacity-100 group-focus-within/note:opacity-100 focus-visible:opacity-100'
+          )}
+        >
+          <X size={12} />
+        </button>
+      )}
     </div>
   );
 }

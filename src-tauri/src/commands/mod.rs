@@ -12,3 +12,4 @@ pub mod pty;
 pub mod scrollback;
 pub mod system;
 pub mod taskbar;
+pub mod update;

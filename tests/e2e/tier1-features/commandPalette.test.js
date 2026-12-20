@@ -113,22 +113,25 @@ describe('Tier 1: Command Palette (⌘K) Feature Coverage', () => {
       'Send Selection to Agent',
       'Send File to Agent',
       'Clear Agent Session History…',
+      // T-20261219-224308-9456 (B7, src/stores/updateStore.js): the Help
+      // menu's and the About window's check, answered in a toast.
+      'Check for Updates…',
       // T-20261211-234110-9232 (src/components/common/AboutDialog.jsx): the
       // version and update day, in the window the status bar's version opens.
       'About NexTerm',
     ];
     try {
-      assert.equal(builtIns.length, 31);
-      assert.deepEqual(titlesNow(), builtIns, 'The palette offers exactly the thirty-one commands the app implements');
+      assert.equal(builtIns.length, 32);
+      assert.deepEqual(titlesNow(), builtIns, 'The palette offers exactly the thirty-two commands the app implements');
       useToastStore.getState().show({ text: 'Path copied' });
       assert.deepEqual(titlesNow(), builtIns, 'A confirmation alone lists no Dismiss Error Toasts');
       useToastStore.getState().show({ kind: 'error', text: 'Path not copied' });
       const withError = [...builtIns];
       withError.splice(builtIns.indexOf('Mark All Notifications Read') + 1, 0, 'Dismiss Error Toasts');
-      assert.equal(withError.length, 32);
-      assert.deepEqual(titlesNow(), withError, 'With an error toast up: exactly those thirty-one and Dismiss Error Toasts');
+      assert.equal(withError.length, 33);
+      assert.deepEqual(titlesNow(), withError, 'With an error toast up: exactly those thirty-two and Dismiss Error Toasts');
       useToastStore.getState().dismissAllErrors();
-      assert.deepEqual(titlesNow(), builtIns, 'The last error gone: the thirty-one again');
+      assert.deepEqual(titlesNow(), builtIns, 'The last error gone: the thirty-two again');
     } finally {
       resetToasts();
     }

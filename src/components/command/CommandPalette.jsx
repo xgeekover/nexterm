@@ -26,10 +26,12 @@ import {
   ClipboardCopy,
   KeyboardOff,
   Info,
+  Download,
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { useSettingsStore } from '../../stores/settingsStore.js';
 import { useEditorStore } from '../../stores/editorStore.js';
+import { checkForUpdatesByUser } from '../../stores/updateStore.js';
 import { useTerminalStore } from '../../stores/terminalStore.js';
 import { useSystemStore } from '../../stores/systemStore.js';
 import { useProjectCommandsStore } from '../../stores/projectCommandsStore.js';
@@ -103,6 +105,7 @@ function iconFor(item) {
   if (item.command === 'dismiss_error_toasts') return <X size={16} />;
   if (item.command === 'show_control_log') return <ScrollText size={16} />;
   if (item.command === 'about') return <Info size={16} />;
+  if (item.command === 'check_for_updates') return <Download size={16} />;
   if (item.type === 'agent-session' || item.command === 'resume_agent_session') return <Bot size={16} />;
   // Send to Agent (bundle 4, A4): its two commands and its pick's terminals.
   if (item.type === 'agent-target' || item.command === 'send_selection_to_agent' || item.command === 'send_file_to_agent') {
@@ -608,6 +611,10 @@ export function CommandPalette() {
       case 'about':
         // About NexTerm takes the keyboard the same way.
         useSettingsStore.getState().setAboutOpen(true);
+        return;
+      case 'check_for_updates':
+        // runMenuAction('check-for-updates')'s check (src/stores/updateStore.js).
+        checkForUpdatesByUser();
         return;
       case 'fork_conversation': {
         // The active terminal's conversation as it is now, in a new terminal

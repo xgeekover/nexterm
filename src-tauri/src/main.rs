@@ -21,6 +21,7 @@ pub mod perf;
 pub mod power;
 pub mod pty;
 pub mod scrollback;
+pub mod updater;
 // Test-only: the file carries `#![cfg(test)]`. Declared here without a cfg so
 // that the source scans (fs/git.rs, diagnostics_backend_sites) need no
 // exception for a test module in a file of its own.
@@ -85,7 +86,16 @@ fn main() {
         control: control.clone(),
     };
 
-    let app = tauri::Builder::default()
+    let context = tauri::generate_context!();
+    // In-app updates (src/updater/): how this copy was installed, its entry
+    // in latest.json, and whether this build has a key to check an update
+    // with. Only a build that has one gets the updater plugin at all, so the
+    // build without a key never runs updater code, never asks the network,
+    // and never hands the plugin a configuration it could fail to start with.
+    let updates = updater::Updates::detect(context.config());
+    let updater_plugin = updates.plugin();
+
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         // Desktop notifications for what a program in a terminal asks to be
@@ -95,8 +105,16 @@ fn main() {
             tauri_plugin_window_state::Builder::default()
                 .with_state_flags(window_state_flags())
                 .build(),
-        )
+        );
+    let builder = match updater_plugin {
+        Some(plugin) => builder.plugin(plugin),
+        None => builder,
+    };
+    let app = builder
         .manage(state)
+        .manage(updates)
+        // How far an update has come (commands/update.rs): nothing found yet.
+        .manage(commands::update::UpdateSession::default())
         .setup(|app| {
             let app_state = app.state::<AppState>();
 
@@ -295,23 +313,38 @@ fn main() {
             commands::power::power_set_keep_awake,
             commands::power::power_keep_awake_support,
             commands::diagnostics::diagnostics_snapshot,
+            commands::update::update_status,
+            commands::update::update_check,
+            commands::update::update_download,
+            commands::update::update_install_and_restart,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building nexterm application");
-    // The control socket is removed as the app exits (src/control/unix.rs);
-    // a crash leaves it to the next start's sweep. Keep-awake is let go of
-    // here too, whichever way the app is left (src/power.rs); a crash leaves
-    // that to its helper, which ends with NexTerm. The folder of rc files
-    // the shells started with is removed here too
-    // (src/pty/shell_integration.rs); a crash leaves it to the next start's
-    // first shell on macOS and Linux, and on Windows it stays.
+    // Whichever way the app is left, `release_on_exit` lets go of what it
+    // holds outside itself.
     app.run(move |_, event| {
         if let tauri::RunEvent::Exit = event {
-            control.shutdown();
-            power::release();
-            pty::shell_integration::remove_process_dir();
+            release_on_exit(&control);
         }
     });
+}
+
+/// What the app lets go of as it exits: from `RunEvent::Exit` above, and on
+/// Windows from the hook the updater runs before its installer ends the
+/// process without one (commands/update.rs, `before_installer_exits`).
+///
+/// The control socket is removed (src/control/unix.rs); a crash leaves it to
+/// the next start's sweep. Keep-awake is let go of, whichever way the app is
+/// left (src/power.rs); a crash leaves that to its helper, which ends with
+/// NexTerm. The folder of rc files the shells started with is removed
+/// (src/pty/shell_integration.rs); a crash leaves it to the next start's
+/// first shell on macOS and Linux, and on Windows it stays. Each of the
+/// three may run twice — an update that exits after the hook ran — and does
+/// nothing the second time.
+pub fn release_on_exit(control: &control::Control) {
+    control.shutdown();
+    power::release();
+    pty::shell_integration::remove_process_dir();
 }
 
 /// The attribute that keeps Windows from opening a console beside the app.

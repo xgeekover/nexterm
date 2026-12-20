@@ -36,12 +36,15 @@ On Windows and Linux use `Ctrl` wherever `⌘` is listed, except split right:
 `Ctrl+D` is the shell's end of input, so that one is `Ctrl+Alt+D`. That is the
 table out of the box — every row is rebindable.
 
-*About NexTerm* (the version and the update date) has no shortcut, and none
-can be set: it is not a row in Settings ▸ Workbench ▸ Keyboard Shortcuts. Open it from
+*About NexTerm* (the version and the update date) and *Check for Updates…*
+have no shortcut, and none can be set: neither is a row in Settings ▸ Workbench ▸ Keyboard Shortcuts. Open About from
 Help ▸ About NexTerm (the ☰ menu on Windows and Linux; on macOS also NexTerm ▸
 About NexTerm), from *About NexTerm* in the command palette, or by clicking the
 version in the status bar; see
-[The window at a glance](../../README.md#the-window-at-a-glance).
+[The window at a glance](../../README.md#the-window-at-a-glance). Check for
+Updates… is the second item of Help, after About NexTerm, and is also in the
+command palette and the About window; see
+[Updating NexTerm](updates.md#check-for-updates).
 
 Copy and paste in a terminal follow each platform's own terminal, and are not
 in the table above (they are not rebindable):

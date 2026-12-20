@@ -9,7 +9,10 @@
  */
 
 import { describe, test, assert } from '../e2e/harness/testFramework.js';
-import { diagnosticsSnapshot, invoke, listen, isTauri, mockBridge, openInExternalEditor, pathKinds, revealInFileManager, writeClipboardText } from '../../src/lib/ipc.js';
+import {
+  diagnosticsSnapshot, invoke, listen, isTauri, mockBridge, openInExternalEditor, pathKinds, revealInFileManager, writeClipboardText,
+  UPDATE_ERROR_CODES, UPDATE_PROGRESS_EVENT, updateErrorCode, updateStatus, updateCheck, updateDownload, updateInstallAndRestart,
+} from '../../src/lib/ipc.js';
 import { readdirSync, readFileSync } from 'node:fs';
 
 /** Run `fn` while the page claims to be inside Tauri, with no runtime behind it. */
@@ -549,5 +552,313 @@ describe('IPC: diagnostics_snapshot', () => {
       mockBridge.diagnosticsDropped = saved.dropped;
       mockBridge.systemInfo.os = saved.os;
     }
+  });
+});
+
+// In-app updates (B7, plan step P2): src-tauri/src/commands/update.rs and the
+// browser mock's `update_*`. Every update command the backend registers is in
+// the mock, takes nothing from the page there either, and rejects with the
+// backend's codes in the backend's order; the status, the progress event and
+// the states carry the Rust names, read from the source here. The suites of
+// the update store (plan step P4) drive the page through the mock, so where
+// the two disagree the mock wins the test and the user loses.
+describe('IPC: update_status, update_check, update_download, update_install_and_restart', () => {
+  const source = (relative) => readFileSync(new URL(relative, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const updateRs = () => source('../../src-tauri/src/commands/update.rs');
+  const COMMANDS = ['update_status', 'update_check', 'update_download', 'update_install_and_restart'];
+  const WRAPPERS = { update_status: updateStatus, update_check: updateCheck, update_download: updateDownload, update_install_and_restart: updateInstallAndRestart };
+  /** The `pub` fields of `pub struct NAME { … }` in update.rs, in order. */
+  const rustFields = (name) => {
+    const body = updateRs().match(new RegExp(`^pub struct ${name} \\{\\n([\\s\\S]*?)\\n\\}$`, 'm'));
+    assert.ok(body, `${name} is where it is expected`);
+    return [...body[1].matchAll(/^\s*pub (\w+): [^\n]+,$/gm)].map((m) => m[1]);
+  };
+  /** The mock as a test found it, put back after. */
+  const keepingTheMock = async (fn) => {
+    const saved = { os: mockBridge.systemInfo.os, arch: mockBridge.systemInfo.arch, version: mockBridge.systemInfo.app_version };
+    mockBridge.resetUpdates();
+    try {
+      return await fn();
+    } finally {
+      mockBridge.resetUpdates();
+      Object.assign(mockBridge.systemInfo, { os: saved.os, arch: saved.arch, app_version: saved.version });
+    }
+  };
+  /** The code an update command rejected with, or a failure if it answered. */
+  const codeOf = async (command) => {
+    try {
+      await mockBridge.invoke(command, {});
+    } catch (e) {
+      return updateErrorCode(e);
+    }
+    throw new Error(`${command} answered instead of refusing`);
+  };
+  /**
+   * A step left running while the test looks at the mock: its rejection is
+   * handled at once, so a mock that refuses it fails this test, not the run.
+   */
+  const running = (promise) => {
+    promise.catch(() => {});
+    return promise;
+  };
+  /** A Windows NSIS install with a key, and a newer version out. */
+  const configuredNsis = (release = { version: '2.0.0', notes: 'Fixes.', size: 400 }) => {
+    Object.assign(mockBridge.systemInfo, { os: 'windows', arch: 'x86_64', app_version: '1.0.0' });
+    mockBridge.updateFacts = { kind: 'nsis', configured: true };
+    mockBridge.updateRelease = release;
+  };
+
+  test('UP-01 every update command in generate_handler! is in the mock, and takes nothing from the page', async () => {
+    const main = source('../../src-tauri/src/main.rs');
+    const from = main.indexOf('generate_handler![');
+    const handler = main.slice(from, main.indexOf('])', from));
+    const registered = [...handler.matchAll(/commands::update::(\w+),/g)].map((m) => m[1]);
+    assert.deepEqual(registered, COMMANDS, 'the four, in generate_handler!');
+    assert.match(source('../../src-tauri/src/commands/mod.rs'), /^pub mod update;$/m);
+    // Every command update.rs defines is registered, and none takes an argument from the page.
+    const defined = [...updateRs().matchAll(/#\[tauri::command\(rename_all = "snake_case"\)\]\npub (?:async )?fn (\w+)\(([^)]*)\)/g)];
+    assert.deepEqual(defined.map((m) => m[1]).sort(), [...COMMANDS].sort(), 'update.rs defines exactly the registered commands');
+    for (const [, name, params] of defined) {
+      // Split at the commas between parameters, not the one in `State<'_, T>`.
+      for (const param of params.replace(/<[^>]*>/g, (t) => t.replace(/,/g, '\u0000')).split(',').map((p) => p.trim().replace(/\u0000/g, ',')).filter(Boolean)) {
+        assert.match(param, /^\w+: (?:AppHandle|State<'_, [\w:]+>)$/, `${name} takes ${param} from the page`);
+      }
+    }
+    await keepingTheMock(async () => {
+      for (const command of registered) {
+        let unknown = false;
+        try {
+          await mockBridge.invoke(command, {});
+        } catch (e) {
+          unknown = /Unknown IPC command/.test(e.message);
+        }
+        assert.equal(unknown, false, `${command} is not in the mock`);
+      }
+    });
+    // The wrappers send the command's name and nothing else.
+    for (const command of COMMANDS) {
+      const wrapper = source('../../src/lib/ipc.js').match(new RegExp(`^export function \\w+\\(\\) \\{\\n\\s*return invoke\\('${command}'\\);\\n\\}$`, 'm'));
+      assert.ok(wrapper, `${command}'s wrapper sends nothing but the name`);
+    }
+  });
+
+  test('UP-02 the error codes: the backend\'s list is the page\'s, in order, and the mock rejects with each', async () => {
+    const refusals = Object.fromEntries(
+      [...source('../../src-tauri/src/updater/mod.rs').matchAll(/^\s*Refusal::(\w+) => "([a-z-]+)",$/gm)].map((m) => [m[1], m[2]])
+    );
+    assert.deepEqual(Object.keys(refusals).sort(), ['ManualInstall', 'NotConfigured', 'UnsupportedPlatform']);
+    const asStr = updateRs().match(/pub fn as_str\(self\) -> &'static str \{\n([\s\S]*?)\n {4}\}/);
+    assert.ok(asStr, 'Code::as_str is where it is expected');
+    const named = Object.fromEntries([...asStr[1].matchAll(/^\s*Code::(\w+) => "([a-z-]+)",$/gm)].map((m) => [m[1], m[2]]));
+    const all = updateRs().match(/pub const ALL: \[Code; (\d+)\] = \[\n([\s\S]*?)\n\s*\];/);
+    assert.ok(all, 'Code::ALL is where it is expected');
+    const backend = [...all[2].matchAll(/^\s*Code::(?:Refused\(Refusal::(\w+)\)|(\w+)),$/gm)].map(([, refusal, code]) =>
+      refusal ? refusals[refusal] : named[code]
+    );
+    assert.equal(backend.length, Number(all[1]));
+    assert.deepEqual(backend, [...UPDATE_ERROR_CODES], 'Code::ALL and UPDATE_ERROR_CODES are one list');
+    assert.equal(Object.isFrozen(UPDATE_ERROR_CODES), true);
+
+    const produced = new Set();
+    const note = (code) => produced.add(code);
+    await keepingTheMock(async () => {
+      // The shipped build: no key.
+      for (const command of COMMANDS.slice(1)) note(await codeOf(command));
+      // A platform NexTerm publishes nothing for.
+      Object.assign(mockBridge.systemInfo, { os: 'macos', arch: 'x86_64' });
+      mockBridge.updateFacts = { kind: 'app', configured: true };
+      note(await codeOf('update_check'));
+      // A .deb: told, never downloaded or installed.
+      Object.assign(mockBridge.systemInfo, { os: 'linux', arch: 'x86_64' });
+      mockBridge.updateFacts = { kind: 'deb', configured: true };
+      mockBridge.updateRelease = { version: '2.0.0' };
+      await mockBridge.invoke('update_check', {});
+      note(await codeOf('update_download'));
+      note(await codeOf('update_install_and_restart'));
+      // In the app: nothing found, nothing downloaded, busy, and each failure.
+      mockBridge.resetUpdates();
+      configuredNsis();
+      note(await codeOf('update_download'));
+      note(await codeOf('update_install_and_restart'));
+      mockBridge.updateFailure = { check: 'offline' };
+      note(await codeOf('update_check'));
+      mockBridge.updateFailure = null;
+      await mockBridge.invoke('update_check', {});
+      note(await codeOf('update_install_and_restart'));
+      mockBridge.updateFailure = { download: 'connection reset' };
+      note(await codeOf('update_download'));
+      mockBridge.updateFailure = { signature: 'the signature does not match' };
+      note(await codeOf('update_download'));
+      mockBridge.updateFailure = null;
+      let release;
+      mockBridge.updateHold = () => new Promise((resolve) => { release = resolve; });
+      const downloading = running(mockBridge.invoke('update_download', {}));
+      await Promise.resolve();
+      note(await codeOf('update_check'));
+      note(await codeOf('update_download'));
+      mockBridge.updateHold = null;
+      release();
+      await downloading;
+      mockBridge.updateFailure = { install: 'disk full' };
+      note(await codeOf('update_install_and_restart'));
+      assert.equal(mockBridge.updateRestarts, 0, 'a failed install restarts nothing');
+    });
+    assert.deepEqual([...produced].sort(), [...UPDATE_ERROR_CODES].sort(), 'the mock rejects with every code');
+
+    assert.equal(updateErrorCode('busy'), 'busy', 'the backend rejects with a string');
+    assert.equal(updateErrorCode(new Error('download-failed: 503')), 'download-failed');
+    assert.equal(updateErrorCode('check-failed: the platform `x` was not found'), 'check-failed');
+    for (const other of [undefined, null, '', 'busy-ish', 'Busy', new Error('Unknown IPC command: x'), { code: 'busy' }, 42]) {
+      assert.equal(updateErrorCode(other), null, String(other));
+    }
+  });
+
+  test('UP-03 the status, the progress event and the states carry the Rust names', async () => {
+    assert.match(updateRs(), new RegExp(`^pub const PROGRESS_EVENT: &str = "${UPDATE_PROGRESS_EVENT}";$`, 'm'));
+    const statusFields = rustFields('Status');
+    assert.deepEqual(statusFields, ['kind', 'in_app', 'configured', 'target', 'current_version', 'state', 'version', 'notes', 'downloaded', 'total']);
+    const progressFields = rustFields('DownloadProgress');
+    assert.deepEqual(progressFields, ['version', 'downloaded', 'total']);
+    const phase = updateRs().match(/#\[serde\(rename_all = "lowercase"\)\]\npub enum Phase \{\n([\s\S]*?)\n\}/);
+    assert.ok(phase, 'Phase is where it is expected, sent in lower case');
+    const states = [...phase[1].matchAll(/^\s*(\w+),$/gm)].map((m) => m[1].toLowerCase());
+    assert.deepEqual(states, ['idle', 'checking', 'available', 'downloading', 'ready', 'installing']);
+
+    await keepingTheMock(async () => {
+      configuredNsis();
+      const seen = [];
+      const progress = [];
+      const unlisten = await listen(UPDATE_PROGRESS_EVENT, (payload) => progress.push(payload));
+      const record = async () => {
+        const status = await updateStatus();
+        assert.deepEqual(Object.keys(status), statusFields, `${status.state}: the Rust field names, in order`);
+        seen.push(status.state);
+        return status;
+      };
+      try {
+        await record();
+        let release;
+        mockBridge.updateHold = () => new Promise((resolve) => { release = resolve; });
+        const checking = running(updateCheck());
+        await Promise.resolve();
+        await record();
+        release();
+        const available = await checking;
+        assert.deepEqual([available.state, available.version, available.notes], ['available', '2.0.0', 'Fixes.']);
+        await record();
+        const downloading = running(updateDownload());
+        await Promise.resolve();
+        const mid = await record();
+        assert.deepEqual([mid.downloaded, mid.total], [100, 400], 'the bytes so far and the size announced');
+        mockBridge.updateHold = null;
+        release();
+        const ready = await downloading;
+        assert.deepEqual([ready.state, ready.downloaded, ready.total], ['ready', 400, 400]);
+        await record();
+        assert.equal(await updateInstallAndRestart(), null);
+        await record();
+      } finally {
+        unlisten();
+      }
+      assert.deepEqual(seen, states, 'the mock walks every state the backend has');
+      assert.deepEqual(progress.map((p) => Object.keys(p)), progress.map(() => progressFields), 'each event in DownloadProgress\'s fields');
+      assert.deepEqual(progress.map((p) => [p.version, p.downloaded, p.total]), [
+        ['2.0.0', 100, 400], ['2.0.0', 200, 400], ['2.0.0', 300, 400], ['2.0.0', 400, 400],
+      ]);
+      assert.deepEqual(mockBridge.updateRequests, { check: 1, download: 1, install: 1 });
+      assert.equal(mockBridge.updateRestarts, 1);
+    });
+  });
+
+  test('UP-04 refused before anything is asked: the shipped build, a manual kind, nothing downloaded', async () => {
+    await keepingTheMock(async () => {
+      const shipped = await updateStatus();
+      assert.deepEqual(
+        [shipped.kind, shipped.in_app, shipped.configured, shipped.state, shipped.version],
+        ['unknown', false, false, 'idle', null],
+        'a browser is the shipped build: no key, a build from source'
+      );
+      mockBridge.updateRelease = { version: '9.9.9' };
+      for (const command of COMMANDS.slice(1)) assert.equal(await codeOf(command), 'not-configured', command);
+      assert.deepEqual(mockBridge.updateRequests, { check: 0, download: 0, install: 0 }, 'nothing was asked');
+
+      for (const kind of ['deb', 'rpm', 'portable', 'unknown']) {
+        mockBridge.resetUpdates();
+        Object.assign(mockBridge.systemInfo, { os: 'linux', arch: 'x86_64' });
+        mockBridge.updateFacts = { kind, configured: true };
+        mockBridge.updateRelease = { version: '2.0.0' };
+        const told = await updateCheck();
+        assert.deepEqual([told.state, told.in_app], ['available', false], `${kind} is told`);
+        assert.equal(await codeOf('update_download'), 'manual-install', kind);
+        mockBridge.updateStage = { state: 'ready', offer: { version: '2.0.0', notes: null, size: 1 }, downloaded: 1, total: 1 };
+        assert.equal(await codeOf('update_install_and_restart'), 'manual-install', kind);
+        assert.deepEqual([mockBridge.updateRequests.download, mockBridge.updateRequests.install, mockBridge.updateRestarts], [0, 0, 0], kind);
+      }
+
+      mockBridge.resetUpdates();
+      configuredNsis();
+      for (const stage of ['idle', 'available', 'downloading', 'checking']) {
+        mockBridge.updateStage = { state: stage, offer: stage === 'idle' || stage === 'checking' ? null : { version: '2.0.0', notes: null, size: 4 }, downloaded: 0, total: null };
+        assert.equal(await codeOf('update_install_and_restart'), 'not-downloaded', stage);
+      }
+      assert.deepEqual([mockBridge.updateRequests.install, mockBridge.updateRestarts], [0, 0]);
+      // A check while a download waits for the restart asks nothing.
+      mockBridge.updateStage = { state: 'ready', offer: { version: '2.0.0', notes: null, size: 4 }, downloaded: 4, total: 4 };
+      mockBridge.updateRelease = { version: '3.0.0' };
+      assert.equal((await updateCheck()).version, '2.0.0');
+      assert.equal(mockBridge.updateRequests.check, 0);
+    });
+  });
+
+  test('UP-05 the mock\'s latest.json key is the backend\'s target_key, for every kind, OS and architecture', async () => {
+    // updater/mod.rs `updater_target_key_for_every_kind_os_and_arch`, written out the same way.
+    const expected = (kind, os, arch) => {
+      const key = `${kind} ${os} ${arch}`;
+      return {
+        'app macos aarch64': 'darwin-aarch64-app',
+        'nsis windows x86_64': 'windows-x86_64-nsis',
+        'msi windows x86_64': 'windows-x86_64-msi',
+        'appimage linux x86_64': 'linux-x86_64-appimage',
+        'deb linux x86_64': 'linux-x86_64',
+        'rpm linux x86_64': 'linux-x86_64',
+        'portable macos aarch64': 'darwin-aarch64',
+        'unknown macos aarch64': 'darwin-aarch64',
+        'portable windows x86_64': 'windows-x86_64',
+        'unknown windows x86_64': 'windows-x86_64',
+        'portable linux x86_64': 'linux-x86_64',
+        'unknown linux x86_64': 'linux-x86_64',
+      }[key] ?? null;
+    };
+    const kinds = [...source('../../src-tauri/src/updater/mod.rs').matchAll(/^ {4}(\w+),$/gm)]
+      .map((m) => m[1].toLowerCase())
+      .filter((k) => ['app', 'nsis', 'msi', 'appimage', 'deb', 'rpm', 'portable', 'unknown'].includes(k));
+    assert.deepEqual([...new Set(kinds)], ['app', 'nsis', 'msi', 'appimage', 'deb', 'rpm', 'portable', 'unknown'], 'InstallKind\'s variants');
+    await keepingTheMock(async () => {
+      let keys = 0;
+      for (const kind of new Set(kinds)) {
+        for (const os of ['macos', 'windows', 'linux', 'freebsd', 'ios']) {
+          for (const arch of ['aarch64', 'x86_64', 'x86', 'arm']) {
+            Object.assign(mockBridge.systemInfo, { os, arch });
+            mockBridge.updateFacts = { kind, configured: true };
+            const { target, in_app } = await updateStatus();
+            assert.equal(target, expected(kind, os, arch), `${kind} on ${os} ${arch}`);
+            assert.equal(in_app, ['app', 'nsis', 'msi', 'appimage'].includes(kind), kind);
+            keys += target === null ? 0 : 1;
+          }
+        }
+      }
+      assert.equal(keys, 4 + 2 + 2 * 3);
+    });
+  });
+
+  test('UP-06 inside Tauri, the backend answers or rejects — never the mock\'s update', async () => {
+    await keepingTheMock(async () => {
+      configuredNsis();
+      await pretendingToBeInTauri(async () => {
+        for (const command of COMMANDS) await assert.rejects(() => WRAPPERS[command](), undefined, command);
+      });
+      assert.deepEqual(mockBridge.updateRequests, { check: 0, download: 0, install: 0 });
+      assert.equal(mockBridge.updateRestarts, 0);
+    });
   });
 });

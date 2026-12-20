@@ -103,7 +103,7 @@ import './agent_resume_opencode.test.js';
 import './agent_resume_banner_mounted.test.js';
 import './confirm_dialog.test.js';
 import './settings_window.test.js';
-// The Settings tree (T-20261213-122228-9c68, P1): every buildItems row on exactly one of the 14 pages on both platforms, the ranked search finding what the old one found, the result list's and the tree's keys, Escape clearing the search, the focus trap's filter, the page kept for the session and never saved, matchingCommands in keybindings.js, the theme preview let go with its page (ST-*).
+// The Settings tree (T-20261213-122228-9c68, P1): every buildItems row on exactly one of the 15 pages on both platforms, the ranked search finding what the old one found, the result list's and the tree's keys, Escape clearing the search, the focus trap's filter, the page kept for the session and never saved, matchingCommands in keybindings.js, the theme preview let go with its page (ST-*).
 import './settings_tree.test.js';
 import './activity_bar.test.js';
 import './workspace_names.test.js';
@@ -282,7 +282,7 @@ import './diagnostics_error_boundary.test.js';
 import './diagnostics_fail_closed.test.js';
 // Copy Diagnostics fails closed: every console.warn / console.error of src/ listed with its class (fixed, scrubbed, withheld); a new or changed site fails until classified (DCS-*).
 import './diagnostics_console_sites.test.js';
-// The CI workflow's shape, read line by line (T-20261207-212239-e15b): Node from .nvmrc in every setup-node step, the pinned clippy job with -D warnings in both crates (blocking on all three platforms), the release job needing it, the smoke step on every build platform (blocking on all three, Linux under xvfb-run) and its smoke-<platform> artifact, never matching the release's nexterm-*; each check also run on the real file with one regression put in (CW-*).
+// The CI workflow's shape, read line by line (T-20261207-212239-e15b): Node from .nvmrc in every setup-node step, the pinned clippy job with -D warnings in both crates (blocking on all three platforms), the release job needing it, the smoke step on every build platform (blocking on all three, Linux under xvfb-run) and its smoke-<platform> artifact, never matching the release's nexterm-*; signed updater artifacts on v* tags only (B7, P7: the tag-only overlay and signing secrets, the preflight, .sig collected, latest.json and the signature re-check before publishing, exactly 13 assets, NexTerm.portable in the portable zip, branch builds unchanged); each check also run on the real file with one regression put in (CW-*).
 import './ci_workflow.test.js';
 // The smoke check (T-20261207-212239-e15b): checkReport.js's verdict on an S7 performance report, every failure kind by name; smoke.js with spawn, clock and signals injected — the timeout, the early exit, the stop of its own process (group) only, Windows' taskkill (SR-*).
 import './smoke_report.test.js';
@@ -298,6 +298,20 @@ import './compat_contract.test.js';
 import './build_info.test.js';
 // About NexTerm, mounted (T-20261211-234110-9232, F4/F5, AC6): runMenuAction('about') opens the dialog (role=dialog, aria-modal, named NexTerm, icon, version, update day); Escape (and its repeats) reach nothing behind it, Close and a press beside it close it, modalHeld() while open, the keyboard back to the opener (the terminal for the status bar's button), Tab kept inside; isAboutOpen never saved (AB-*).
 import './about_dialog_mounted.test.js';
+// In-app updates, the configuration (T-20261219-224308-9456, B7, P1; AC2, AC13): tauri.conf.json's plugins.updater is the one endpoint, pubkey '' and installMode passive, nothing else; createUpdaterArtifacts absent or false outside a tag-only overlay; no updater:/process: permission in any capability; package.json's dependency names pinned; connect-src unchanged; each check also run with one thing changed in memory (UC-*).
+import './updater_config.test.js';
+// In-app updates, the modes (T-20261219-224308-9456, B7, P3; AC5): src/lib/updateMode.js on a clock moved by hand, driven through the run-2 wrappers against the mock — Off makes no update_check in startup + 48 h, Check checks at 30 s and 24 h later and never downloads, Install downloads only for the kinds NexTerm updates itself, and no mode, kind, state or sequence of events restarts without Restart Now; the scheduler's mode changes, early and late timers (UM-*).
+import './update_mode.test.js';
+// In-app updates, the store (T-20261219-224308-9456, B7, P4; AC7): src/stores/updateStore.js driven through idle, checking, available, downloading, ready, error, not-configured and manual against the mock — told once per version, Open Download Page on the release tag, Install downloads in the background and stops at ready, nothing installs or restarts; one scheduler, the mode followed live; runMenuAction('check-for-updates') and the palette's Check for Updates… (US-*).
+import './update_store.test.js';
+// In-app updates, what a restart stops (T-20261219-224308-9456, B7, P6; AC9): src/lib/updateRestart.js counts terminals, agents working / waiting (blocked) / idle and unsaved tabs exactly from terminalStore and editorStore fixtures, zero, one and many; the warning's words follow the restore settings; prepareRestart asks Save / Don't Save / Cancel (kind 'restart') before the scrollback flush and flushes nothing on Cancel (UR-*).
+import './update_restart.test.js';
+// The restart warning, mounted (T-20261219-224308-9456, B7, P6; AC9): the counts drawn, Later focused, Escape / Later / the close button never call update_install_and_restart, Restart Now calls it only after the unsaved prompt and the scrollback flush resolved, Cancel restarts nothing, a rejected install is shown and the update stays ready, a double-click's second click does not restart (UD-*).
+import './update_restart_dialog_mounted.test.js';
+// In-app updates, latest.json (T-20261219-224308-9456, B7, P7; AC11): scripts/updater-manifest.mjs on fixture asset names and .sig contents writes exactly the expected latest.json (the four installer keys src-tauri/src/updater/mod.rs asks for plus the plain {os}-{arch} keys, NSIS for Windows), and refuses a missing .sig, an unknown asset, an empty signature and a tag/version mismatch, writing nothing (LJ-*).
+import './updater_manifest.test.js';
+// In-app updates, the signature re-check (T-20261219-224308-9456, B7, P7; AC11, Q6): scripts/verify-updater-signatures.mjs with throwaway Ed25519 keys made in memory — minisign's own vectors and fixture files signed here accepted, a tampered file, a wrong key, a tampered trusted comment and a signature made for another version rejected; a whole release in a temporary folder; --check-pubkey for the tag preflight (VS-*).
+import './updater_signatures.test.js';
 
 async function run() {
   console.log('====================================================');
