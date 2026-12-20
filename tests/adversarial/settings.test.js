@@ -88,7 +88,7 @@ const SETTINGS_KEYS = [
   'terminalKittyKeyboard',
   // Bundle 2, A8: programs putting text on the clipboard with OSC 52 (off).
   'terminalOsc52Write',
-  // Settings ▸ Terminal ▸ Control (stage 7, spec D5): what programs in
+  // Settings ▸ Automation ▸ Control (stage 7, spec D5): what programs in
   // terminals may ask of NexTerm through nexterm-cli.
   'terminalControl',
   'terminalControlTypeAndRead',
@@ -109,6 +109,8 @@ const SETTINGS_KEYS = [
   // Bundle 2, A12-3: the Explorer's external editor (empty: none).
   'externalEditorCommand',
   'reducedMotion',
+  // B7: whether NexTerm looks for updates on its own — Off, Check, Install.
+  'updateMode',
 ];
 
 describe('Settings store: setSetting / resetSettings contract', () => {
@@ -188,6 +190,7 @@ describe('Settings store: setSetting / resetSettings contract', () => {
       editorMinimap: false,
       editorRestoreTabs: false,
       reducedMotion: true,
+      updateMode: 'install',
     };
     const defaults = S.getState().settingsDefaults;
 
@@ -1092,6 +1095,34 @@ describe('Only what the user changed is saved', () => {
           `a value of the wrong type was trusted: ${JSON.stringify(odd)}`
         );
       }
+    })
+  );
+
+  test(
+    'SET-40: Updates is Check by default (HUMAN DECISION Q1), saved only once changed, Off and Install read back, and a saved value that is not a mode falls back to Check (B7)',
+    withOwnStorage(async () => {
+      const store = (await launch()).useSettingsStore;
+      assert.equal(store.getState().settingsDefaults.updateMode, 'check', 'the default is Check (Q1)');
+      assert.equal(store.getState().updateMode, 'check');
+      store.getState().setSetting('terminalFontSize', 14);
+      assert.equal('updateMode' in saved(), false, 'the default was written to storage');
+      for (const mode of ['off', 'install']) {
+        store.getState().setSetting('updateMode', mode);
+        assert.deepEqual(saved(), { terminalFontSize: 14, updateMode: mode });
+        assert.equal((await launch()).useSettingsStore.getState().updateMode, mode, `${mode} is read back at the next start`);
+      }
+      store.getState().setSetting('updateMode', 'check');
+      assert.deepEqual(saved(), { terminalFontSize: 14 }, 'put back to its default, it leaves storage');
+      // Strings that are not one of the three — Orca's names, another case,
+      // a typo, empty — and values of other types: none is trusted.
+      for (const odd of ['notify', 'auto', 'Off', 'INSTALL', 'none', '', ' check', 0, 1, true, null, {}, ['off']]) {
+        writtenByAnOlderRelease({ updateMode: odd, terminalFontSize: 15 });
+        const next = (await launch()).useSettingsStore.getState();
+        assert.equal(next.updateMode, 'check', `a saved ${JSON.stringify(odd)} was trusted`);
+        assert.equal(next.terminalFontSize, 15, 'the rest of the payload still loads');
+      }
+      writtenByAnOlderRelease({ updateMode: 'off' });
+      assert.equal((await launch()).useSettingsStore.getState().updateMode, 'off', 'a well-formed value loads');
     })
   );
 

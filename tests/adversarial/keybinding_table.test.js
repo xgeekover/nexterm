@@ -36,10 +36,12 @@ const MENU_ITEMS = MENU_BAR.flatMap((menu) => menu.items).filter((i) => i.id && 
 /**
  * Menu entries that advertise no shortcut, on purpose, because no keybinding
  * serves them. About NexTerm is reached from the menus, the palette and the
- * status bar's version only. The same set as native_menu.test.js's, spelled
- * out so that adding another is a decision.
+ * status bar's version only; Help ▸ Check for Updates… from the menus, the
+ * palette and the About window only (T-20261219-224308-9456, B7). The same
+ * set as native_menu.test.js's, spelled out so that adding another is a
+ * decision.
  */
-const NO_SHORTCUT = new Set(['about']);
+const NO_SHORTCUT = new Set(['about', 'check-for-updates']);
 
 /** What the glyph keys report as `event.key` unshifted. */
 const CODE_TO_KEY = { Backquote: '`', Comma: ',', Period: '.', Slash: '/', Minus: '-', Equal: '=' };

@@ -949,9 +949,14 @@ mod tests {
         assert!(app_quit.contains("quit(&app)"), "{app_quit}");
         assert!(production.contains("quit(&quitter)"), "the macOS quit the page never answered");
 
+        // The exit arm hands its cleanup to `release_on_exit`, which the
+        // updater's Windows install runs too (commands/update.rs).
         let main = include_str!("main.rs");
         let exit = &main[main.find("tauri::RunEvent::Exit = event").expect("the exit event")..];
         let exit = &exit[..exit.find('}').expect("the end of the exit arm")];
-        assert!(exit.contains("power::release()"), "{exit}");
+        assert!(exit.lines().any(|line| line.trim() == "release_on_exit(&control);"), "{exit}");
+        let cleanup = &main[main.find("\npub fn release_on_exit(").expect("release_on_exit")..];
+        let cleanup = &cleanup[..cleanup.find("\n}").expect("the end of release_on_exit")];
+        assert!(cleanup.contains("power::release()"), "{cleanup}");
     }
 }

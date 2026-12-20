@@ -111,9 +111,14 @@ jobs:
       # Runs first on purpose: it writes tests/fixtures/backend-tree.json from a
       # real directory tree on THIS platform, which the adversarial suite below
       # reads back and pushes through the real explorer code.
+      #
+      # `--locked` here and in the CLI step, as in the clippy job: a Cargo.lock
+      # that no longer matches its Cargo.toml fails the step instead of being
+      # rewritten on the runner, so the suites test the versions that are
+      # committed (tests/adversarial/ci_workflow.test.js, CW-30).
       - name: Cargo test
         working-directory: src-tauri
-        run: cargo test
+        run: cargo test --locked
 
       # nexterm-cli is its own crate, outside the app's workspace, so the step
       # above never reaches it. Its suite checks the socket's and the pipe's
@@ -125,7 +130,7 @@ jobs:
       # that ships.
       - name: CLI test
         working-directory: src-tauri/cli
-        run: cargo test
+        run: cargo test --locked
 
       - name: E2E tests
         run: node tests/e2e/runner.js
@@ -267,6 +272,28 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
 
+      # Version tags only (human decision Q8): a tag build signs the updater
+      # artifacts, so it fails here, before anything is built, when the
+      # signing secret is not set or the app carries no public key to check
+      # the signatures with — an update nobody could install is never
+      # published. The secret is only tested for being empty; it is never
+      # printed. Branch and pull request builds skip this step, never see the
+      # secret, and build with the empty key the repository ships.
+      - name: Updater signing preflight (tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          fail=0
+          if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            echo "::error::the repository secret TAURI_SIGNING_PRIVATE_KEY is empty or not set: a tag build must sign the updater artifacts"
+            fail=1
+          fi
+          node scripts/verify-updater-signatures.mjs --check-pubkey src-tauri/tauri.conf.json || fail=1
+          exit "$fail"
+
       # Pinned, unlike the test job. Rust 1.100 (2026-11-12) changed Cargo's
       # build-dir layout so that OUT_DIR is <profile>/build/<pkg>/<hash>/out.
       # tauri-build 2.6.3 copies bundle.externalBin sidecars to OUT_DIR's third
@@ -306,10 +333,28 @@ jobs:
       # tauri.conf.json because tauri-build insists the file exists whenever
       # the app crate compiles — which would break `cargo test` in the test
       # job and every developer's `cargo check` until the CLI had been built.
+      #
+      # Branch and pull request builds: no updater artifacts, no secrets.
       - name: Build bundles
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         with:
           args: --config src-tauri/tauri.sidecar.conf.json
+
+      # The same build on a version tag, with src-tauri/tauri.updater.conf.json
+      # on top (bundle.createUpdaterArtifacts): the bundler signs the macOS
+      # .app.tar.gz, the NSIS and MSI installers and the AppImage, and writes
+      # each one's .sig beside it. The signing key reaches this step and the
+      # preflight above, nothing else, and only on a tag
+      # (tests/adversarial/ci_workflow.test.js, CW-40..42).
+      - name: Build bundles (tag, signed updater artifacts)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          args: --config src-tauri/tauri.sidecar.conf.json --config src-tauri/tauri.updater.conf.json
 
       # A Tauri app is a single self-contained exe; zipping it gives Windows
       # users a no-install build. It still needs the WebView2 runtime, which
@@ -370,6 +415,11 @@ jobs:
           Copy-Item $cli "$name/nexterm-cli.exe"
           Copy-Item "README.md" "$name/" -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force -Path "$name/docs" | Out-Null; Copy-Item "docs/guide" "$name/docs" -Recurse
+          # The portable marker (src-tauri/src/updater/mod.rs, PORTABLE_MARKER).
+          # NexTerm.exe is the exe the installers carry; without this file
+          # beside it, it would take itself for an NSIS install and update
+          # itself by installing a second NexTerm. With it, it is only told.
+          Set-Content -Path "$name/NexTerm.portable" -Value "This file marks a portable copy of NexTerm: it is told about updates and never installs them. Keep it beside NexTerm.exe." -Encoding utf8
           Compress-Archive -Path "$name/*" -DestinationPath "$name.zip" -Force
 
       # Read every bundle back: nexterm-cli must be inside each one, beside the
@@ -448,10 +498,11 @@ jobs:
           if (-not $app -or $cli.DirectoryName -ne $app.DirectoryName) { $files.FullName; throw "$($msi.Name) does not put nexterm-cli.exe beside NexTerm.exe" }
           & $cli.FullName --version
           if ($LASTEXITCODE -ne 0) { throw "the MSI's nexterm-cli.exe --version exited $LASTEXITCODE" }
-          # The portable zip, unpacked as a user would.
+          # The portable zip, unpacked as a user would: the app, the CLI, and
+          # the marker that keeps the app from installing updates over itself.
           $zip = Join-Path $env:RUNNER_TEMP "portable"
           Expand-Archive "NexTerm-windows-x64-portable.zip" -DestinationPath $zip -Force
-          foreach ($f in 'NexTerm.exe', 'nexterm-cli.exe') {
+          foreach ($f in 'NexTerm.exe', 'nexterm-cli.exe', 'NexTerm.portable') {
             if (-not (Test-Path (Join-Path $zip $f))) { throw "the portable zip has no $f" }
           }
           & (Join-Path $zip 'nexterm-cli.exe') --version
@@ -546,6 +597,8 @@ jobs:
       # the frontend bundle by the time this runs. Uploading `dist/**` swept
       # several hundred Monaco chunks into the artifact alongside the
       # installers.
+      # The four updater artifacts' signatures come along; a branch build
+      # makes none, so there it finds none.
       - name: Collect installers
         shell: bash
         run: |
@@ -555,7 +608,9 @@ jobs:
             -type f \
             \( -name '*.dmg' -o -name '*.app.tar.gz' -o -name '*.msi' \
                -o -name '*-setup.exe' -o -name '*.AppImage' -o -name '*.deb' \
-               -o -name '*.rpm' \) \
+               -o -name '*.rpm' \
+               -o -name '*.app.tar.gz.sig' -o -name '*-setup.exe.sig' \
+               -o -name '*.msi.sig' -o -name '*.AppImage.sig' \) \
             -exec cp {} installers/ \;
           if [ -f NexTerm-windows-x64-portable.zip ]; then
             cp NexTerm-windows-x64-portable.zip installers/
@@ -565,6 +620,15 @@ jobs:
           # Empty means the bundler silently produced nothing — that used to
           # surface only as a release with assets missing.
           [ -n "$(ls -A installers)" ] || { echo "::error::no installers were produced"; exit 1; }
+          # On a tag every updater artifact was signed; one without its .sig
+          # would leave its users without the update, so it stops here
+          # rather than in the release job.
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            for f in installers/*.app.tar.gz installers/*-setup.exe installers/*.msi installers/*.AppImage; do
+              [ -e "$f" ] || continue
+              [ -s "$f.sig" ] || { echo "::error::$f has no signature ($f.sig) on a tag build"; exit 1; }
+            done
+          fi
 
       - name: Upload bundles
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -605,32 +669,63 @@ jobs:
           find artifacts -type f -exec cp {} installers/ \;
           ls -la installers/
 
+      # latest.json, the file every installed NexTerm asks for
+      # (tauri.conf.json's plugins.updater.endpoints point at the latest
+      # release's copy). scripts/updater-manifest.mjs refuses — and nothing is
+      # published — when an updater artifact or its .sig is missing, a .sig is
+      # empty, an asset is one it does not know, or the tag is not
+      # v<tauri.conf.json's version>.
+      - name: Write latest.json
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: node scripts/updater-manifest.mjs --assets installers --tag "$TAG" --out installers/latest.json
+
+      # Every signature read back with the public key the app carries, as the
+      # app will check it: a file changed after it was signed, a key that is
+      # not the app's, or a signature made for another version stops the
+      # release here, while it is still unpublished.
+      - name: Check the updater signatures
+        shell: bash
+        run: node scripts/verify-updater-signatures.mjs --assets installers --manifest installers/latest.json --config src-tauri/tauri.conf.json
+
       # The release is only worth publishing if every platform actually landed.
       # v0.1.0 shipped three times with pieces missing because nothing checked.
+      # Exactly 13 assets: the 8 installers, the 4 updater artifacts'
+      # signatures and latest.json, each pattern matching exactly one file.
       - name: Verify every expected asset is present
         shell: bash
         run: |
           set -euo pipefail
           missing=0
           check() {
-            local label="$1" pattern="$2"
+            local label="$1" pattern="$2" found
+            found=$( (compgen -G "installers/$pattern" || true) | wc -l | tr -d ' ')
             # shellcheck disable=SC2086
-            if compgen -G "installers/$pattern" > /dev/null; then
+            if [ "$found" -eq 1 ]; then
               echo "  ok       $label -> $(cd installers && ls $pattern | tr '\n' ' ')"
-            else
+            elif [ "$found" -eq 0 ]; then
               echo "::error::missing release asset: $label (no installers/$pattern)"
+              missing=1
+            else
+              echo "::error::$found files match installers/$pattern ($label), expected exactly 1"
               missing=1
             fi
           }
           echo "expected assets:"
           check "macOS disk image"      "*.dmg"
           check "macOS app archive"     "*.app.tar.gz"
+          check "macOS app archive signature" "*.app.tar.gz.sig"
           check "Windows installer"     "*-setup.exe"
+          check "Windows installer signature" "*-setup.exe.sig"
           check "Windows MSI"           "*.msi"
+          check "Windows MSI signature" "*.msi.sig"
           check "Windows portable zip"  "NexTerm-windows-x64-portable.zip"
           check "Linux AppImage"        "*.AppImage"
+          check "Linux AppImage signature" "*.AppImage.sig"
           check "Linux deb"             "*.deb"
           check "Linux rpm"             "*.rpm"
+          check "Updater manifest"      "latest.json"
           [ "$missing" -eq 0 ] || { echo "::error::refusing to publish an incomplete release"; exit 1; }
 
           # A bundler can also emit a zero-byte file rather than failing.
@@ -638,15 +733,18 @@ jobs:
             [ -s "$f" ] || { echo "::error::empty asset: $f"; exit 1; }
           done < <(find installers -type f)
 
-          # And nothing but installers: whatever lands here is published.
+          # And nothing but release assets: whatever lands here is published.
           extra=0
           while IFS= read -r f; do
             case "$(basename "$f")" in
-              *.dmg|*.app.tar.gz|*-setup.exe|*.msi|NexTerm-windows-x64-portable.zip|*.AppImage|*.deb|*.rpm) ;;
-              *) echo "::error::not an installer, refusing to publish it: $f"; extra=1 ;;
+              *.dmg|*.app.tar.gz|*-setup.exe|*.msi|NexTerm-windows-x64-portable.zip|*.AppImage|*.deb|*.rpm|*.app.tar.gz.sig|*-setup.exe.sig|*.msi.sig|*.AppImage.sig|latest.json) ;;
+              *) echo "::error::not a release asset, refusing to publish it: $f"; extra=1 ;;
             esac
           done < <(find installers -type f)
           [ "$extra" -eq 0 ] || exit 1
+
+          count=$(find installers -type f | wc -l | tr -d ' ')
+          [ "$count" -eq 13 ] || { echo "::error::$count release assets, expected exactly 13"; exit 1; }
 
       # Draft first: the release exists but nobody sees it until the assets
       # have been uploaded AND read back, so a half-uploaded release is never

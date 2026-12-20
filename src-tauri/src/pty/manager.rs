@@ -1835,6 +1835,26 @@ mod canonical_limit_tests {
         master: Box<dyn MasterPty + Send>,
         out: std::path::PathBuf,
         tx: std::sync::mpsc::Sender<Vec<u8>>,
+        raw: bool,
+    }
+
+    /// How long the probe waits for a step before it gives up: the shell
+    /// reaching `cat`, `cat` writing the end of the input, `cat` exiting.
+    /// The guard turns a hang into a failure; nothing here checks how long
+    /// a step took.
+    const HANG_GUARD: Duration = Duration::from_secs(5);
+
+    /// Polls `done` until it holds. `false` if it still does not after
+    /// `HANG_GUARD`.
+    fn wait_until(mut done: impl FnMut() -> bool) -> bool {
+        let deadline = Instant::now() + HANG_GUARD;
+        while !done() {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        true
     }
 
     /// A `cat` on a pty, capturing what actually reaches it. `raw` selects the
@@ -1876,38 +1896,78 @@ mod canonical_limit_tests {
 
         let writer = pair.master.take_writer().expect("writer");
         let tx = spawn_writer_thread(writer, tag).unwrap();
-        std::thread::sleep(Duration::from_millis(300)); // let `stty` take effect
-        Probe { child, master: pair.master, out, tx }
+        // `cat`'s file appears once `stty` has returned, because the shell
+        // runs the two in turn. From then on the tty is in the requested
+        // mode. This used to be a fixed 300 ms sleep. The condition is not
+        // `is_canonical` itself: a new pty starts canonical, so that would
+        // hold at once before `stty sane` ran, and it is what
+        // the_mode_the_guard_reads_is_the_mode_the_program_is_in asserts.
+        let mut probe = Probe { child, master: pair.master, out, tx, raw };
+        assert!(
+            wait_until(|| probe.out.exists()),
+            "the shell never reached `cat` ({tag}): {:?}",
+            probe.child.try_wait()
+        );
+        probe
     }
 
     impl Probe {
         /// Bytes that actually reached `cat` after sending `n` newline-free
-        /// bytes followed by a newline. `n + 1` means nothing was lost.
-        fn deliver(&self, n: usize) -> usize {
+        /// bytes followed by a newline. `n + 1` means nothing was lost. One
+        /// line per probe: in canonical mode `cat` ends after it.
+        ///
+        /// Measured once the input is known to have ended, not after a
+        /// sleep. It used to sleep 150 ms, send Ctrl-D and take the file
+        /// size as soon as it passed `n`. In raw mode Ctrl-D is data that
+        /// `cat` writes, so the size was `n + 1` or `n + 2` depending on
+        /// timing, and a loaded macOS runner got 4098 for 4097 (CI run
+        /// 42358264744).
+        fn deliver(mut self, n: usize) -> usize {
             self.tx.send(vec![b'a'; n]).unwrap();
             self.tx.send(b"\n".to_vec()).unwrap();
-            std::thread::sleep(Duration::from_millis(150));
-            self.tx.send(vec![4u8]).unwrap(); // Ctrl-D: cat flushes and exits
-
-            let deadline = Instant::now() + Duration::from_secs(5);
-            let mut size = 0;
-            while Instant::now() < deadline {
-                if let Ok(meta) = std::fs::metadata(&self.out) {
-                    size = meta.len() as usize;
-                    if size > n {
-                        break;
-                    }
-                }
-                std::thread::sleep(Duration::from_millis(25));
+            if self.raw {
+                // Ctrl-D is the last byte sent, and raw mode keeps the order,
+                // so once `cat` has written it, it has written everything
+                // that reached it. Counted is what came before the Ctrl-D,
+                // not the Ctrl-D itself.
+                self.tx.send(vec![4u8]).unwrap();
+                let mut written = Vec::new();
+                let ended = wait_until(|| {
+                    written = std::fs::read(&self.out).unwrap_or_default();
+                    written.contains(&4)
+                });
+                assert!(ended, "cat never wrote the Ctrl-D sent after the line; it wrote {} bytes", written.len());
+                return written.iter().position(|&b| b == 4).expect("the Ctrl-D was seen");
             }
-            size
+            // Ctrl-U, then Ctrl-D: `cat` sees the end of the input and exits,
+            // and its file then holds everything that reached it. Ctrl-D
+            // alone is not enough on macOS. Once a line has filled the
+            // buffer, the newline and a Ctrl-D after it are dropped with the
+            // rest (`imaxbel`), so `cat` would wait forever. Ctrl-U is handled
+            // before that check, so it still clears the bytes the kernel
+            // kept, which never reached `cat` and are not counted. After a
+            // line that did end, it has nothing to clear. Measured on macOS
+            // 2026-12-19 for lines of 1023, 1024 and 2048 bytes: with Ctrl-D
+            // alone, `cat` exits only after the first; with Ctrl-U first, it
+            // exits after all three, and the files hold the same 1024, 0
+            // and 0 bytes either way.
+            self.tx.send(vec![0x15, 4u8]).unwrap();
+            assert!(
+                wait_until(|| matches!(self.child.try_wait(), Ok(Some(_)))),
+                "cat never exited after Ctrl-U and Ctrl-D"
+            );
+            std::fs::metadata(&self.out).map_or(0, |meta| meta.len() as usize)
         }
     }
 
     impl Drop for Probe {
         fn drop(&mut self) {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+            // A `cat` that has exited has been reaped by `try_wait` already.
+            // Its pid may belong to another process by now, so do not signal it.
+            if !matches!(self.child.try_wait(), Ok(Some(_))) {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+            }
             let _ = std::fs::remove_file(&self.out);
         }
     }

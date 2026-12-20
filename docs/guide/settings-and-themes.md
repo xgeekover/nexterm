@@ -27,10 +27,11 @@ no way to do it, the setting says *Not available on this system*; see
 [Platform notes](../../README.md#platform-notes)).
 
 **Find your way around.** The window's left column holds a search field and,
-under it, a tree of 5 categories and their 14 pages: Terminal (Appearance,
+under it, a tree of 5 categories and their 15 pages: Terminal (Appearance,
 Shell & Splits, Scrollback, Keyboard & Mouse, Clipboard, Side Bar), Agents &
 Notifications (Notifications, Agents), Automation (User Commands, Control),
-Editor (Text Editor, Files) and Workbench (Keyboard Shortcuts, Accessibility).
+Editor (Text Editor, Files) and Workbench (Keyboard Shortcuts, Accessibility,
+Updates; see [Updating NexTerm](updates.md#updating-nexterm)).
 The right side shows one page at a time under its category and page, for
 example *Terminal ▸ Appearance*; Keyboard Shortcuts is the page that lists
 every command. This guide writes a setting's place the same way, as
@@ -125,7 +126,7 @@ that needs a person, and none has checked it yet:
   Chromium's WebGL renderer passes the same steps in BH-05.
 
 The window's tree and search are covered by the suites as code and as drawn
-HTML: the 14 pages and where each setting is, the ranking, the keys of the
+HTML: the 15 pages and where each setting is, the ranking, the keys of the
 tree and of the result list, Escape, the page kept for the session, the
 focus trap and the marked row (`settings_tree` ST-01 to ST-15, render RN-269
 to RN-277). None of them clicks, types or moves the focus in the real

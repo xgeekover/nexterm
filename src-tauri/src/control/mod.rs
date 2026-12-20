@@ -75,7 +75,7 @@ pub const ENV_CLI: &str = "NEXTERM_CLI";
 /// `bundle.externalBin`; on macOS that is `Contents/MacOS`).
 pub const CLI_NAME: &str = if cfg!(windows) { "nexterm-cli.exe" } else { "nexterm-cli" };
 
-/// The page's three switches (Settings ▸ Terminal ▸ Control).
+/// The page's three switches (Settings ▸ Automation ▸ Control).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Settings {
     pub enabled: bool,

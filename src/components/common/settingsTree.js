@@ -181,6 +181,8 @@ export const SETTINGS_TREE = deepFreeze([
     pages: [
       { id: KEYBOARD_SHORTCUTS_PAGE, title: 'Keyboard Shortcuts', component: 'keybindings', items: [] },
       { id: 'workbench.accessibility', title: 'Accessibility', items: ['reducedMotion'] },
+      // B7 (HUMAN DECISION Q4): a page of its own, the 15th.
+      { id: 'workbench.updates', title: 'Updates', items: ['updateMode'] },
     ],
   },
 ]);

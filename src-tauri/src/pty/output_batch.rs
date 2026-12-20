@@ -273,36 +273,112 @@ mod tests {
     }
 
     /// Output that never pauses — a flood — still goes out a window at a
-    /// time, not only when `max` is reached.
+    /// time, not only when `max` is reached: every batch leaves at most a
+    /// window after the first of it was held.
+    ///
+    /// The clock is the test's, as `Batcher` allows. It used to run the
+    /// flood through `run_emitter` and time the gaps between batches with
+    /// the real clock against 60 ms, and a loaded macOS runner took 85 ms
+    /// (CI run 42480217336). In a flood the sender's wait never times out,
+    /// so `push` alone keeps the deadline, and that is what is driven here:
+    /// a read every 0.2 ms for 120 ms.
     #[test]
     fn a_steady_stream_goes_out_a_window_at_a_time() {
+        const WINDOW: Duration = Duration::from_millis(10);
+        const STEP: Duration = Duration::from_micros(200);
+        const FLOOD: Duration = Duration::from_millis(120);
+        let t0 = Instant::now();
+        let mut b = Batcher::new(WINDOW, DEFAULT_MAX);
+        let mut written = String::new();
+        let mut sent: Vec<String> = Vec::new();
+        // The first piece of what is held now: the first read `push` kept.
+        let mut held_since: Option<Instant> = None;
+        let mut sent_by_its_window = |batch: String, at: Instant, held_since: &mut Option<Instant>| {
+            if let Some(since) = held_since.take() {
+                assert!(
+                    at <= since + WINDOW,
+                    "batch {} left {:?} after the first of it was held, past the {WINDOW:?} window",
+                    sent.len(),
+                    at - since
+                );
+            }
+            sent.push(batch);
+        };
+        let mut now = t0;
+        let mut n = 0;
+        while now < t0 + FLOOD {
+            let piece = format!("{n},");
+            written.push_str(&piece);
+            match b.push(piece, now) {
+                Some(batch) => sent_by_its_window(batch, now, &mut held_since),
+                None => {
+                    held_since.get_or_insert(now);
+                }
+            }
+            n += 1;
+            now += STEP;
+        }
+        // The end of the stream, a step after the last read.
+        if let Some(batch) = b.take(now) {
+            sent_by_its_window(batch, now, &mut held_since);
+        }
+        assert!(held_since.is_none(), "everything held went out");
+        assert_eq!(sent.concat(), written, "nothing lost, doubled or reordered");
+        let windows = (FLOOD.as_micros() / WINDOW.as_micros()) as usize;
+        assert!(
+            sent.len() >= windows,
+            "about one batch per window, not one at the end: {} batches over {windows} windows",
+            sent.len()
+        );
+    }
+
+    /// The flood above through `run_emitter`, on a thread of its own and fed
+    /// as the reader feeds it. Everything arrives once and in order, and held
+    /// output goes out while the reader still holds its end: pieces keep
+    /// coming until a batch of several has come back. `max` is out of reach,
+    /// so only the window can send held output before the end. Output kept
+    /// for the end never comes back here, and the loop fails at the hang
+    /// guard. The guard turns a hang into a failure; it is not what is
+    /// checked. How long a batch was held is checked above, with the test's
+    /// own clock.
+    #[test]
+    fn a_steady_stream_through_the_emitter_arrives_whole_and_in_order() {
         let (tx, rx) = mpsc::channel();
-        let (out_tx, out_rx) = mpsc::channel::<(Outgoing, Instant)>();
-        let sender = thread::spawn(move || {
-            run_emitter(rx, Batcher::new(ms(10), DEFAULT_MAX), |item| out_tx.send((item, Instant::now())).unwrap())
-        });
-        let started = Instant::now();
-        let mut written = 0;
-        while started.elapsed() < ms(120) {
-            tx.send(out("x")).unwrap();
-            written += 1;
+        let (out_tx, out_rx) = mpsc::channel();
+        let sender = thread::spawn(move || run_emitter(rx, Batcher::new(ms(10), usize::MAX), |item| out_tx.send(item).unwrap()));
+        let mut written = String::new();
+        let mut received = String::new();
+        let take = |item: Outgoing, received: &mut String| -> usize {
+            let Outgoing::Output(text) = item else {
+                panic!("only output was sent: {item:?}");
+            };
+            received.push_str(&text);
+            text.matches(',').count()
+        };
+        let hang_guard = Instant::now() + Duration::from_secs(30);
+        let mut batched = false;
+        let mut n = 0;
+        while !batched {
+            assert!(
+                Instant::now() < hang_guard,
+                "sent while the reader holds its end, not at the end: no batch came back, {} bytes did",
+                received.len()
+            );
+            let piece = format!("{n},");
+            n += 1;
+            tx.send(out(&piece)).unwrap();
+            written.push_str(&piece);
             thread::sleep(Duration::from_micros(200));
+            for item in out_rx.try_iter() {
+                batched |= take(item, &mut received) > 1;
+            }
         }
         drop(tx);
         sender.join().unwrap();
-        let got: Vec<_> = out_rx.try_iter().collect();
-        let total: usize = got
-            .iter()
-            .map(|(item, _)| match item {
-                Outgoing::Output(s) => s.len(),
-                Outgoing::Marker(_) => 0,
-            })
-            .sum();
-        assert_eq!(total, written, "nothing lost or doubled");
-        assert!(got.len() >= 6, "about one batch per 10 ms window over 120 ms, not one at the end: {}", got.len());
-        let gaps: Vec<_> = got.windows(2).map(|w| w[1].1.duration_since(w[0].1)).collect();
-        let longest = gaps.iter().max().copied().unwrap_or_default();
-        assert!(longest < ms(60), "no batch held far past its window: {longest:?}");
+        for item in out_rx.try_iter() {
+            take(item, &mut received);
+        }
+        assert_eq!(received, written, "nothing lost, doubled or reordered");
     }
 
     #[test]

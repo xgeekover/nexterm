@@ -1,6 +1,6 @@
 [package]
 name = "nexterm"
-version = "0.43.0"
+version = "0.44.0"
 description = "Next-generation Multi-AI Terminal IDE"
 edition = "2021"
 license = "MIT"
@@ -52,6 +52,21 @@ trash = "5.2.9"
 # (getrandom 0.4 through uuid, base64 0.22 through tauri), so no new crate.
 getrandom = "0.4"
 base64 = "0.22"
+
+# In-app updates (src/updater/mod.rs): the check, the download and its
+# signature check, and the platform installers — called from Rust only; the
+# webview is granted none of the plugin's commands. Desktop targets only, as
+# the plugin's documentation installs it. `~2.12`: 2.13 and later need tauri
+# 2.12, and this tree is on 2.11 — lift it together with tauri. No `zip`
+# feature: the release ships the updater artifacts Tauri 2 makes with
+# `createUpdaterArtifacts: true` (the .app.tar.gz, the NSIS and MSI
+# installers and the AppImage themselves), never the v1 .zip / .tar.gz ones.
+[target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
+tauri-plugin-updater = { version = "~2.12", default-features = false, features = ["rustls-tls", "system-proxy"] }
+# Whether tauri.conf.json's `pubkey` is a key at all, decoded as the plugin
+# decodes it (`pubkey_configured` in src/updater/mod.rs). Already in Cargo.lock
+# through tauri-plugin-updater, so no new crate.
+minisign-verify = "0.2"
 
 # getuid(), so the shell-integration files go somewhere only this user can reach.
 [target.'cfg(unix)'.dependencies]

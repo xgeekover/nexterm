@@ -2000,7 +2000,9 @@ Linux, and NexTerm ▸ About and Help ▸ About on macOS.
   lists were retargeted from thirty and thirty-one to 31 and 32 (About
   NexTerm is always listed, last).
 - **The menu contract.** `cargo test menu::` in `src-tauri`: the titles end
-  with Help on both platforms; Help holds only the custom item `about`;
+  with Help on both platforms; Help held only the custom item `about` (since
+  in-app updates it holds `about`, then `check-for-updates`; see *In-app
+  updates* below);
   macOS's NexTerm menu starts with it and has no predefined About (the
   variant is gone); the id test allows `about` twice on macOS, and only
   that id, as a named exception; `about` is accelerator-less on every
@@ -2009,9 +2011,11 @@ Linux, and NexTerm ▸ About and Help ▸ About on macOS.
   checks that it found `about`; native_menu NM-01 and NM-02 and
   keybinding_table KB-00 share one named exception, `about`, for a menu
   entry no keybinding serves: it must be in the menu, show no shortcut
-  (`null` in the fixture) and have no command. MENU_ITEMS, the entries
+  (`null` in the fixture) and have no command. In-app updates made it two,
+  `about` and `check-for-updates` (NO_SHORTCUT, NO_COMMAND). MENU_ITEMS, the entries
   with a shortcut, stays at 22. app_menu APPM-09: the keyboard reaches
-  Help ▸ About NexTerm, down past the other menus or up once.
+  Help ▸ About NexTerm, down past the other menus or up once (now also: Help
+  holds About NexTerm, then Check for Updates…; APPM-10 and MC-04 below).
 
 Each of these fails with the code it covers taken out: the version item
 not pushed, its `ariaLabel` or the button's `aria-label` dropped, git's
@@ -2031,7 +2035,8 @@ window, not the native panel) and
 ### The Settings tree and search (T-20261213-122228-9c68)
 
 The Settings window has a left column (a search field over a tree of 5
-categories and 14 pages) and shows one page at a time. Where every row
+categories and 15 pages; the 15th, Workbench ▸ Updates, came with in-app
+updates) and shows one page at a time. Where every row
 sits, the ranking, and the keys of the tree and of the result list are
 plain JS in src/components/common/settingsTree.js, so Node imports them
 as they are; `buildItems` and `settingsWindowKey` stay in
@@ -2040,7 +2045,8 @@ Which page the window shows, the search text and the marked row are store
 state (`settingsPage`, `settingsSearchQuery`, `settingsHighlight`) and not
 settings, so a render scenario picks a page or a query with `setState`.
 
-- **`settings_tree.test.js`** (ST-01 to ST-17), new, registered next to
+- **`settings_tree.test.js`** (ST-01 to ST-17; ST-18 and ST-19 came with
+  in-app updates, below), new, registered next to
   settings_window. ST-01: every row of `buildItems` on exactly one page on
   macOS and on Windows and Linux, the tree as decided. ST-02: the ranking
   tiers and tree-order ties, and parity: for nine queries the rows and
@@ -2093,6 +2099,363 @@ Each new check fails with the code it covers taken out (the evidence of
 the task lists one control per check). What needs a person is
 [docs/guide/settings-and-themes.md](docs/guide/settings-and-themes.md) H37
 and [WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V88.
+
+### Flaky tests before 1.0 (T-20261219-224308-3eaa)
+
+Every test failure on record that was not a defect in the code under test,
+what was done about each, and what is still open. The rule is the one in
+[Backend and test stability](#backend-and-test-stability-t-20261207-212239-9704):
+a test waits for the event it is about and does not bet on how fast the
+machine is. No test was removed, skipped or given a longer timeout.
+
+| Test | Where it failed | Status |
+| --- | --- | --- |
+| `pty::manager::canonical_limit_tests::raw_mode_takes_far_more_than_the_canonical_limit` | CI run 42358264744 (main, macOS, 2026-11-07) | Fixed in this task |
+| `pty::output_batch::tests::a_steady_stream_goes_out_a_window_at_a_time` | CI run 42480217336 (main, macOS, 2026-11-08) | Fixed in this task |
+| `pty::manager::canonical_limit_tests::resource_usage_lists_the_processes_once_a_call` | CI run 48305840245 (PR, macOS, 2026-12-09) | Fixed before this task (010e076) |
+| SIGTRAP inside `pty::locale` | a local macOS run (2026-11-22), no CI run | Mitigated by `LOCALE_PROBE` (bfc924e); root cause unproven |
+| The scrollback lock tests (`scrollback::tests`) | none | Inspected in this task, no race found |
+
+- **`raw_mode_takes_far_more_than_the_canonical_limit`** failed with
+  `left: 4098, right: 4097`. The probe slept 150 ms, sent Ctrl-D and took
+  `cat`'s file size as soon as it passed `n`. In raw mode Ctrl-D is data
+  that `cat` writes, so the size was `n + 1` or `n + 2` depending on timing.
+  - Now `Probe::deliver` measures once the input is known to have ended. In
+    raw mode it waits until `cat` has written the Ctrl-D and counts only the
+    bytes before it. In canonical mode it sends Ctrl-U, then Ctrl-D, and
+    waits for `cat` to exit. The 300 ms sleep after `stty` became a wait for
+    `cat`'s file, which appears once `stty` has returned. Every assertion
+    keeps its meaning.
+  - `cargo test --locked canonical_limit_tests` passed 20 runs in a row on
+    macOS.
+  - The canonical path (Ctrl-U, Ctrl-D, wait for the exit) was run on macOS
+    only. On Linux it is reasoned from the kernel's line discipline, not
+    run. The first real Linux run is CI after the push: watch
+    `canonical_limit_tests` there.
+- **`a_steady_stream_goes_out_a_window_at_a_time`** failed with "no batch
+  held far past its window: 85.048042ms" against a 60 ms bound. It ran a
+  flood through `run_emitter` and timed the gaps between batches with the
+  real clock.
+  - Now it drives `Batcher` with the test's own `Instant`s, a read every
+    0.2 ms for 120 ms. Every batch leaves at most a window after the first
+    of it was held, at least one batch leaves per window of the flood, and
+    nothing is lost, sent twice or reordered.
+  - A new test, `a_steady_stream_through_the_emitter_arrives_whole_and_in_order`,
+    keeps `run_emitter` and its thread in the loop with order checks only,
+    under a hang guard. No assertion of either test compares a measured
+    duration with a fixed bound.
+  - `cargo test --locked output_batch` passed 20 runs in a row.
+- **`resource_usage_lists_the_processes_once_a_call`** read
+  `memory_bytes: 0` for its session on a macOS runner. It measured `cat`
+  just after its exec, before `cat` had pages of its own. Since 010e076
+  (T-20261207-212239-e15b) it writes a line and waits until `cat` has
+  written it back, under a 20 s hang guard, before it measures.
+- **SIGTRAP inside `pty::locale`** is described under *A known flake* in
+  [Backend and test stability](#backend-and-test-stability-t-20261207-212239-9704).
+  `locale_exists` holds `LOCALE_PROBE` around `newlocale` and `freelocale`
+  (bfc924e). The root cause is still unproven.
+  - Inspected again in this task: `locale_exists` is the only place in
+    src-tauri that calls `newlocale` or `freelocale`, and `lang_for` and
+    every test probe through it, so no two probes in this process overlap.
+    `a_probe_waits_while_another_one_holds_the_c_library` checks a lower
+    bound and a hang guard only. No race is left in this crate's code.
+  - What the lock cannot cover is unchanged: code outside this crate that
+    calls the C library's locale functions on its own thread.
+- **The scrollback lock tests** were inspected, and no race was found. These
+  are `a_nexterm_refused_the_folder_at_first_use_is_refused_until_it_ends`,
+  `the_first_nexterm_to_use_the_folder_keeps_it_for_good`,
+  `a_lock_file_that_is_a_link_refuses_the_folder_for_good` and
+  `a_logged_line_is_kept_for_copy_diagnostics_and_still_counted`, with the
+  process-wide `CLAIMS` and `LOGGED`. Nothing was changed. The reasons:
+  - `CLAIMS` and `LOGGED` are keyed by the app data folder. Each test makes
+    its own (`Scratch::new` with a tag of its own, 21 tags, all different,
+    and the process id), and only scrollback.rs's own tests reach the two
+    lists. A test reads, counts and releases only its own folder's entry.
+  - The three locks are always taken in one order: `LOCK`, then `CLAIMS`,
+    then `LOGGED`. `claim` logs while it holds `CLAIMS`, and the tests'
+    `release` takes `CLAIMS` and `LOGGED` one after the other, never one
+    inside the other. So they cannot deadlock.
+  - A child that another test forks (the pty tests) holds a copy of the
+    lock file's descriptor until it execs. A copy can only keep a lock
+    longer, so it cannot fail a check that a lock is held
+    (`the_first_nexterm…`) or that one was never taken (the link test). The
+    one check that a lock is free (`a_nexterm_refused…`) comes after
+    `other.unlock()`, which ends the lock for every copy at once. That was
+    the race this test did have under the whole crate's load, fixed in
+    e7de3c9.
+  - `a_logged_line_is_kept_for_copy_diagnostics_and_still_counted` finds
+    its entry in the app's diagnostics ring, which other tests write to and
+    which keeps 200 entries. The entry would be pushed out only if 200
+    entries from other tests landed between two adjacent statements of the
+    test. That is not treated as a race, and no run has failed on it.
+  - Runs support the reading but do not prove it:
+    `cargo test --locked -- scrollback pty::locale` passed 10 times (46 of
+    46 each), and `cargo test --locked -- scrollback pty::manager` passed 3
+    times (84 of 84 each) with the pty tests forking alongside.
+- **Not a test failure: a macOS runner-capacity cancel.** A macOS job
+  cancelled about 15 minutes in, with an empty runner name and no step run,
+  never got a runner: GitHub's macOS queue had no capacity. Rerun the job.
+  It says nothing about the code.
+
+### The 1.0 compatibility contract (T-20261219-224308-3eaa, T-20261220-192319-d037)
+
+[docs/guide/compatibility.md](docs/guide/compatibility.md) says what stays
+the same in every 1.x release. `tests/adversarial/compat_contract.test.js`
+(CC-01 to CC-08, CC-90) reads the page and the code and fails when they
+disagree: nexterm-cli's commands, flags and exit codes (CC-01, CC-02), the
+control API's version, keys, commands, variables and error codes (CC-03,
+CC-04), OSC 7501's answer, keys, values and body limit (CC-05),
+SCHEMA_VERSION and .nexterm/commands.json (CC-06), the page's shape (CC-07),
+and CC-90, one change at a time made in memory and reported under its area.
+Values are found in the code by pattern, never by line number.
+
+Added by T-20261220-192319-d037 (each shown red with the wording it pins
+taken out of a scratch copy of the page):
+
+- **CC-07, F-A6:** the OSC 7501 section says its sizes (the body limit and
+  the sizes of `app`, `id`, `msg` and `title`) are today's values that may
+  change; the control API section says `wait` asks for `list` today once a
+  second, a rate that may change; the unstable limits name the OSC 7501
+  report sizes (program_status.rs:55-64) and wait's poll (wait.rs:29).
+  CC-05 still pins the page's "at most 4087 bytes (`MAX_BODY_BYTES`)" to
+  the code.
+- **CC-07, F-A8:** the control API section says an earlier 1.x refuses with
+  `bad_request` a request key, or a key of a command's `args`, that a later
+  1.x adds.
+- **CC-07, F-A7:** Saved settings says that a renamed key or a changed type
+  needs a migration in the same release, and names CC-08.
+- **CC-08, F-A7:** every SETTINGS_DEFAULTS key (59) and the kind of its
+  value (boolean, number, string, array, object) against the frozen
+  SETTINGS_SHAPE. `settingsShapeProblems` is also run on changed copies: a
+  renamed key, a removed key, a type change (terminalFontSize as a string,
+  terminalCustomThemes as an object) and a new key, each with a message
+  naming the key and what to do (a migration in the same release; for a new
+  key, only the pin, no SCHEMA_VERSION change).
+- **guide.rs `settings_paths_name_the_pages_of_the_settings_tree`** (F-A5,
+  `cargo test --locked guide` in src-tauri/cli): `guide read-screen` names
+  Settings > Automation > Control, `guide wait` names Settings > Agents &
+  Notifications > Notifications, no help or guide text still puts the
+  Control page or the OSC 7501 switch under Terminal, and settingsTree.js
+  still has the pages the texts name. usage.rs's help test asserts the new
+  Control path.
+
+### Windows line endings in source-reading tests (T-20261220-192319-d037)
+
+A Windows checkout has CRLF line endings (git's autocrlf). A test that
+reads a source, doc or workflow file and matches across lines with `\n`
+fails there and passes on macOS and Linux. PR #75's Windows job failed this
+way. `include_str!` and `std::fs::read_to_string` keep the CRLF, and so
+does `readFileSync`. A source-reading test turns `\r\n` into `\n` where it
+reads the file:
+
+- update.rs: `update_the_plugin_is_reached_only_through_the_gate_and_the_hook_reuses_the_exit_cleanup`
+  (its `include_str!` of update.rs and main.rs; the one edit to that test's
+  body) and `update_install_panicking_after_the_hook_is_never_ready_again`
+  (the JoinError branch).
+- guide.rs: `settings_paths_name_the_pages_of_the_settings_tree` (its read
+  of settingsTree.js; its checks are single-line today).
+- `update_store.test.js`: the shared `source()` reader (US-21, US-22,
+  US-31). `updater_manifest.test.js`: LJ-02's read of
+  src-tauri/src/updater/mod.rs.
+- Already safe: compat_contract (`disk()`), ci_workflow (`read()`),
+  ipc_contract, update_restart, settings_tree and toast_store normalise when
+  they read; menu_contract MC-04 matches across lines with `\s*`;
+  updater_config's updates.md check folds all whitespace; power.rs's
+  `the_quit_path_calls_release` and shell_integration.rs's
+  `the_exit_event_removes_the_process_folder` find `\n` + text, which a
+  CRLF file also has, and compare lines through `lines()`; both passed in
+  PR #75's Windows run.
+
+How to check a change on CRLF without Windows: copy the tree without
+node_modules, the target folders and .git, turn every tracked text file to
+CRLF, link node_modules back and run `CI=1 node tests/adversarial/runner.js`
+in the copy (copy tests/fixtures' generated JSON along, or BT-00, NM-01 and
+AH-00 fail for want of `cargo test`). For a Rust test, turn the files it
+reads to CRLF in place, run it, and put them back, checking each file's
+sha256.
+
+### In-app updates (T-20261219-224308-9456)
+
+NexTerm checks for, downloads and installs its own updates
+([docs/guide/updates.md](docs/guide/updates.md)): the setting Off / Check /
+Install (Check by default), Help ▸ Check for Updates…, the palette and the
+About window, the toasts and the bell's entry, the status bar's *Update
+ready*, the restart warning, and the signed release files. The updater runs
+in Rust (tauri-plugin-updater 2.12.0); the page holds no permission of its
+own for it and no npm package. No suite makes a network request, and no key is written
+anywhere: the signature tests make throwaway Ed25519 pairs in memory with
+node:crypto.
+
+**Rust** (`cargo test --locked` in src-tauri; `cargo test --locked updater`
+and `cargo test --locked update_` run them alone):
+
+- `src-tauri/src/updater/mod.rs` (`updater_*`): the install kind for every
+  bundle type with and without the `NexTerm.portable` marker, the marker
+  winning over NSIS and MSI, only app/nsis/msi/appimage installing in the
+  app, the kinds in lower case, a build from source being unknown, the .app
+  bundle and the marker found by path, the latest.json key for every kind,
+  OS and architecture (MSI and NSIS keys never swapped), an unconfigured or
+  broken configuration and an unsupported platform asking nothing, a
+  configured build checking with the exact key, and
+  `updater_shipped_config_starts_the_plugin_but_is_not_configured`: the
+  shipped tauri.conf.json, with its empty key, is not configured.
+- `src-tauri/src/commands/update.rs` (`update_*`): not-configured and
+  unsupported-platform without a request
+  (`update_check_with_the_shipped_config_asks_nothing` reads the shipped
+  file), download and install refused for manual kinds and before a
+  download (`manual-install`, `no-update`, `not-downloaded`, `busy`), check →
+  download → install → restart in order, a failed install restarting
+  nothing, failures going back where they started, a check while ready
+  asking nothing, dropped work not stuck busy, the error codes named and
+  distinct, a signature failure as `bad-signature`, the restart after an
+  install except on Windows (the installer exits there), progress per
+  percent, the status in snake_case, and the plugin reached only through
+  the gate with the Windows exit hook reusing the exit cleanup.
+  `update_install_failing_after_the_hook_ran_ends_the_process_not_ready` and
+  `update_install_failing_before_the_hook_stays_ready_and_ends_nothing`
+  (review A-R1): an installer that fails after the hook ran ends the process
+  (injected, never `ready`); one that fails before it stays `ready`.
+  `update_install_panicking_before_the_hook_goes_back_to_ready`
+  (T-20261220-192319-d037, F-B4): an install that panics before the hook is
+  not left `installing` (busy for good); a drop guard in `install()` puts
+  back `ready` with the same offer and download, and nothing restarts or
+  ends. `update_install_panicking_after_the_hook_is_never_ready_again`: a
+  panic after the hook ran leaves `installing`, a second install is `busy`,
+  and `update_install_and_restart`'s JoinError branch still ends the process
+  (read from the source, as the gate test reads it).
+- `release_on_exit` in main.rs: power.rs's `the_quit_path_calls_release` and
+  shell_integration.rs's `the_exit_event_removes_the_process_folder` now
+  follow the exit arm into it.
+- menu.rs: `help_is_the_last_menu_and_holds_about_nexterm_then_check_for_updates`
+  (was `help_is_the_last_menu_and_holds_only_about_nexterm`) and
+  `check_for_updates_is_listed_once_and_only_in_help`. `cargo test menu::`
+  writes `tests/fixtures/menu-accelerators.json` with
+  `"check-for-updates": null`.
+
+**Adversarial** (new files registered in tests/adversarial/runner.js):
+
+- **`updater_config.test.js`** (UC-01 to UC-06, UC-90): plugins.updater is
+  exactly the one endpoint, `pubkey: ''` and `windows.installMode:
+  'passive'`; `createUpdaterArtifacts` only in the tag-only overlay
+  `src-tauri/tauri.updater.conf.json`, which holds nothing else (UC-02); no
+  `updater:` or `process:` permission in any capability (UC-03); package.json
+  gains no dependency (UC-04); the CSP's connect-src is unchanged (UC-05);
+  UC-90 puts one change at a time into each check in memory. Pasting the
+  real key means changing UC-01 and the two shipped-config Rust tests above
+  in the same change. UC-06 pins docs/guide/updates.md: the key is
+  permanent, what a lost or new key does, the whole tag build sees it, and
+  NexTerm quits when the Windows installer cannot start.
+- **`ipc_contract.test.js`** UP-01 to UP-06: every `update_*` command in
+  `generate_handler!` is in the browser mock and takes nothing from the
+  page; the error codes are the backend's, in order, and the mock rejects
+  with each; the status, the progress event and the states carry the Rust
+  names; refusals before anything is asked; the mock's latest.json key is
+  `target_key`'s; inside Tauri the backend answers, never the mock.
+- **`update_mode.test.js`** (UM-01 to UM-10): src/lib/updateMode.js with a
+  clock moved by hand: the three modes and their labels, Off making no
+  `update_check` in 48 h, Check checking at 30 s and 24 h without
+  downloading, Install downloading only for in-app kinds, every mode, kind,
+  state and event (install-and-restart only for Restart Now with an update
+  ready), every sequence of up to three steps restarting nothing, the
+  table, mode changes (never a burst), and the scheduler's start, stop and
+  early or late timers.
+- **`settings.test.js`** SET-40: Updates is Check by default, saved only once
+  changed, and a saved value that is not a mode falls back to Check.
+  **`settings_tree.test.js`** ST-18 ('update', 'updates', 'auto-update' and
+  the settingKey find the row first) and ST-19 (the row, its three options,
+  each mode's description and the line about this build from
+  `update_status`). settings_window's buildItems signature check now
+  includes `{ updates }`.
+- **`update_store.test.js`** (US-01 to US-11, US-20 to US-31):
+  src/stores/updateStore.js through every state against the mock: idle,
+  checking, available, downloading, ready, error, not-configured and
+  manual; told once per version; "NexTerm is up to date" only when asked;
+  the modes; one scheduler; progress; the download page only ever the
+  release tag over https; `runMenuAction('check-for-updates')` and the
+  palette entry as the user's check; only `confirmRestart` calls
+  `update_install_and_restart`, after the restart preparer resolved true;
+  Cancel in the unsaved prompt is Later; a rejected install shown with
+  nothing restarted; Install mode over 48 h stopping at ready. US-11 holds
+  `compareVersions` to semver §11 (beta.10 after beta.2, build metadata
+  ignored); US-21 pins the palette line, true in every mode; US-30: the same
+  entry posted again (Later, Cancel, the same version) keeps its read mark.
+  US-31 (T-20261220-192319-d037, F-B5): `canInstallUpdate` is the one rule
+  Restart Now goes by: true when ready, false after a `not-downloaded`
+  refusal leaves the update idle, and `confirmRestart` then answers
+  `not-ready` without running the restart preparer or the install; its
+  source check pins that `confirmRestart` asks `canInstallUpdate`.
+- **`update_restart.test.js`** (UR-01 to UR-04, UR-10 to UR-12, UR-20 to
+  UR-23): src/lib/updateRestart.js counting terminals, agents working,
+  waiting and idle, and unsaved tabs from store fixtures (an agent only
+  offered back, an exited shell and a preview tab not counted); the words,
+  which promise only what the two Restore settings bring back; and
+  `prepareRestart` (src/hooks/useUnsavedGuard.js): the unsaved prompt
+  (kind 'restart') first, the flush only after it, nothing flushed on
+  Cancel.
+- **`update_restart_dialog_mounted.test.js`** (UD-01 to UD-07): the warning
+  mounted with the real store and `prepareRestart`: the counts, Later
+  focused and the app held; Escape, Later and the ✕ never reach the
+  command; Restart Now only after the prompt and the flush; Cancel installs
+  nothing; a rejected command shown with Restart Now offered again; a click
+  in the first moment after opening does not count. UD-07
+  (T-20261220-192319-d037, F-B5): after a `not-downloaded` refusal leaves
+  the update idle, the refusal is shown, Restart Now is disabled with the
+  reason (download it again), a key on it sends nothing and Escape is
+  Later. The stand-in `update_status` answers what the test sets
+  (`ready` by default, reset for each test).
+- **`about_dialog_mounted.test.js`** AB-40 and AB-41: the status line for
+  each state, as a polite live region, and Check for Updates running the
+  user's check once and keeping the keyboard in the dialog (the second Tab
+  stop, after Close).
+- **`toast_store.test.js`** TO-16: a toast's `action` is drawn as a button
+  after its words; a click runs it once, takes the toast down and keeps
+  focus; a confirmation with an action is not timed (it stays until chosen
+  or dismissed) and only fades in, as an error does, while a plain one
+  still fades out; an action without a label or a function is left out.
+- **The menus.** app_menu APPM-09 (Help holds About NexTerm then Check for
+  Updates…, neither with a shortcut) and APPM-10 (the keyboard reaches
+  Check for Updates… and running it closes the menu); menu_contract MC-04
+  (Help the same in both menus, by id and label) and NO_SHORTCUT; native_menu
+  and keybinding_table's NO_COMMAND exception now `about` and
+  `check-for-updates`; palette_mounted's lucide stand-in gained `Download`.
+- **`diagnostics_console_sites.test.js`**: the five `[updates] …`
+  console.warn sites of updateStore.js are listed, and `[updates] ` is one
+  of the report's known prefixes.
+- **`updater_manifest.test.js`** (LJ-01 to LJ-08): scripts/updater-manifest.mjs
+  on fixture asset names and .sig texts writes exactly the expected
+  latest.json (keys as `target_key` asks), and refuses a missing .sig, an
+  unknown asset, an empty or malformed signature and a tag/version
+  mismatch, writing nothing; its command line, exit codes and URLs.
+- **`updater_signatures.test.js`** (VS-01 to VS-11):
+  scripts/verify-updater-signatures.mjs against minisign's own test vectors,
+  prehashed and legacy signatures over fixture files, a tampered file, a
+  wrong key, a tampered signature, bad public keys, a whole release in a
+  temporary folder, and `--check-pubkey` (the tag preflight). VS-10: text
+  that is not UTF-8 in a signature or the key is refused, as the app
+  refuses it; VS-11: a `--manifest` holding null, false, 0, '' or no
+  platforms object fails the run.
+- **`ci_workflow.test.js`** CW-40 to CW-48 and CW-80 to CW-86: see *CI*.
+
+**e2e**: `tests/e2e/tier1-features/commandPalette.test.js` TC-PAL-03's
+exact lists went from 31 and 32 to 32 and 33 (Check for Updates… is always
+listed).
+
+**Render** (tests/render/runner.js): RN-278 (About with an update found),
+RN-279 (the bell with the update entry; the ready entry has no ✕), RN-280
+(Settings ▸ Workbench ▸ Updates: exactly Off, Check and Install, Check
+chosen), RN-281 (the restart warning with its counts and the status bar's
+*Update ready*), RN-282 (the warning while installing and after a refused
+install) and RN-283 (the update-available toast with its button, fading
+in only). RN-284 (T-20261220-192319-d037, F-B5): the warning after a
+refusal that left the update idle, Restart Now drawn disabled with its
+reason. The
+Settings tree scenarios count 15 pages and 20 tree items.
+
+Each new check was shown red with the code it covers taken out (the task's
+evidence lists one control per check). What needs a person is
+[docs/guide/updates.md](docs/guide/updates.md) H38 to H42 and
+[WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V89: no release has been
+signed yet, so no real update has run.
 
 ## Adding a test
 
@@ -2522,6 +2885,12 @@ would also stop the suites after it.
   change the clippy job's and the build job's `toolchain:`, README.md and this
   file in the same change.
 
+**`cargo test --locked`.** The test job's *Cargo test* (src-tauri) and *CLI
+test* (src-tauri/cli) steps run `cargo test --locked`, as the clippy job runs
+clippy. A Cargo.lock that no longer matches its Cargo.toml fails the step
+instead of being rewritten on the runner, so CI tests the versions that are
+committed. A change to a Cargo.toml has to come with its Cargo.lock.
+
 **The smoke check** starts the app the build job has just built, on all three
 platforms, after the bundle checks and before the installers are collected:
 `node tests/smoke/smoke.js --app <app> --out "$RUNNER_TEMP/smoke" --tools
@@ -2612,23 +2981,47 @@ platform; when any clippy platform stops blocking (`continue-on-error` on the
 job or a step, or a `report_only` matrix key); when the clippy
 pin, the build job's pin and the version README.md and this file name differ;
 when an action is not pinned to a commit SHA; or when the release stops
-needing clippy or running on tags only. For the smoke check (CW-20 to CW-24)
+needing clippy or running on tags only. It fails when the test job's *Cargo
+test* or *CLI test* step runs `cargo test` without `--locked`, or any
+`cargo test` in the workflow does (CW-30). For the smoke check (CW-20 to CW-24)
 it fails when a build platform has no smoke step or one outside *Build
 bundles* … *Collect installers*; when the step of any platform, or the build
 job, gets `continue-on-error`; when Linux's runs without
 `xvfb-run -a` or without xvfb installed; when the output is not uploaded as
 `smoke-<platform>` with `if: always()`; or when any artifact but the build's
 bundles matches the release's `nexterm-*`, or the release downloads without a
-pattern. CW-90 to CW-97 run each check on the real file with one such
+pattern. CW-90 to CW-98 run each check on the real file with one such
 regression put in, in memory, so a reader that finds nothing cannot pass
 everything. One of them is AC3's rename of the smoke artifact to
 `nexterm-smoke-…`; CW-94 and CW-97 put `continue-on-error` back on each
 clippy step, the clippy job (also through the old Windows `report_only`
-switch), each platform's smoke step and the build job. CW-25 fails when the
+switch), each platform's smoke step and the build job. CW-98 puts each
+cargo test step back on a plain `cargo test`, and moves `--locked` after
+`--`, where it goes to the test binary instead of to cargo. CW-25 fails when the
 Windows portable zip's packaging step does not copy docs/guide, the pages
 README's stubs link to, recursively into `$name/docs/guide` right after the
 README copy and before Compress-Archive, or copies it with
 `-ErrorAction SilentlyContinue`; it has no CW-9x case of its own.
+
+**Signed updater files, on tags only** (in-app updates,
+[docs/guide/updates.md](docs/guide/updates.md#for-maintainers-signing-the-updates)).
+A `v*` tag build runs *Updater signing preflight (tags)* (fails on an empty
+`TAURI_SIGNING_PRIVATE_KEY` or an app without a readable public key) and
+*Build bundles (tag, signed updater artifacts)* with
+`src-tauri/tauri.updater.conf.json` on top; branch and PR builds run the old
+*Build bundles* with no secret. *Collect installers* takes the four `.sig`
+files and, on a tag, refuses an updater file without one; the portable zip
+carries `NexTerm.portable`. The release job writes latest.json
+(scripts/updater-manifest.mjs), checks every signature again
+(scripts/verify-updater-signatures.mjs) and expects exactly 13 assets.
+CW-40 to CW-47 pin this: the overlay on tags only, the two secrets only in
+tag-gated steps, the preflight's place and checks, the .sig collection,
+latest.json and the re-check before the draft, the 13 assets and the
+allow-list, the marker, and a branch build unchanged. CW-48 runs the
+preflight, the collect step and the asset check as written on fixtures
+(bash; not on Windows). CW-80 to CW-86 put one regression of each into the
+real file in memory. Until the maintainer sets up the key, every tag build
+fails at the preflight by design.
 
 **Vulnerable dependencies** are reported by GitHub's Dependabot alerts, which
 are on for the repository. They cover `package-lock.json`,

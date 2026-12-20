@@ -773,6 +773,74 @@ function mockControlFailure(error) {
   return { code, message };
 }
 
+/**
+ * In-app updates (src-tauri/src/commands/update.rs): the event the download's
+ * progress comes on, `{ version, downloaded, total }` — the version being
+ * fetched, the bytes so far and the size announced (null when none was) —
+ * sent when the whole percent changes (each MiB when the size is unknown).
+ */
+export const UPDATE_PROGRESS_EVENT = 'update-download-progress';
+
+/**
+ * The codes an update command's error starts with — the backend's `Code`, in
+ * its order (`Code::ALL`; ipc_contract.test.js holds the two lists together).
+ * The error itself is the code alone, or the code, ': ' and the plugin's words.
+ */
+export const UPDATE_ERROR_CODES = Object.freeze([
+  'not-configured',
+  'unsupported-platform',
+  'manual-install',
+  'no-update',
+  'not-downloaded',
+  'busy',
+  'check-failed',
+  'download-failed',
+  'bad-signature',
+  'install-failed',
+]);
+
+/**
+ * The code of an update command's rejection — the backend rejects with a
+ * string, the mock with an Error of the same words — or null for anything
+ * else.
+ */
+export function updateErrorCode(error) {
+  const text = typeof error === 'string' ? error : typeof error?.message === 'string' ? error.message : '';
+  const code = text.split(':', 1)[0];
+  return UPDATE_ERROR_CODES.includes(code) ? code : null;
+}
+
+/**
+ * Each install kind's OS and installer, as src-tauri/src/updater/mod.rs has
+ * them (`InstallKind::os`, `InstallKind::installer`): null for "any OS" and
+ * for the kinds NexTerm does not update itself.
+ */
+const MOCK_UPDATE_KINDS = {
+  app: ['macos', 'app'],
+  nsis: ['windows', 'nsis'],
+  msi: ['windows', 'msi'],
+  appimage: ['linux', 'appimage'],
+  deb: ['linux', null],
+  rpm: ['linux', null],
+  portable: [null, null],
+  unknown: [null, null],
+};
+
+/** The build's key in latest.json, as the backend's `target_key` works it out, or null. */
+function mockUpdateTarget(kind, os, arch) {
+  const platform = { 'macos aarch64': 'darwin-aarch64', 'windows x86_64': 'windows-x86_64', 'linux x86_64': 'linux-x86_64' }[`${os} ${arch}`];
+  const known = Object.prototype.hasOwnProperty.call(MOCK_UPDATE_KINDS, kind) ? MOCK_UPDATE_KINDS[kind] : null;
+  if (!platform || !known) return null;
+  const [only, installer] = known;
+  if (only && only !== os) return null;
+  return installer ? `${platform}-${installer}` : platform;
+}
+
+/** An update command's rejection, in the backend's words. */
+function mockUpdateError(code, detail) {
+  return new Error(detail === undefined ? code : `${code}: ${detail}`);
+}
+
 /** Tauri's own refusal of an argument that is missing or of the wrong type: the command never runs. */
 function mockInvalidArgs(command, key, why) {
   return new Error(`invalid args \`${key}\` for command \`${command}\`: ${why}`);
@@ -972,6 +1040,8 @@ class BrowserMockBridge {
     this.keepAwakeMethod = 'none';
     this.keepAwakeCalls = [];
     this.keepAwakeHeld = false;
+    // In-app updates (src-tauri/src/commands/update.rs) — see `resetUpdates`.
+    this.resetUpdates();
     // What `fs_reveal_path` was asked to show, oldest first, as `{ path,
     // kind }`. There is no file manager here; the suites read this.
     this.revealed = [];
@@ -1318,6 +1388,74 @@ class BrowserMockBridge {
   /** The backend's last word for a session that ends secret: `secret: false`, before its `pty-exit`. */
   async endEcho(sessionId) {
     if (this.ptySessions.get(sessionId)?.secret) await this.setEcho(sessionId, false);
+  }
+
+  /**
+   * The update commands' state as a backend that just started has it, which
+   * the suites set to drive the page through every state:
+   *
+   * - `updateFacts`: what the build is — `kind`, how it was installed
+   *   ('app', 'nsis', 'msi' and 'appimage' are updated in the app; 'deb',
+   *   'rpm', 'portable' and 'unknown' are only told), and `configured`,
+   *   whether it carries a key and an endpoint. The shipped build's by
+   *   default: not configured, a build from source. Its key in latest.json
+   *   follows from the kind and `systemInfo`'s os and arch, as the backend's.
+   * - `updateRelease`: what the endpoint would answer as newer — null for
+   *   nothing, else `{ version, notes, size }` (size in bytes, 4096 if left out).
+   * - `updateFailure`: while set, how the next steps fail — `{ check,
+   *   download, signature, install }`, each the plugin's words the error
+   *   carries: `check-failed`, `download-failed`, `bad-signature` (a
+   *   download whose signature does not check out), `install-failed`.
+   * - `updateHold`: while set, a function the mock awaits half-way through a
+   *   check (`{ step: 'check' }`) and after a download's first chunk
+   *   (`{ step: 'download' }`), so a suite sees 'checking' and 'downloading';
+   *   a rejection fails the step as the network would.
+   * - `updateRequests`: what reached the endpoint, the download and the
+   *   installer, counted; `updateRestarts`: the restarts asked for. Nothing
+   *   downloads, installs or restarts here.
+   */
+  resetUpdates() {
+    this.updateFacts = { kind: 'unknown', configured: false };
+    this.updateRelease = null;
+    this.updateFailure = null;
+    this.updateHold = null;
+    this.updateRequests = { check: 0, download: 0, install: 0 };
+    this.updateRestarts = 0;
+    // Where an update is, as the backend's `Session`: `offer` the update
+    // found (`{ version, notes, size }`), `downloaded`/`total` its bytes.
+    this.updateStage = { state: 'idle', offer: null, downloaded: 0, total: null };
+  }
+
+  /** `update_status`'s answer, in the backend's `Status` fields. */
+  updateStatus() {
+    const kind = String(this.updateFacts?.kind ?? 'unknown');
+    const { state, offer, downloaded, total } = this.updateStage;
+    return {
+      kind,
+      in_app: Boolean(MOCK_UPDATE_KINDS[kind]?.[1]),
+      configured: this.updateFacts?.configured === true,
+      target: mockUpdateTarget(kind, this.systemInfo.os, this.systemInfo.arch),
+      current_version: String(this.systemInfo.app_version ?? ''),
+      state,
+      version: offer ? offer.version : null,
+      notes: offer ? offer.notes : null,
+      downloaded,
+      total,
+    };
+  }
+
+  /** What the build refuses before anything is asked, as the backend's `Updates`; null when it allows. */
+  updateRefusal(installing) {
+    const status = this.updateStatus();
+    if (!status.configured) return 'not-configured';
+    if (status.target === null) return 'unsupported-platform';
+    if (installing && !status.in_app) return 'manual-install';
+    return null;
+  }
+
+  /** Awaits `updateHold` for `step`, if a suite set one. */
+  async updateHoldAt(step) {
+    if (typeof this.updateHold === 'function') await this.updateHold({ step });
   }
 
   async emit(event, payload) {
@@ -2673,6 +2811,99 @@ class BrowserMockBridge {
         };
       }
 
+      // 26. update_status / update_check / update_download /
+      // update_install_and_restart — in-app updates
+      // (src-tauri/src/commands/update.rs), driven by the fields
+      // `resetUpdates` describes. Each takes nothing from the page. The
+      // same refusals in the same order as the backend: the build's
+      // (not-configured, unsupported-platform, manual-install for a download
+      // or an install) before anything is asked or counted, then the
+      // session's (no-update, not-downloaded, busy). A failed step goes back
+      // to where it started from.
+      case 'update_status':
+        return this.updateStatus();
+      case 'update_check': {
+        const refusal = this.updateRefusal(false);
+        if (refusal) throw mockUpdateError(refusal);
+        const stage = this.updateStage;
+        if (['checking', 'downloading', 'installing'].includes(stage.state)) throw mockUpdateError('busy');
+        // Downloaded and waiting for the restart: nothing to ask.
+        if (stage.state === 'ready') return this.updateStatus();
+        const before = stage;
+        this.updateStage = { state: 'checking', offer: null, downloaded: 0, total: null };
+        this.updateRequests.check += 1;
+        try {
+          await this.updateHoldAt('check');
+          if (typeof this.updateFailure?.check === 'string') throw new Error(this.updateFailure.check);
+        } catch (e) {
+          this.updateStage = before;
+          throw mockUpdateError('check-failed', e?.message ?? String(e));
+        }
+        const release = this.updateRelease;
+        this.updateStage = release
+          ? {
+            state: 'available',
+            offer: {
+              version: String(release.version),
+              notes: typeof release.notes === 'string' ? release.notes : null,
+              size: Number.isInteger(release.size) && release.size > 0 ? release.size : 4096,
+            },
+            downloaded: 0,
+            total: null,
+          }
+          : { state: 'idle', offer: null, downloaded: 0, total: null };
+        return this.updateStatus();
+      }
+      case 'update_download': {
+        const refusal = this.updateRefusal(true);
+        if (refusal) throw mockUpdateError(refusal);
+        const stage = this.updateStage;
+        if (stage.state === 'idle') throw mockUpdateError('no-update');
+        if (['checking', 'downloading', 'installing'].includes(stage.state)) throw mockUpdateError('busy');
+        // Already downloaded: nothing to fetch.
+        if (stage.state === 'ready') return this.updateStatus();
+        const { offer } = stage;
+        this.updateStage = { state: 'downloading', offer, downloaded: 0, total: null };
+        this.updateRequests.download += 1;
+        try {
+          // Four chunks, each a new whole percent: an event each.
+          const chunk = Math.ceil(offer.size / 4);
+          for (let downloaded = chunk; ; downloaded += chunk) {
+            const at = Math.min(downloaded, offer.size);
+            this.updateStage = { state: 'downloading', offer, downloaded: at, total: offer.size };
+            await this.emit(UPDATE_PROGRESS_EVENT, { version: offer.version, downloaded: at, total: offer.size });
+            if (at === Math.min(chunk, offer.size)) await this.updateHoldAt('download');
+            if (at >= offer.size) break;
+          }
+          if (typeof this.updateFailure?.download === 'string') throw new Error(this.updateFailure.download);
+        } catch (e) {
+          this.updateStage = { state: 'available', offer, downloaded: 0, total: null };
+          throw mockUpdateError('download-failed', e?.message ?? String(e));
+        }
+        if (typeof this.updateFailure?.signature === 'string') {
+          this.updateStage = { state: 'available', offer, downloaded: 0, total: null };
+          throw mockUpdateError('bad-signature', this.updateFailure.signature);
+        }
+        this.updateStage = { state: 'ready', offer, downloaded: offer.size, total: offer.size };
+        return this.updateStatus();
+      }
+      case 'update_install_and_restart': {
+        const refusal = this.updateRefusal(true);
+        if (refusal) throw mockUpdateError(refusal);
+        const stage = this.updateStage;
+        if (stage.state === 'installing') throw mockUpdateError('busy');
+        if (stage.state !== 'ready') throw mockUpdateError('not-downloaded');
+        this.updateStage = { ...stage, state: 'installing' };
+        this.updateRequests.install += 1;
+        if (typeof this.updateFailure?.install === 'string') {
+          // The download is kept for another try.
+          this.updateStage = stage;
+          throw mockUpdateError('install-failed', this.updateFailure.install);
+        }
+        this.updateRestarts += 1;
+        return null;
+      }
+
       default:
         throw new Error(`Unknown IPC command: ${command}`);
     }
@@ -2799,6 +3030,32 @@ export function writeClipboardText(text) {
  */
 export function diagnosticsSnapshot() {
   return invoke('diagnostics_snapshot');
+}
+
+/**
+ * In-app updates (src-tauri/src/commands/update.rs). Each answers the status
+ * — `{ kind, in_app, configured, target, current_version, state, version,
+ * notes, downloaded, total }`, `state` one of 'idle', 'checking',
+ * 'available', 'downloading', 'ready', 'installing' — or rejects with one of
+ * `UPDATE_ERROR_CODES` (`updateErrorCode` reads it). Nothing is asked of the
+ * network in a build that is not configured. `updateInstallAndRestart`
+ * installs and restarts NexTerm: only the restart warning's "Restart Now"
+ * calls it.
+ */
+export function updateStatus() {
+  return invoke('update_status');
+}
+
+export function updateCheck() {
+  return invoke('update_check');
+}
+
+export function updateDownload() {
+  return invoke('update_download');
+}
+
+export function updateInstallAndRestart() {
+  return invoke('update_install_and_restart');
 }
 
 const unwrap = (callback) => (evt) => callback(evt?.payload !== undefined ? evt.payload : evt);

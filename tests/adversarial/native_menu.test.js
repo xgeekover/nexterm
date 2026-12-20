@@ -47,11 +47,13 @@ const fixture = available ? JSON.parse(readFileSync(FIXTURE, 'utf8')) : null;
 
 /**
  * Menu entries that no keybinding serves, on purpose. About NexTerm has no
- * shortcut (the menus, the palette and the status bar's version open it), so
- * it is not in COMMANDS and menu.rs must give it no accelerator. Named here,
- * as in keybinding_table.test.js, so that adding another is a decision.
+ * shortcut (the menus, the palette and the status bar's version open it), and
+ * neither has Help ▸ Check for Updates… (the palette and the About window run
+ * the same check; T-20261219-224308-9456, B7), so neither is in COMMANDS and
+ * menu.rs must give them no accelerator. Named here, as in
+ * keybinding_table.test.js, so that adding another is a decision.
  */
-const NO_COMMAND = new Set(['about']);
+const NO_COMMAND = new Set(['about', 'check-for-updates']);
 
 /** The bindings in force once `overrides` are applied. */
 const boundWith = (overrides) => resolveKeybindings(overrides).bindings;

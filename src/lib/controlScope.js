@@ -6,7 +6,7 @@
  * The caller is the terminal whose token came with the request. It may act
  * on itself, on terminals it opened with `new-split` (its children: an agent
  * that opens a split to run something in it), and on any other terminal
- * only while Settings ▸ Terminal ▸ Control ▸ "Let programs control other
+ * only while Settings ▸ Automation ▸ Control ▸ "Let programs control other
  * terminals" is on. Typing and reading (`send`, `read-screen`) need their
  * own setting even for the caller itself, and an unmasked read needs the
  * other-terminals one as well: it hands out whatever secrets the screen holds.

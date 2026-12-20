@@ -68,9 +68,11 @@ that layout the next time you open it.
   - [Project commands](docs/guide/project-commands.md#project-commands)
   - [Coding agents](docs/guide/coding-agents.md#coding-agents)
   - [Control NexTerm from a terminal](docs/guide/control-nexterm-from-a-terminal.md#control-nexterm-from-a-terminal)
+  - [Compatibility: what stays the same in 1.x](docs/guide/compatibility.md#compatibility-what-stays-the-same-in-1x)
   - [Safety nets](docs/guide/safety-nets.md#safety-nets)
   - [Settings and themes](docs/guide/settings-and-themes.md#settings-and-themes)
   - [Keyboard shortcuts](docs/guide/keyboard-shortcuts.md#keyboard-shortcuts)
+  - [Updating NexTerm](docs/guide/updates.md#updating-nexterm)
 - [Platform notes](#platform-notes)
 - [Reporting a problem: Copy Diagnostics](docs/guide/copy-diagnostics.md#reporting-a-problem-copy-diagnostics)
 - [Troubleshooting](#troubleshooting)
@@ -88,6 +90,33 @@ Grab a build from the [Releases](../../releases) page:
 | Windows — installer | `NexTerm_<version>_x64-setup.exe` / `_x64_en-US.msi` | Installs WebView2 if missing (needs internet on first run) |
 | Windows — portable | `NexTerm-windows-x64-portable.zip` | Unzip and run `NexTerm.exe`, no installation |
 | Linux (x86_64) | `.AppImage` / `.deb` / `.rpm` | Built on Ubuntu 22.04 |
+| For the in-app updater | `NexTerm.app.tar.gz`, four `.sig` files, `latest.json` | Read by NexTerm when it updates itself; not needed to install |
+
+A release has 13 files: the 8 installers (the table's, with the macOS
+`NexTerm.app.tar.gz`), the signature (`.sig`) of each of the 4 files NexTerm
+updates itself from, and `latest.json`, which tells an installed NexTerm the
+newest version.
+
+**Updates.** NexTerm looks for a newer version 30 seconds after it starts
+and then once a day, and tells you; nothing is downloaded until you choose
+it, and it never restarts without asking. Settings ▸ Workbench ▸ Updates ▸
+*Updates* is **Check** by default, **Install** to download in the
+background, or **Off** to make no automatic request at all; Help ▸ Check
+for Updates… asks at any time. Whether an install updates itself:
+
+| Installed from | Updates in the app |
+| --- | --- |
+| macOS `.dmg` (NexTerm.app) | yes |
+| Windows `setup.exe` or `.msi` | yes (NexTerm closes and the installer runs) |
+| Linux `.AppImage` | yes |
+| Linux `.deb` / `.rpm`, the Windows portable zip, a build from source | no: told, with *Open Download Page* |
+
+**Privacy.** The update check downloads one public file,
+`latest.json` from this repository's latest release on github.com, the same
+for everyone. NexTerm sends nothing about you with it: no identifier, no
+usage data, not even its version; GitHub sees your network address, as with
+any download. Off makes no automatic request. See
+[Updating NexTerm](docs/guide/updates.md#updating-nexterm).
 
 There is no Intel macOS build yet — CI runs on `macos-latest`, which is Apple
 Silicon. Build one locally with `npm run bundle -- --target x86_64-apple-darwin`.
@@ -173,7 +202,8 @@ copying a terminal's selection, do not show a toast yet; that is later work.
 "Diagnostics copied (3 problems, masked) — paste it into your report"; see
 [Reporting a problem](docs/guide/copy-diagnostics.md#reporting-a-problem-copy-diagnostics).
 Send to Agent says what it typed and where, and a read-only terminal says
-why it dropped what you typed, the same way.
+why it dropped what you typed, the same way. A toast with a button (an update's
+*Download and Install…*) stays until you choose it or dismiss it.
 
 An error toast can be dismissed from the keyboard too. **Escape** takes down
 the newest one, one per press, when nothing else wants the key: not in a
@@ -222,7 +252,10 @@ reach the terminal behind it.
 NexTerm ▸ About NexTerm too), *About NexTerm* in the command palette and the
 version in the status bar open a small window with the icon, the version and
 the day of the commit the app was built from ("(build date)" when the build
-had no git). Escape or the X closes it. It has no shortcut. The suites
+had no git), and where an update is, with a *Check for Updates* button.
+Escape or the X closes it. It has no shortcut. Help also holds *Check for
+Updates…*, after About NexTerm, with no shortcut either
+([Updating NexTerm](docs/guide/updates.md#check-for-updates)). The suites
 mount it on a stand-in page; the app's own menus need a person:
 
 - **H36** — on a macOS release build, NexTerm ▸ About NexTerm and Help ▸ About
@@ -266,6 +299,10 @@ Where to find what NexTerm has for OpenCode and Claude Code, and how to send a f
 
 Let programs in a terminal notify you, set its status, title or progress, and read or wait for other terminals. See [Control NexTerm from a terminal](docs/guide/control-nexterm-from-a-terminal.md).
 
+### Compatibility: what stays the same in 1.x
+
+What a script, a hook or another program can rely on from NexTerm 1.0 on (`nexterm-cli`, the control API, OSC 7501, your saved settings and `.nexterm/commands.json`), and what may still change. See [Compatibility: what stays the same in 1.x](docs/guide/compatibility.md).
+
 ### Safety nets
 
 How NexTerm marks a password prompt, keeps a read-only terminal read-only, asks before a multi-line paste, and waits for the prompt before it types. See [Safety nets](docs/guide/safety-nets.md).
@@ -277,6 +314,10 @@ Change fonts, the cursor, scrollback and the rest in the settings window, and pi
 ### Keyboard shortcuts
 
 Every shortcut in one table, how to change one, which keys the shell gets, and `Shift+Enter` for a newline in OpenCode and Claude Code. See [Keyboard shortcuts](docs/guide/keyboard-shortcuts.md).
+
+### Updating NexTerm
+
+Off, Check or Install: when NexTerm looks for a newer version, which installs update themselves, the restart warning, what is asked of github.com, and how a maintainer signs the updates. See [Updating NexTerm](docs/guide/updates.md).
 
 ## Platform notes
 
@@ -550,8 +591,13 @@ it by hand with an identifier and a `HOME` of its own.
 
 Publishing is a separate, tag-only job that waits for the bundles and for
 clippy: pushing a `v*` tag creates the release as a **draft**, checks that all
-eight expected assets are present and non-empty, uploads them, reads them back from
+13 expected assets are present and non-empty (the 8 installers, the 4 updater
+signatures and `latest.json`, written and every signature checked again
+first), uploads them, reads them back from
 the API to confirm the sizes match, and only then makes the release visible.
+A tag build signs the updater files, so it fails at its first step until the
+signing key is set up
+([For maintainers](docs/guide/updates.md#for-maintainers-signing-the-updates)).
 A build that loses a platform leaves a draft behind instead of a half-finished
 public release.
 

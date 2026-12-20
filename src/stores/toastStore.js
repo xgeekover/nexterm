@@ -24,6 +24,13 @@ import { create } from 'zustand';
  *   takes down every error at once (`dismissAllErrors`). Neither touches a
  *   confirmation: it goes by itself, its timer left running.
  *
+ * - A toast may carry an `action`, `{ label, run }`: a button beside its
+ *   words that runs `run()` and takes the toast down (the update toasts'
+ *   Download and Install…, Open Download Page and Restart Now…,
+ *   src/stores/updateStore.js). A confirmation with an action stays until it
+ *   is dismissed or acted on, as an error does: an offer that went after
+ *   3 seconds could not be taken up.
+ *
  * - An error may carry a `diagnostic`: fixed words of its caller's (a
  *   constant, never built from the user's data) that Copy Diagnostics' page
  *   ring keeps in place of the toast's text, which it never keeps
@@ -57,20 +64,24 @@ function stopTimer(id) {
 }
 
 export const useToastStore = create((set, get) => ({
-  /** [{ id, kind: 'confirm' | 'error', text, diagnostic? }], oldest first. */
+  /** [{ id, kind: 'confirm' | 'error', text, diagnostic?, action? }], oldest first. */
   toasts: [],
 
   /**
    * Show `text` as a confirmation (the default) or, with kind 'error', as an
    * error that stays; an error keeps `diagnostic` when it is non-empty text
-   * (see the header). Returns the new toast's id, or null for an empty text
-   * (nothing is shown).
+   * (see the header), and `action` (`{ label, run }`) when its label is
+   * non-empty text and `run` a function. Returns the new toast's id, or null
+   * for an empty text (nothing is shown).
    */
-  show: ({ kind = 'confirm', text, diagnostic } = {}) => {
+  show: ({ kind = 'confirm', text, diagnostic, action } = {}) => {
     const words = String(text ?? '').trim();
     if (!words) return null;
     const toast = { id: (seq += 1), kind: kind === 'error' ? 'error' : 'confirm', text: words };
     if (toast.kind === 'error' && typeof diagnostic === 'string' && diagnostic.trim()) toast.diagnostic = diagnostic.trim();
+    if (typeof action?.run === 'function' && typeof action.label === 'string' && action.label.trim()) {
+      toast.action = { label: action.label.trim(), run: action.run };
+    }
     const kept = [];
     for (const t of get().toasts) {
       if (t.text === words) stopTimer(t.id);
@@ -78,7 +89,7 @@ export const useToastStore = create((set, get) => ({
     }
     kept.push(toast);
     while (kept.length > MAX_TOASTS) stopTimer(kept.shift().id);
-    if (toast.kind === 'confirm') {
+    if (toast.kind === 'confirm' && !toast.action) {
       pending.set(
         toast.id,
         timers.setTimeout(() => {

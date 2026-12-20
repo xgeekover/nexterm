@@ -205,7 +205,8 @@ const STAND_INS = {
     export const GitFork = icon('GitFork');
     export const ClipboardCopy = icon('ClipboardCopy');
     export const KeyboardOff = icon('KeyboardOff');
-    export const Info = icon('Info');`,
+    export const Info = icon('Info');
+    export const Download = icon('Download');`,
 };
 
 /** Which stand-in a module the component imports is replaced by, if any. */

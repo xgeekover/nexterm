@@ -255,6 +255,7 @@ const LISTED = Object.freeze({
   editorRestoreTabs: asBoolean,
   filesEnableTrash: asBoolean,
   reducedMotion: asBoolean,
+  updateMode: oneOf('off', 'check', 'install'),
 });
 
 function lineCount(v) {

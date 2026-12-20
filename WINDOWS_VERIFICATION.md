@@ -1281,7 +1281,7 @@ check is for.
 3. `nexterm-cli new-split --down -- dir` → a split below, `dir` typed and
    run there, the new tab's id printed. `nexterm-cli send --to child:<that id>
    "echo hi" --keys Enter` → refused: typing is off. Turn on Settings ▸
-   Terminal ▸ Control ▸ *Let programs type into and read terminals*, repeat →
+   Automation ▸ Control ▸ *Let programs type into and read terminals*, repeat →
    typed into the split, which flashes and shows a mark naming the caller;
    *Show Control Log* in the palette lists the call without the text.
    `nexterm-cli read-screen --of child:<id> --lines 20` → its last lines.
@@ -1755,7 +1755,7 @@ code with `$LASTEXITCODE` in PowerShell, `%ERRORLEVEL%` in cmd):
    no colour codes, no `?`, no boxes.
 2. **V58-2:** Run `nexterm-cli guide <topic>` for each of the six topics:
    each exits 0 and starts with `nexterm-cli guide <topic> - `. `guide
-   read-screen` names the three switches of Settings ▸ Terminal ▸ *Control*
+   read-screen` names the three switches of Settings ▸ Automation ▸ *Control*
    as the Settings window does (*Let Programs in Terminals Control NexTerm*,
    *Let Programs Type Into and Read Terminals*, *Let Programs Control Other
    Terminals*), says the first is on and the other two off by default, and
@@ -2189,7 +2189,7 @@ build, in a PowerShell terminal:
    with the IME: nothing reaches the prompt, and one error toast says the
    terminal is read-only, however fast you type. Select some output
    and press `Ctrl+C`: it is copied. `Shift+PageUp` scrolls.
-3. **V69-3:** In another terminal, with Settings ▸ Terminal ▸ *Control* ▸
+3. **V69-3:** In another terminal, with Settings ▸ Automation ▸ *Control* ▸
    *Let programs type into and read terminals* and *Let programs control
    other terminals* on, run `nexterm-cli send --to <the read-only one> "dir"`
    (its id from `nexterm-cli list`) and `echo $LASTEXITCODE`: 4, the message
@@ -2376,7 +2376,7 @@ agent_activity.test.js (AA-51). No suite runs wait against a real NexTerm,
 or with the real clock past a first poll; none runs Claude Code, and none
 reaches Windows' named pipe from cmd, PowerShell or WSL. The exit code is `%ERRORLEVEL%` in
 cmd, `$LASTEXITCODE` in PowerShell and `$?` in WSL. On a release build,
-with Settings ▸ Terminal ▸ *Control* ▸ *Let programs type into and read
+with Settings ▸ Automation ▸ *Control* ▸ *Let programs type into and read
 terminals* on (V74-5 types a command into a split), in a PowerShell
 terminal A:
 
@@ -3111,8 +3111,11 @@ was still running at the time.
 The status bar ends with NexTerm's version, left of the bell, and ☰ gained
 a last menu, Help, holding *About NexTerm*. Both open the in-app About
 window (src/components/common/AboutDialog.jsx), as does *About NexTerm* in
-the command palette. Covered by the JS suites: app_menu APPM-08 and APPM-09
-(the keyboard reaches Help ▸ About NexTerm, with no shortcut),
+the command palette. Help now also holds *Check for Updates…*, after About
+NexTerm (V89). Covered by the JS suites: app_menu APPM-08, APPM-09 (Help
+holds About NexTerm, then Check for Updates…, neither with a shortcut, and
+the keyboard reaches About) and APPM-10 (the keyboard reaches Check for
+Updates…),
 menu_contract (the id `about` runs `setAboutOpen(true)` once),
 about_dialog_mounted AB-* (the window mounted on a stand-in page: opened
 through `runMenuAction('about')`, Escape, the X, the backdrop, the Tab trap
@@ -3123,7 +3126,8 @@ the WebView2 runtime version. On a release build, with a terminal open:
 
 1. **V87-1 (☰ Help):** Open ☰: the titles are File, View, Terminal and Help.
    Step into Help with the mouse, and once with the arrow keys and `Enter`:
-   *About NexTerm* is its only item, with no shortcut beside it, and it
+   *About NexTerm* is its first item and *Check for Updates…* its second,
+   neither with a shortcut beside it, and About NexTerm
    opens the About window: the icon, NexTerm, *Version* with the build's
    version and *Updated* with the day of its commit.
 2. **V87-2 (closing):** Press Escape: the window closes, the terminal you
@@ -3139,7 +3143,8 @@ the WebView2 runtime version. On a release build, with a terminal open:
 ### V88 — the Settings tree and search (T-20261213-122228-9c68; [docs/guide/settings-and-themes.md](docs/guide/settings-and-themes.md) H37)
 
 The Settings window lost its single scrolling list. Its left column holds a
-search field over a tree of 5 categories and 14 pages, and the right side
+search field over a tree of 5 categories and 15 pages (Workbench ▸ Updates
+came later, with in-app updates), and the right side
 shows one page. Typing in the field swaps the tree for a ranked list of
 matching settings and shortcut commands, each with its *Category ▸ Page*,
 and picking one opens its page with the row marked for about 2 seconds
@@ -3191,6 +3196,56 @@ open:
 8. **V88-8 (the page kept):** Open *Editor ▸ Files*, close the window and
    open it again: *Editor ▸ Files*. Quit NexTerm and start it again:
    *Terminal ▸ Appearance*.
+
+### V89 — in-app updates on Windows (T-20261219-224308-9456; [docs/guide/updates.md](docs/guide/updates.md) H38 to H42)
+
+NexTerm checks for updates itself and, for the installer and the MSI,
+downloads and installs them: on Restart Now it closes and the installer runs
+passive (a progress window, no questions), which is meant to start NexTerm
+again when it is done. The portable zip is only told, with Open Download
+Page. Covered by the suites only on stand-ins: the install kind and the
+latest.json key per kind in Rust (`updater_*`, `update_*`), the store and
+the restart warning against the browser mock (update_store, update_restart,
+update_restart_dialog_mounted), the release files on fixtures
+(updater_manifest, updater_signatures, ci_workflow CW-40 to CW-48). None of
+them runs a real installer, ConPTY, WebView2 or a network request. Checked
+only here, on a release built from a signed tag (the first one is H42).
+**Not performed yet.** Write down the Windows build, the WebView2 runtime
+version, the version installed and the version offered.
+
+1. **V89-1 (the installer):** Install an older signed release with its
+   `…_x64-setup.exe`, start it, open a terminal and run Help ▸ Check for
+   Updates… from ☰: a toast names the newer version with *Download and
+   Install…*. Choose it: About NexTerm shows *Downloading…* with a
+   percentage, then the toast "Restart to finish updating" appears and the
+   status bar shows *Update ready* before the bell. Choose *Update ready*,
+   then Restart Now: NexTerm closes, a small installer progress window
+   appears with no question to answer, and **NexTerm starts again by
+   itself** as the newer version (About NexTerm says so). If it does not
+   start again, write that down: the warning promises it.
+2. **V89-2 (the MSI):** The same with the `…_x64_en-US.msi` installed
+   instead: the update is the MSI (the installed program in *Apps* is still
+   the MSI's), NexTerm starts again by itself, and write down whether an
+   administrator prompt appeared.
+3. **V89-3 (the portable zip):** Unpack the older release's
+   `NexTerm-windows-x64-portable.zip`: beside `NexTerm.exe` is
+   `NexTerm.portable`. Start that `NexTerm.exe` and check: the toast offers
+   *Open Download Page*, which opens the release's page in the browser;
+   nothing is downloaded, Settings ▸ Workbench ▸ Updates ▸ *Updates* says
+   this copy is the portable zip, and Install there behaves as Check. Then
+   delete `NexTerm.portable` and check again only to see the offer change:
+   do not install from it.
+4. **V89-4 (the restart warning in WebView2):** With an update ready, two
+   terminals (one running `claude`, working) and an editor tab with unsaved
+   changes, choose *Update ready*: the warning counts 2 terminals, 1 agent
+   working and 1 unsaved tab, and Later has the keyboard. Escape closes it
+   and *Update ready* stays. Open it again and choose Restart Now: the Save /
+   Don't Save / Cancel question comes first, and Cancel leaves everything
+   open and the update ready.
+5. **V89-5 (Off asks nothing):** Set Updates to Off, quit and start NexTerm,
+   and watch its connections for a few minutes (Resource Monitor's
+   *Network* tab, or `Get-NetTCPConnection -OwningProcess <pid>` repeated):
+   nothing goes to github.com. Then run Check for Updates…: one connection.
 
 ## What the first run found
 

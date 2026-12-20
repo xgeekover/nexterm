@@ -113,6 +113,24 @@ export function answerQuitRequest(id, editor = useEditorStore.getState(), api = 
 }
 
 /**
+ * Before NexTerm restarts to install an update (B7, `confirmRestart` in
+ * src/stores/updateStore.js): the same Save / Don't Save / Cancel prompt as
+ * a quit (kind 'restart'), then every terminal's scrollback saved, bounded
+ * as on a close (`leaveAfterSaving`). Resolves true once both are done — at
+ * once to the flush with nothing unsaved — and false when the user cancelled,
+ * in which case nothing is flushed and nothing restarts. The backend's close
+ * gate is not involved: the restart ends the event loop as `app_quit` does,
+ * which asks no window and no `applicationShouldTerminate:`. A check that
+ * throws rejects, and the caller does not restart.
+ */
+export function prepareRestart(editor = useEditorStore.getState(), api = backend) {
+  const flushed = () => leaveAfterSaving(api, () => true);
+  const asking = editor.askBeforeLeaving('restart', flushed);
+  if (!asking) return Promise.resolve(flushed());
+  return Promise.resolve(asking).then((answer) => answer === true);
+}
+
+/**
  * Every report to the backend, one after another in the order they were
  * made — every guard's, not each guard's own. In development React mounts
  * effects twice, so a guard going away and the one replacing it report in

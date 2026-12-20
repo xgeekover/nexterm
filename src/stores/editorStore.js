@@ -376,8 +376,8 @@ const savesInFlight = new Map(); // tabId -> promise of its last save
 /** The prompt whose Save is writing files right now — see `savePendingClose`. */
 let savingClose = null;
 
-/** What a prompt holds that ends the window, the app or the open folder. */
-const LEAVING = new Set(['window', 'quit', 'root']);
+/** What a prompt holds that ends the window, the app or the open folder — or restarts the app to update (B7). */
+const LEAVING = new Set(['window', 'quit', 'root', 'restart']);
 
 /** How long leaving waits for saves still writing (`savesSettled`). */
 const SAVE_SETTLE_MS = 5000;
@@ -1902,7 +1902,7 @@ export const useEditorStore = create((set, get) => ({
   // window and quitting go through `askBeforeLeaving`, so nothing is dropped
   // silently. `proceed` does what was asked once the edits are saved or
   // given up; `abandon` settles the asker's promise when nothing will be.
-  pendingClose: null,   // { kind: 'tab' | 'pane' | 'root' | 'window' | 'quit', id, tabIds: [], names: [], proceed, abandon } | null
+  pendingClose: null,   // { kind: 'tab' | 'pane' | 'root' | 'window' | 'quit' | 'restart', id, tabIds: [], names: [], proceed, abandon } | null
   // A save refused because the file changed on disk after this tab read it,
   // or could not be read back to tell (`unreadable`: why, else null — and
   // then there is no `diskContent` to take instead).

@@ -15,6 +15,7 @@ import { MENU_BAR, runMenuAction, windowControls } from '../../src/lib/menuActio
 import { useSettingsStore } from '../../src/stores/settingsStore.js';
 import { useTerminalStore } from '../../src/stores/terminalStore.js';
 import { useEditorStore } from '../../src/stores/editorStore.js';
+import { useUpdateStore } from '../../src/stores/updateStore.js';
 
 const MENU_RS = readFileSync(fileURLToPath(new URL('../../src-tauri/src/menu.rs', import.meta.url)), 'utf8');
 const ACTIONS_JS = readFileSync(fileURLToPath(new URL('../../src/lib/menuActions.js', import.meta.url)), 'utf8');
@@ -81,6 +82,24 @@ describe('Native and in-app menus describe the same commands', () => {
   test('an unknown id is ignored rather than throwing', () => {
     assert.doesNotThrow(() => runMenuAction('no-such-menu-item'));
   });
+
+  test('MC-04: Help is the same in both menus — About NexTerm, then Check for Updates…, by id and by label', () => {
+    // The checks above compare ids only, so a label could differ between the
+    // menu macOS shows and the one NexTerm draws elsewhere. Help is compared
+    // whole: the Rust Help submenu's items as written in spec(), and the
+    // in-app Help menu's (T-20261219-224308-9456, B7, P5).
+    const block = MENU_RS.match(/Submenu \{\s*title: "Help",\s*items: vec!\[([\s\S]*?)\]/);
+    assert.ok(block, 'no Help submenu parsed out of menu.rs — the regex has drifted');
+    const rustHelp = [...block[1].matchAll(/(\w+)\("([a-z-]+)", "([^"]*)"/g)].map((m) => [m[1], m[2], m[3]]);
+    const expected = [
+      ['about', 'About NexTerm'],
+      ['check-for-updates', 'Check for Updates…'],
+    ];
+    // menu_only: no accelerator on any platform.
+    assert.deepEqual(rustHelp, expected.map(([id, label]) => ['menu_only', id, label]), 'menu.rs Help');
+    const appHelp = MENU_BAR.find((menu) => menu.title === 'Help');
+    assert.deepEqual(appHelp?.items.map((i) => [i.id, i.label]), expected, 'the in-app Help');
+  });
 });
 
 /**
@@ -115,17 +134,19 @@ const ACTION_OF = {
   'clear-terminal': 'terminal.clearTerminal()',
   'close-window': 'window.close()',
   about: 'settings.setAboutOpen(true)',
+  // B7: Help ▸ Check for Updates…, the user's check (src/stores/updateStore.js).
+  'check-for-updates': 'update.checkForUpdates()',
 };
 
 /**
- * Run `fn` with every action of the three stores, and the window's close,
+ * Run `fn` with every action of the four stores, and the window's close,
  * swapped for one that only writes its call down, so that whatever a menu
  * item runs — the action it should, or any other — is on the list. The
  * stores get their own state back afterwards, whether or not `fn` threw.
  */
 function recordingActions(fn) {
   const calls = [];
-  const stores = { settings: useSettingsStore, terminal: useTerminalStore, editor: useEditorStore };
+  const stores = { settings: useSettingsStore, terminal: useTerminalStore, editor: useEditorStore, update: useUpdateStore };
   const saved = Object.fromEntries(Object.entries(stores).map(([name, store]) => [name, store.getState()]));
   const savedClose = windowControls.close;
   try {

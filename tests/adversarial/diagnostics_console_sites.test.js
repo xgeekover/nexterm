@@ -195,6 +195,12 @@ const SITES = [
   ["src/hooks/useUnsavedGuard.js", "console.warn", "'[unsaved] could not stop listening:'", 2, 'fixed'],
   ["src/hooks/useUnsavedGuard.js", "console.error", "'[unsaved] cannot answer a close request:'", 1, 'fixed'],
   ["src/hooks/useUnsavedGuard.js", "console.error", "'[unsaved] cannot answer a quit request:'", 1, 'fixed'],
+  // In-app updates (B7): src/stores/updateStore.js.
+  ["src/stores/updateStore.js", "console.warn", "'[updates] could not read the update status:'", 1, 'fixed'],
+  ["src/stores/updateStore.js", "console.warn", "'[updates] no opener to show the download page with:'", 1, 'fixed'],
+  ["src/stores/updateStore.js", "console.warn", "'[updates] could not follow the download progress:'", 1, 'fixed'],
+  ["src/stores/updateStore.js", "console.warn", "'[updates] the update was not installed:'", 1, 'fixed'],
+  ["src/stores/updateStore.js", "console.warn", "'[updates] could not check for unsaved changes before the restart:'", 1, 'fixed'],
   ["src/lib/agentMessageMarks.js", "console.warn", "'[Terminal] could not draw a message mark:'", 1, 'fixed'],
   ["src/lib/agentMessageMarks.js", "console.warn", "'[Terminal] could not look for sent messages:'", 1, 'fixed'],
   ["src/lib/controlBridge.js", "console.error", "'[control] cannot answer control requests:'", 1, 'fixed'],

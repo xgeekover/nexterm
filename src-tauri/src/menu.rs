@@ -19,7 +19,10 @@
 //! items that would otherwise live there (Settings…, Quit) into the File
 //! menu instead, VS-Code-style. About NexTerm is the app's own item, not
 //! muda's native panel: it sits in the app menu on macOS and in Help on
-//! every platform, and both run the in-app About window. The custom ids are
+//! every platform, and both run the in-app About window. Help also holds
+//! Check for Updates…, the same check the palette and the About window run
+//! (src/stores/updateStore.js); it is in Help only, on every platform, and
+//! like About it has no shortcut. The custom ids are
 //! the same on every platform apart from `close-window`, which only macOS
 //! needs, and `about`, which macOS lists twice (see
 //! `every_custom_id_is_unique_and_matches_the_frontend_contract`), so the
@@ -78,8 +81,9 @@ fn custom(id: &'static str, label: &'static str, accelerator: &str) -> Item {
 }
 
 /// An app item with no shortcut on any platform: it is reached from the menu,
-/// the command palette or the status bar, never from a key. About NexTerm is
-/// one (it has no binding in `src/lib/keybindings.js` either).
+/// the command palette or the status bar, never from a key. About NexTerm and
+/// Check for Updates… are the two (neither has a binding in
+/// `src/lib/keybindings.js` either).
 fn menu_only(id: &'static str, label: &'static str) -> Item {
     Item::Custom { id, label, accelerator: None }
 }
@@ -260,7 +264,16 @@ pub fn spec() -> Vec<Submenu> {
     // Last on every platform, as Help is in macOS apps. Off macOS this is
     // the in-app ☰ menu's Help (MENU_SPEC in src/lib/menuActions.js), kept
     // here for parity although main.rs installs this menu on macOS only.
-    submenus.push(Submenu { title: "Help", items: vec![menu_only("about", "About NexTerm")] });
+    // Check for Updates… is the user's check (runMenuAction in
+    // src/lib/menuActions.js): told in a toast either way, and nothing is
+    // downloaded or restarted by asking. Help only — not the macOS app menu.
+    submenus.push(Submenu {
+        title: "Help",
+        items: vec![
+            menu_only("about", "About NexTerm"),
+            menu_only("check-for-updates", "Check for Updates…"),
+        ],
+    });
 
     submenus
 }
@@ -355,6 +368,13 @@ mod tests {
         Item::Custom { id: "about", label: "About NexTerm", accelerator: None }
     }
 
+    /// Check for Updates… as the webview must receive it, spelled out the
+    /// same way: the user's check, with no shortcut, and the label ends in
+    /// one U+2026, as the palette's row does.
+    fn check_for_updates_item() -> Item {
+        Item::Custom { id: "check-for-updates", label: "Check for Updates\u{2026}", accelerator: None }
+    }
+
     #[test]
     fn menu_bar_has_the_expected_submenus_in_order() {
         let titles: Vec<&str> = spec().iter().map(|s| s.title).collect();
@@ -366,10 +386,25 @@ mod tests {
     }
 
     #[test]
-    fn help_is_the_last_menu_and_holds_only_about_nexterm() {
+    fn help_is_the_last_menu_and_holds_about_nexterm_then_check_for_updates() {
         let help = spec().pop().expect("a menu bar");
         assert_eq!(help.title, "Help");
-        assert_eq!(help.items, vec![about_item()]);
+        assert_eq!(help.items, vec![about_item(), check_for_updates_item()]);
+    }
+
+    /// Check for Updates… is a Help item on every platform and nowhere else:
+    /// not in the macOS app menu beside About, where it would be the one other
+    /// id the webview gets from two places.
+    #[test]
+    fn check_for_updates_is_listed_once_and_only_in_help() {
+        let holders: Vec<&str> = spec()
+            .iter()
+            .filter(|s| s.items.contains(&check_for_updates_item()))
+            .map(|s| s.title)
+            .collect();
+        assert_eq!(holders, ["Help"], "Check for Updates\u{2026} is a Help item only");
+        let n = custom_ids().iter().filter(|id| **id == "check-for-updates").count();
+        assert_eq!(n, 1, "check-for-updates is listed exactly once");
     }
 
     #[cfg(target_os = "macos")]
@@ -441,7 +476,7 @@ mod tests {
             "toggle-sidebar", "toggle-panel", "toggle-secondary",
             "zoom-in", "zoom-out", "zoom-reset",
             "split-right", "split-down", "close-pane", "toggle-pane-zoom", "find-in-terminal",
-            "command-history", "clear-terminal", "close-window", "about",
+            "command-history", "clear-terminal", "close-window", "about", "check-for-updates",
         ];
         // Off macOS the window is closed from the app's own title bar, and
         // Quit lives in the File menu as a predefined item.
@@ -452,7 +487,7 @@ mod tests {
             "toggle-sidebar", "toggle-panel", "toggle-secondary",
             "zoom-in", "zoom-out", "zoom-reset",
             "split-right", "split-down", "close-pane", "toggle-pane-zoom", "find-in-terminal",
-            "command-history", "clear-terminal", "about",
+            "command-history", "clear-terminal", "about", "check-for-updates",
         ];
         for e in expected {
             assert!(ids.contains(&e), "missing menu item id: {e}");
@@ -487,11 +522,13 @@ mod tests {
         // provides the shortcut, where xterm can win it back when a terminal
         // has focus. See `terminal_safe`.
         //
-        // `about` is menu-only everywhere for another reason: About NexTerm
-        // has no shortcut at all (see `menu_only`).
+        // `about` and `check-for-updates` are menu-only everywhere for
+        // another reason: About NexTerm and Check for Updates… have no
+        // shortcut at all (see `menu_only`).
         #[cfg(not(target_os = "macos"))]
         let without_accelerator: &[&str] = &[
             "about",
+            "check-for-updates",
             "save",
             "command-palette",
             "quick-open",
@@ -509,7 +546,7 @@ mod tests {
             "clear-terminal",
         ];
         #[cfg(target_os = "macos")]
-        let without_accelerator: &[&str] = &["about"];
+        let without_accelerator: &[&str] = &["about", "check-for-updates"];
 
         for sub in spec() {
             for item in sub.items {

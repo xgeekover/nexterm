@@ -91,12 +91,16 @@ describe('Application menu: keyboard and pointer', () => {
     assert.deepEqual(reached, expected);
   });
 
-  test('APPM-09: the keyboard reaches Help > About NexTerm, the last menu, with no shortcut', () => {
+  test('APPM-09: Help, the last menu, holds About NexTerm then Check for Updates…, neither with a shortcut, and the keyboard reaches About', () => {
     const help = MENU_BAR[MENU_BAR.length - 1];
     assert.equal(help.title, 'Help');
     assert.deepEqual(
       help.items.map((i) => [i.id, i.label, i.key, i.shortcut]),
-      [['about', 'About NexTerm', null, '']]
+      [
+        ['about', 'About NexTerm', null, ''],
+        // B7 (T-20261219-224308-9456, P5): one U+2026, as the palette's row.
+        ['check-for-updates', 'Check for Updates…', null, ''],
+      ]
     );
     // Down past File, View and Terminal, or Up once, wrapping to the last title.
     const down = [...Array(MENU_BAR.length - 1).fill('ArrowDown'), 'ArrowRight', 'Enter'];
@@ -104,5 +108,17 @@ describe('Application menu: keyboard and pointer', () => {
     assert.equal(viaDown.run, 'about');
     assert.deepEqual(viaDown.state, CLOSED);
     assert.equal(press(MENU_BAR, openMenu(), ['ArrowUp', 'ArrowRight', 'Enter']).run, 'about');
+  });
+
+  test('APPM-10: the keyboard reaches Help > Check for Updates…, one Down below About or one Up from it, and running it closes the menu', () => {
+    // Up once wraps to Help, Right opens it on About.
+    const below = press(MENU_BAR, openMenu(), ['ArrowUp', 'ArrowRight', 'ArrowDown', 'Enter']);
+    assert.equal(below.run, 'check-for-updates');
+    assert.deepEqual(below.state, CLOSED);
+    // Up from the first item wraps to the last: Check for Updates… ends Help.
+    const wrapped = press(MENU_BAR, openMenu(), ['ArrowUp', 'ArrowRight', 'ArrowUp', 'Enter']);
+    assert.equal(wrapped.run, 'check-for-updates');
+    // And Down past it wraps back to About, so Help holds nothing after it.
+    assert.equal(press(MENU_BAR, openMenu(), ['ArrowUp', 'ArrowRight', 'ArrowDown', 'ArrowDown', 'Enter']).run, 'about');
   });
 });

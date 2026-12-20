@@ -2,7 +2,7 @@
  * The control API wired into the running page (stage 7): the dispatcher
  * (src/lib/controlDispatcher.js) listening for the backend's
  * `control-request`, with the terminal registry's real pieces, and the
- * backend kept told what Settings ▸ Terminal ▸ Control allows.
+ * backend kept told what Settings ▸ Automation ▸ Control allows.
  *
  * Apart from the dispatcher because this is the one piece that imports the
  * terminal registry, and with it xterm: the suites drive the dispatcher with

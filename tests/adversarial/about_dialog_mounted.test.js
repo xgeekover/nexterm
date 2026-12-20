@@ -51,7 +51,19 @@ const STAND_INS = {
   editorStore: `
     import { create } from 'zustand';
     export const useEditorStore = create(() => ({ getActiveTab: () => null, focusEditor: () => {} }));`,
-  ipc: `export const isTauri = () => false;`,
+  // The update commands the real update store (src/stores/updateStore.js)
+  // calls from the About window's Check for Updates, recorded: a configured
+  // NSIS build with nothing newer.
+  ipc: `
+    export const isTauri = () => false;
+    export const updateCalls = [];
+    const status = (state) => ({ kind: 'nsis', in_app: true, configured: true, target: 'windows-x86_64-nsis', state, version: null });
+    export const updateStatus = async () => { updateCalls.push('update_status'); return status('idle'); };
+    export const updateCheck = async () => { updateCalls.push('update_check'); return status('idle'); };
+    export const updateDownload = async () => { updateCalls.push('update_download'); throw new Error('no-update'); };
+    export const updateErrorCode = (e) => String(e?.message ?? e).split(':', 1)[0];
+    export const listen = async () => () => {};
+    export const UPDATE_PROGRESS_EVENT = 'update-download-progress';`,
   workbenchCommands: `
     const none = () => {};
     export const closeActive = none;
@@ -82,6 +94,9 @@ function loadDialog() {
         "export { useSettingsStore } from '../../stores/settingsStore.js';",
         "export { modalHeld } from '../../lib/modalLock.js';",
         "export { __setBuildInfo } from '../../lib/buildInfo.js';",
+        "export { useUpdateStore } from '../../stores/updateStore.js';",
+        "export { useToastStore } from '../../stores/toastStore.js';",
+        "export { updateCalls } from '../../lib/ipc.js';",
       ].join('\n'),
       resolveDir: COMMON_DIR,
       sourcefile: 'about-dialog-under-test.js',
@@ -116,6 +131,9 @@ async function fresh() {
   ui = await loadDialog();
   ui.useSettingsStore.setState(ui.useSettingsStore.getInitialState(), true);
   ui.__setBuildInfo({ version: '0.40.0', updated: '2026-12-10', updatedSource: 'commit' });
+  ui.useUpdateStore.setState(ui.useUpdateStore.getInitialState(), true);
+  ui.useToastStore.setState({ toasts: [] });
+  ui.updateCalls.length = 0;
 }
 
 /** The terminal as the app draws it: what had the keyboard before About opened. */
@@ -140,6 +158,7 @@ const dialog = (p) => p.document.querySelector('[data-about-dialog]');
 const isOpen = (p) => dialog(p) !== null;
 const closeButton = (p) => p.document.querySelector('[data-about-dialog] [aria-label="Close"]');
 const field = (p, name) => p.document.querySelector(`[data-about-field="${name}"]`)?.textContent ?? null;
+const checkButton = (p) => p.document.querySelector('[data-about-dialog] [data-about-check-updates]');
 
 /**
  * What has the keyboard, by name: one of `named`, 'close', 'page' for
@@ -301,9 +320,14 @@ describe('About, mounted: the keyboard', () => {
       terminal.focus();
       await openAbout(p);
       const heard = listenersBehind(p, terminal);
+      // B7 (P4): Check for Updates is the second stop, after Close.
       const tab = p.keydown('Tab');
       assert.equal(tab.defaultPrevented, true, 'Tab left the dialog');
-      assert.equal(focusIs(p, { terminal }), 'close');
+      assert.equal(focusIs(p, { terminal, check: checkButton(p) }), 'check', 'Tab goes from Close to Check for Updates');
+      assert.equal(p.keydown('Tab').defaultPrevented, true, 'Tab left the dialog from Check for Updates');
+      assert.equal(focusIs(p, { terminal }), 'close', 'and round to Close');
+      p.keydown('Tab', { shiftKey: true });
+      assert.equal(focusIs(p, { terminal, check: checkButton(p) }), 'check', 'Shift+Tab from Close wraps to Check for Updates');
       p.keydown('Tab', { shiftKey: true });
       assert.equal(focusIs(p, { terminal }), 'close');
       // A pane made active behind it takes the keyboard: the dialog takes it back.
@@ -311,6 +335,53 @@ describe('About, mounted: the keyboard', () => {
       p.settled(() => dispatch(p.window, terminal, { type: 'focusin', relatedTarget: null }));
       assert.equal(focusIs(p, { terminal }), 'close', 'the terminal behind kept the keyboard');
       assert.deepEqual(heard.filter((e) => e.startsWith('terminal')), [], 'a key reached the terminal');
+    });
+  });
+});
+
+describe('About, mounted: where an update is, and Check for Updates (B7, P4; AC7)', () => {
+  beforeEach(fresh);
+
+  test('AB-40: the status line says each state of the update store, as a polite live region', async () => {
+    await onPage(async (p) => {
+      await openAbout(p);
+      const line = p.document.querySelector('[data-about-field="update"]');
+      assert.equal(line?.getAttribute('role'), 'status');
+      assert.equal(line?.getAttribute('aria-live'), 'polite');
+      assert.equal(field(p, 'update'), 'Not checked yet');
+      const cases = [
+        [{ state: 'idle', checked: true }, 'NexTerm is up to date'],
+        [{ state: 'checking' }, 'Checking for updates…'],
+        [{ state: 'available', version: '2.0.0' }, 'NexTerm 2.0.0 is available'],
+        [{ state: 'manual', version: '2.0.0' }, 'NexTerm 2.0.0 is available from its download page'],
+        [{ state: 'downloading', progress: { downloaded: 40, total: 100, percent: 40 } }, 'Downloading… 40%'],
+        [{ state: 'ready', version: '2.0.0' }, 'Restart to finish updating'],
+        [{ state: 'error', error: 'check-failed' }, 'Could not check for updates (check-failed)'],
+        [{ state: 'not-configured', status: { configured: false } }, 'This build cannot check for updates: it was made without an update key'],
+        [{ state: 'not-configured', status: { configured: true, target: null } }, 'NexTerm publishes no updates for this system'],
+      ];
+      for (const [state, words] of cases) {
+        p.settled(() => ui.useUpdateStore.setState(state));
+        assert.equal(field(p, 'update'), words, JSON.stringify(state));
+      }
+      assert.equal(checkButton(p)?.textContent, 'Check for Updates');
+      assert.equal(checkButton(p)?.hasAttribute('disabled'), false, 'never disabled: a disabled button drops the keyboard to the page');
+    });
+  });
+
+  test('AB-41: Check for Updates runs the user\'s check once, answers in the line and a toast, and keeps the keyboard in the dialog', async () => {
+    await onPage(async (p) => {
+      const { terminal } = workspace(p);
+      terminal.focus();
+      await openAbout(p);
+      checkButton(p).focus();
+      p.click(checkButton(p));
+      await letItRun();
+      assert.deepEqual(ui.updateCalls, ['update_status', 'update_check'], 'not one check');
+      assert.equal(field(p, 'update'), 'NexTerm is up to date');
+      assert.deepEqual(ui.useToastStore.getState().toasts.map((t) => t.text), ['NexTerm is up to date']);
+      assert.equal(focusIs(p, { terminal, check: checkButton(p) }), 'check', 'the keyboard left the dialog');
+      assert.equal(isOpen(p), true, 'the check closed About');
     });
   });
 });

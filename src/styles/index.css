@@ -409,8 +409,9 @@ code, kbd, pre, .font-mono {
   transition: background-color 150ms ease-out, outline-color 150ms ease-out;
 }
 /* Toasts (ToastHost.jsx): opacity only, never a transform, so a toast
-   appears and goes where it stands and nothing slides. An error fades in and
-   stays; a confirmation also fades out over the last 150ms of its TOAST_MS
+   appears and goes where it stands and nothing slides. An error, and a toast
+   with an action (no timer, toastStore.js), fades in and stays; any other
+   confirmation also fades out over the last 150ms of its TOAST_MS
    (3000ms, toastStore.js), just before the store takes it away. The fade-out
    comes last in the list and fills forwards only, so while it waits the
    fade-in is what shows. Both are finite, so the two reduced-motion switches

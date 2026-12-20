@@ -196,6 +196,7 @@ export const CONSOLE_HEADS = Object.freeze([
   '[settings] ',
   '[system] ',
   '[unsaved] ',
+  '[updates] ',
   'Error executing palette item:',
 ]);
 /**
