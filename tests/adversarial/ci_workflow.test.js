@@ -32,6 +32,11 @@
  *   step, after the README copy and before Compress-Archive, copies the
  *   folder recursively into `$name/docs/guide`, with no SilentlyContinue, so
  *   a missing folder fails the build instead of shipping dead links.
+ * - CW-30: the test job's two cargo test steps, "Cargo test" in src-tauri
+ *   and "CLI test" in src-tauri/cli, run `cargo test --locked`, and no
+ *   cargo test in the workflow runs without it (T-20261219-224308-3eaa,
+ *   AC10). Unlocked, cargo rewrites a Cargo.lock that no longer matches
+ *   Cargo.toml on the runner, and CI tests versions nobody committed.
  * - CW-90..: the checks themselves, run on the real file with one regression
  *   put in, in memory. Each must report it, so a reader that finds nothing
  *   cannot pass everything.
@@ -525,6 +530,53 @@ function portableZipProblems(workflow) {
   return problems;
 }
 
+/** The test job's two cargo test steps: name, folder (CW-30). */
+const CARGO_TEST_STEPS = [
+  ['Cargo test', 'src-tauri'],
+  ['CLI test', 'src-tauri/cli'],
+];
+
+/**
+ * Whether a `cargo test` command line gives cargo `--locked`: before a bare
+ * ` -- `, after which every word goes to the test binary, not to cargo.
+ */
+function cargoTestIsLocked(run) {
+  const cargoArgs = run.split(/\s--(?:\s|$)/)[0];
+  return /\s--locked\b/.test(cargoArgs);
+}
+
+/**
+ * The test job's cargo test steps run `--locked`, as clippy does (CW-30,
+ * T-20261219-224308-3eaa AC10): without it a Cargo.lock that no longer
+ * matches Cargo.toml is quietly rewritten on the runner, and CI tests other
+ * versions than the ones committed.
+ */
+function cargoTestProblems(workflow) {
+  const lines = jobsOf(workflow).get('test');
+  if (!lines) return ['no test job under jobs:'];
+  const problems = [];
+  const steps = stepsOf(lines);
+  for (const [name, dir] of CARGO_TEST_STEPS) {
+    const found = steps.filter((s) => stepField(s, 'name') === name);
+    if (found.length !== 1) {
+      problems.push(`test: ${found.length} steps named "${name}", expected 1`);
+      continue;
+    }
+    const where = stepField(found[0], 'working-directory') ?? '.';
+    if (where !== dir) problems.push(`test: "${name}" runs in ${where}, not in ${dir}`);
+    const run = runOf(found[0]) ?? '';
+    if (!/\bcargo test\b/.test(run)) problems.push(`test: "${name}" does not run cargo test (${JSON.stringify(run)})`);
+    else if (!cargoTestIsLocked(run)) problems.push(`test: "${name}" runs cargo test without --locked (${JSON.stringify(run)})`);
+  }
+  // Any cargo test anywhere in the workflow is locked.
+  linesOf(workflow).forEach((line, i) => {
+    if (!isComment(line) && /\bcargo test\b/.test(line) && !cargoTestIsLocked(line)) {
+      problems.push(`${WORKFLOW}:${i + 1} runs cargo test without --locked`);
+    }
+  });
+  return problems;
+}
+
 // ---------------------------------------------------------------------------
 
 const workflow = () => read(WORKFLOW);
@@ -710,6 +762,20 @@ describe('CI workflow: Node from .nvmrc, the pinned clippy job, the smoke check,
     assert.ok(existsSync(new URL('docs/guide/', ROOT)), 'docs/guide is there to copy');
   });
 
+  test('CW-30: the test job runs cargo test --locked, in src-tauri ("Cargo test") and in src-tauri/cli ("CLI test"), and no cargo test in the workflow runs unlocked', () => {
+    const text = workflow();
+    const runs = stepsOf(jobsOf(text).get('test')).filter((s) => /\bcargo test\b/.test(runOf(s) ?? ''));
+    assert.deepEqual(
+      runs.map((s) => [stepField(s, 'name'), stepField(s, 'working-directory'), runOf(s)]),
+      [
+        ['Cargo test', 'src-tauri', 'cargo test --locked'],
+        ['CLI test', 'src-tauri/cli', 'cargo test --locked'],
+      ]
+    );
+    const problems = cargoTestProblems(text);
+    assert.deepEqual(problems, [], showProblems(problems));
+  });
+
   // The checks against the real file with one regression each (AC3 and its kin).
 
   test('CW-90: a setup-node step back on node-version: 20 is caught', () => {
@@ -829,5 +895,23 @@ describe('CI workflow: Node from .nvmrc, the pinned clippy job, the smoke check,
     const notMac = "continue-on-error: ${{ matrix.platform != 'macos-latest' }}";
     problems = smokeProblems(mutate(text, '    needs: test\n', `    needs: test\n    ${notMac}\n`));
     assert.ok(problems.some((p) => p.startsWith("build: job-level continue-on-error (${{ matrix.platform != 'macos-latest' }})")), showProblems(problems));
+  });
+
+  test('CW-98: the Cargo test or the CLI test step back on a plain cargo test, or --locked handed to the test binary after --, is caught (AC10)', () => {
+    const text = workflow();
+    for (const [name, dir] of CARGO_TEST_STEPS) {
+      const step = `- name: ${name}\n        working-directory: ${dir}\n        run: cargo test`;
+      const problems = cargoTestProblems(mutate(text, `${step} --locked\n`, `${step}\n`));
+      // That step, and no other, is named; the line check sees it too.
+      assert.deepEqual(
+        problems.filter((p) => p.startsWith('test: ')),
+        [`test: "${name}" runs cargo test without --locked ("cargo test")`],
+        `${name}: ${showProblems(problems)}`
+      );
+      assert.equal(problems.filter((p) => /^\.github\/workflows\/build\.yml:\d+ runs cargo test without --locked$/.test(p)).length, 1, `${name}: ${showProblems(problems)}`);
+    }
+    const cli = '- name: CLI test\n        working-directory: src-tauri/cli\n        run: cargo test --locked\n';
+    const problems = cargoTestProblems(mutate(text, cli, cli.replace('cargo test --locked', 'cargo test -- --locked')));
+    assert.ok(problems.includes('test: "CLI test" runs cargo test without --locked ("cargo test -- --locked")'), showProblems(problems));
   });
 });

@@ -104,6 +104,11 @@ it timed out, 7 when the terminal is blocked on a person, and 8 when the
 terminal exited or was closed before it was idle (see *Waiting for another
 terminal* below).
 
+**What stays the same.** From NexTerm 1.0 on, the commands, flags, exit
+codes and `--json` fields on this page, and the control API under them,
+keep working in every 1.x release; the text `nexterm-cli` prints for people
+may change. See [Compatibility: what stays the same in 1.x](compatibility.md#compatibility-what-stays-the-same-in-1x).
+
 `nexterm-cli guide` is a short guide for agents and scripts: which command
 to use when (`notify` when the user is needed, `set-status` and
 `set-progress` while the agent works, `set-title` once per task,

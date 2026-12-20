@@ -2094,6 +2094,103 @@ the task lists one control per check). What needs a person is
 [docs/guide/settings-and-themes.md](docs/guide/settings-and-themes.md) H37
 and [WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) V88.
 
+### Flaky tests before 1.0 (T-20261219-224308-3eaa)
+
+Every test failure on record that was not a defect in the code under test,
+what was done about each, and what is still open. The rule is the one in
+[Backend and test stability](#backend-and-test-stability-t-20261207-212239-9704):
+a test waits for the event it is about and does not bet on how fast the
+machine is. No test was removed, skipped or given a longer timeout.
+
+| Test | Where it failed | Status |
+| --- | --- | --- |
+| `pty::manager::canonical_limit_tests::raw_mode_takes_far_more_than_the_canonical_limit` | CI run 42358264744 (main, macOS, 2026-11-07) | Fixed in this task |
+| `pty::output_batch::tests::a_steady_stream_goes_out_a_window_at_a_time` | CI run 42480217336 (main, macOS, 2026-11-08) | Fixed in this task |
+| `pty::manager::canonical_limit_tests::resource_usage_lists_the_processes_once_a_call` | CI run 48305840245 (PR, macOS, 2026-12-09) | Fixed before this task (010e076) |
+| SIGTRAP inside `pty::locale` | a local macOS run (2026-11-22), no CI run | Mitigated by `LOCALE_PROBE` (bfc924e); root cause unproven |
+| The scrollback lock tests (`scrollback::tests`) | none | Inspected in this task, no race found |
+
+- **`raw_mode_takes_far_more_than_the_canonical_limit`** failed with
+  `left: 4098, right: 4097`. The probe slept 150 ms, sent Ctrl-D and took
+  `cat`'s file size as soon as it passed `n`. In raw mode Ctrl-D is data
+  that `cat` writes, so the size was `n + 1` or `n + 2` depending on timing.
+  - Now `Probe::deliver` measures once the input is known to have ended. In
+    raw mode it waits until `cat` has written the Ctrl-D and counts only the
+    bytes before it. In canonical mode it sends Ctrl-U, then Ctrl-D, and
+    waits for `cat` to exit. The 300 ms sleep after `stty` became a wait for
+    `cat`'s file, which appears once `stty` has returned. Every assertion
+    keeps its meaning.
+  - `cargo test --locked canonical_limit_tests` passed 20 runs in a row on
+    macOS.
+  - The canonical path (Ctrl-U, Ctrl-D, wait for the exit) was run on macOS
+    only. On Linux it is reasoned from the kernel's line discipline, not
+    run. The first real Linux run is CI after the push: watch
+    `canonical_limit_tests` there.
+- **`a_steady_stream_goes_out_a_window_at_a_time`** failed with "no batch
+  held far past its window: 85.048042ms" against a 60 ms bound. It ran a
+  flood through `run_emitter` and timed the gaps between batches with the
+  real clock.
+  - Now it drives `Batcher` with the test's own `Instant`s, a read every
+    0.2 ms for 120 ms. Every batch leaves at most a window after the first
+    of it was held, at least one batch leaves per window of the flood, and
+    nothing is lost, sent twice or reordered.
+  - A new test, `a_steady_stream_through_the_emitter_arrives_whole_and_in_order`,
+    keeps `run_emitter` and its thread in the loop with order checks only,
+    under a hang guard. No assertion of either test compares a measured
+    duration with a fixed bound.
+  - `cargo test --locked output_batch` passed 20 runs in a row.
+- **`resource_usage_lists_the_processes_once_a_call`** read
+  `memory_bytes: 0` for its session on a macOS runner. It measured `cat`
+  just after its exec, before `cat` had pages of its own. Since 010e076
+  (T-20261207-212239-e15b) it writes a line and waits until `cat` has
+  written it back, under a 20 s hang guard, before it measures.
+- **SIGTRAP inside `pty::locale`** is described under *A known flake* in
+  [Backend and test stability](#backend-and-test-stability-t-20261207-212239-9704).
+  `locale_exists` holds `LOCALE_PROBE` around `newlocale` and `freelocale`
+  (bfc924e). The root cause is still unproven.
+  - Inspected again in this task: `locale_exists` is the only place in
+    src-tauri that calls `newlocale` or `freelocale`, and `lang_for` and
+    every test probe through it, so no two probes in this process overlap.
+    `a_probe_waits_while_another_one_holds_the_c_library` checks a lower
+    bound and a hang guard only. No race is left in this crate's code.
+  - What the lock cannot cover is unchanged: code outside this crate that
+    calls the C library's locale functions on its own thread.
+- **The scrollback lock tests** were inspected, and no race was found. These
+  are `a_nexterm_refused_the_folder_at_first_use_is_refused_until_it_ends`,
+  `the_first_nexterm_to_use_the_folder_keeps_it_for_good`,
+  `a_lock_file_that_is_a_link_refuses_the_folder_for_good` and
+  `a_logged_line_is_kept_for_copy_diagnostics_and_still_counted`, with the
+  process-wide `CLAIMS` and `LOGGED`. Nothing was changed. The reasons:
+  - `CLAIMS` and `LOGGED` are keyed by the app data folder. Each test makes
+    its own (`Scratch::new` with a tag of its own, 21 tags, all different,
+    and the process id), and only scrollback.rs's own tests reach the two
+    lists. A test reads, counts and releases only its own folder's entry.
+  - The three locks are always taken in one order: `LOCK`, then `CLAIMS`,
+    then `LOGGED`. `claim` logs while it holds `CLAIMS`, and the tests'
+    `release` takes `CLAIMS` and `LOGGED` one after the other, never one
+    inside the other. So they cannot deadlock.
+  - A child that another test forks (the pty tests) holds a copy of the
+    lock file's descriptor until it execs. A copy can only keep a lock
+    longer, so it cannot fail a check that a lock is held
+    (`the_first_nexterm…`) or that one was never taken (the link test). The
+    one check that a lock is free (`a_nexterm_refused…`) comes after
+    `other.unlock()`, which ends the lock for every copy at once. That was
+    the race this test did have under the whole crate's load, fixed in
+    e7de3c9.
+  - `a_logged_line_is_kept_for_copy_diagnostics_and_still_counted` finds
+    its entry in the app's diagnostics ring, which other tests write to and
+    which keeps 200 entries. The entry would be pushed out only if 200
+    entries from other tests landed between two adjacent statements of the
+    test. That is not treated as a race, and no run has failed on it.
+  - Runs support the reading but do not prove it:
+    `cargo test --locked -- scrollback pty::locale` passed 10 times (46 of
+    46 each), and `cargo test --locked -- scrollback pty::manager` passed 3
+    times (84 of 84 each) with the pty tests forking alongside.
+- **Not a test failure: a macOS runner-capacity cancel.** A macOS job
+  cancelled about 15 minutes in, with an empty runner name and no step run,
+  never got a runner: GitHub's macOS queue had no capacity. Rerun the job.
+  It says nothing about the code.
+
 ## Adding a test
 
 Write the test first and **watch it fail**. A test added after the fix, that
@@ -2522,6 +2619,12 @@ would also stop the suites after it.
   change the clippy job's and the build job's `toolchain:`, README.md and this
   file in the same change.
 
+**`cargo test --locked`.** The test job's *Cargo test* (src-tauri) and *CLI
+test* (src-tauri/cli) steps run `cargo test --locked`, as the clippy job runs
+clippy. A Cargo.lock that no longer matches its Cargo.toml fails the step
+instead of being rewritten on the runner, so CI tests the versions that are
+committed. A change to a Cargo.toml has to come with its Cargo.lock.
+
 **The smoke check** starts the app the build job has just built, on all three
 platforms, after the bundle checks and before the installers are collected:
 `node tests/smoke/smoke.js --app <app> --out "$RUNNER_TEMP/smoke" --tools
@@ -2612,19 +2715,23 @@ platform; when any clippy platform stops blocking (`continue-on-error` on the
 job or a step, or a `report_only` matrix key); when the clippy
 pin, the build job's pin and the version README.md and this file name differ;
 when an action is not pinned to a commit SHA; or when the release stops
-needing clippy or running on tags only. For the smoke check (CW-20 to CW-24)
+needing clippy or running on tags only. It fails when the test job's *Cargo
+test* or *CLI test* step runs `cargo test` without `--locked`, or any
+`cargo test` in the workflow does (CW-30). For the smoke check (CW-20 to CW-24)
 it fails when a build platform has no smoke step or one outside *Build
 bundles* … *Collect installers*; when the step of any platform, or the build
 job, gets `continue-on-error`; when Linux's runs without
 `xvfb-run -a` or without xvfb installed; when the output is not uploaded as
 `smoke-<platform>` with `if: always()`; or when any artifact but the build's
 bundles matches the release's `nexterm-*`, or the release downloads without a
-pattern. CW-90 to CW-97 run each check on the real file with one such
+pattern. CW-90 to CW-98 run each check on the real file with one such
 regression put in, in memory, so a reader that finds nothing cannot pass
 everything. One of them is AC3's rename of the smoke artifact to
 `nexterm-smoke-…`; CW-94 and CW-97 put `continue-on-error` back on each
 clippy step, the clippy job (also through the old Windows `report_only`
-switch), each platform's smoke step and the build job. CW-25 fails when the
+switch), each platform's smoke step and the build job. CW-98 puts each
+cargo test step back on a plain `cargo test`, and moves `--locked` after
+`--`, where it goes to the test binary instead of to cargo. CW-25 fails when the
 Windows portable zip's packaging step does not copy docs/guide, the pages
 README's stubs link to, recursively into `$name/docs/guide` right after the
 README copy and before Compress-Archive, or copies it with

@@ -68,6 +68,7 @@ that layout the next time you open it.
   - [Project commands](docs/guide/project-commands.md#project-commands)
   - [Coding agents](docs/guide/coding-agents.md#coding-agents)
   - [Control NexTerm from a terminal](docs/guide/control-nexterm-from-a-terminal.md#control-nexterm-from-a-terminal)
+  - [Compatibility: what stays the same in 1.x](docs/guide/compatibility.md#compatibility-what-stays-the-same-in-1x)
   - [Safety nets](docs/guide/safety-nets.md#safety-nets)
   - [Settings and themes](docs/guide/settings-and-themes.md#settings-and-themes)
   - [Keyboard shortcuts](docs/guide/keyboard-shortcuts.md#keyboard-shortcuts)
@@ -265,6 +266,10 @@ Where to find what NexTerm has for OpenCode and Claude Code, and how to send a f
 ### Control NexTerm from a terminal
 
 Let programs in a terminal notify you, set its status, title or progress, and read or wait for other terminals. See [Control NexTerm from a terminal](docs/guide/control-nexterm-from-a-terminal.md).
+
+### Compatibility: what stays the same in 1.x
+
+What a script, a hook or another program can rely on from NexTerm 1.0 on (`nexterm-cli`, the control API, OSC 7501, your saved settings and `.nexterm/commands.json`), and what may still change. See [Compatibility: what stays the same in 1.x](docs/guide/compatibility.md).
 
 ### Safety nets
 

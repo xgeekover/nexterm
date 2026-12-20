@@ -111,9 +111,14 @@ jobs:
       # Runs first on purpose: it writes tests/fixtures/backend-tree.json from a
       # real directory tree on THIS platform, which the adversarial suite below
       # reads back and pushes through the real explorer code.
+      #
+      # `--locked` here and in the CLI step, as in the clippy job: a Cargo.lock
+      # that no longer matches its Cargo.toml fails the step instead of being
+      # rewritten on the runner, so the suites test the versions that are
+      # committed (tests/adversarial/ci_workflow.test.js, CW-30).
       - name: Cargo test
         working-directory: src-tauri
-        run: cargo test
+        run: cargo test --locked
 
       # nexterm-cli is its own crate, outside the app's workspace, so the step
       # above never reaches it. Its suite checks the socket's and the pipe's
@@ -125,7 +130,7 @@ jobs:
       # that ships.
       - name: CLI test
         working-directory: src-tauri/cli
-        run: cargo test
+        run: cargo test --locked
 
       - name: E2E tests
         run: node tests/e2e/runner.js
