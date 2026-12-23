@@ -121,6 +121,26 @@ export const RESTART_PHASE_TEXT = Object.freeze({
  */
 export const RESTART_NOT_READY_TEXT = 'The update has to be downloaded again before NexTerm can restart into it';
 
+/**
+ * Why Restart Now is off while `status` (the last `update_status` answer) is
+ * not ready (F-C3): the step that is under way, when one is, for then nothing
+ * has to be downloaded again; else RESTART_NOT_READY_TEXT. It follows that
+ * answer only, which can lag behind a check or download the page itself has
+ * just started.
+ */
+export function restartNotReadyText(status) {
+  switch (status?.state) {
+    case 'installing':
+      return 'The update is already being installed';
+    case 'downloading':
+      return 'The update is still downloading';
+    case 'checking':
+      return 'NexTerm is checking for updates';
+    default:
+      return RESTART_NOT_READY_TEXT;
+  }
+}
+
 /** Why a restart did not happen: what went wrong, and that nothing was closed. */
 export function restartErrorText(code, words) {
   const what = code === 'unsaved-check-failed' ? 'Could not check for unsaved changes' : words;

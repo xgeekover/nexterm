@@ -108,7 +108,8 @@ export function NotificationCenter() {
   // NexTerm's own update entry (src/stores/updateStore.js) first: it is about
   // NexTerm, not a terminal, and there is at most one. Its control does what
   // its toast offered (`actOnEntry`), and a 'ready' one has no ✕ and stays
-  // through Clear all until the restart (HUMAN DECISION Q2).
+  // through Clear all while the update is ready: until the restart (HUMAN
+  // DECISION Q2), or until the update is not downloaded any more.
   const updateEntry = useUpdateStore((s) => s.entry);
   const notifications = updateEntry ? [updateEntry, ...terminalNotes] : terminalNotes;
   const dismissTerminalNote = useTerminalStore((s) => s.dismissNotification);
@@ -451,8 +452,9 @@ export function NotificationList({ notifications, onGo, onDismiss }) {
  * NexTerm's own update entry (src/stores/updateStore.js): its title over what
  * to do, and its control named for what it does — Download and Install…, Open
  * Download Page, Restart Now…, Check Again or Try Again — as the toast that
- * came with it offered. A 'ready' entry (`keep`) has no ✕: it stays until the
- * restart.
+ * came with it offered. A 'ready' entry (`keep`) has no ✕: it stays while the
+ * update is ready, until the restart or until the update is not downloaded
+ * any more.
  */
 function UpdateEntry({ note, unread, muted, onGo, onDismiss }) {
   return (
