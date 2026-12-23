@@ -48,7 +48,11 @@
  *   `wait` asks for `list` are said to be today's values, and the unstable
  *   limits name both; the control API says that an earlier 1.x refuses a key
  *   a later 1.x adds; Saved settings says that a renamed key or a changed
- *   type needs a migration and names CC-08.
+ *   type needs a migration and names CC-08. And (T-20261223-114647-7593,
+ *   F-C5, F-C6): a request refused before its args' keys are checked gets
+ *   that refusal's code; the stable part has the format of
+ *   `wait --timeout` but not its longest value, which is among the unstable
+ *   limits and is args.rs's MAX_WAIT_TIMEOUT.
  * - CC-08: SETTINGS_DEFAULTS (settingsStore.js), imported: every key and the
  *   kind of its value (boolean, number, string, array, object) are the
  *   pinned 1.0 shape, SETTINGS_SHAPE. loadSettings reads a saved value only
@@ -654,6 +658,32 @@ describe('The 1.0 compatibility contract: docs/guide/compatibility.md against th
       api,
       /An earlier 1\.x refuses with `bad_request` a request key that a later 1\.x adds, and a key of a command's `args` too: neither is ignored/,
       'the control API section no longer says that an earlier 1.x refuses a key a later 1.x adds (F-A8)'
+    );
+    // F-C5: not every request reaches the check of its args' keys: one refused
+    // before it gets that refusal's own code.
+    assert.match(
+      api,
+      /A request refused before that check is reached gets that refusal's code instead, such as `unauthorized`, `rate_limited` or `disabled`\./,
+      'the control API section no longer says which code a request refused before the check of its args gets (F-C5)'
+    );
+    assert.equal(flat(page).includes('checked for every request'), false, 'the page says again that args keys are checked for every request (F-C5)');
+    // F-C6: the format of wait --timeout is promised, its longest value is
+    // not: that one is an unstable limit, and args.rs's.
+    assert.match(
+      flat(section(stable, '### nexterm-cli')),
+      /A `wait --timeout`\*\* is `90` \(seconds\), `30s`, `5m` or `1h`, and `0` for no limit \(`src-tauri\/cli\/src\/usage\.rs:\d+-\d+`\)\. The longest one it takes is today's value, not a promise \(see \*Not stable\*\)\./,
+      'the nexterm-cli section no longer has the format of wait --timeout with its longest value as today\'s, not a promise (F-C6)'
+    );
+    assert.doesNotMatch(stable, /\b24 ?h/, 'the stable part promises the longest wait --timeout (F-C6)');
+    const longest = one(unstable, /the longest `nexterm-cli wait --timeout`, today `(\d+)h` \(`src-tauri\/cli\/src\/args\.rs:\d+`\)/, 'the unstable limits: the longest wait --timeout and today\'s value (F-C6)')[1];
+    const seconds = one(disk(FILES.args), /pub const MAX_WAIT_TIMEOUT: Duration = Duration::from_secs\((\d+(?: \* \d+)*)\);/, 'args.rs: MAX_WAIT_TIMEOUT')[1]
+      .split(' * ')
+      .reduce((product, n) => product * Number(n), 1);
+    assert.equal(Number(longest) * 60 * 60, seconds, 'the longest wait --timeout on the page is not MAX_WAIT_TIMEOUT (F-C6)');
+    assert.match(
+      unstable,
+      /What stays is how NexTerm refuses a request over a limit: `rate_limited` or `too_large`\./,
+      'the unstable limits no longer say what stays: how NexTerm refuses a request over a limit (F-C6)'
     );
     // F-A7: a renamed key or a changed type loses saved values without a migration.
     assert.match(

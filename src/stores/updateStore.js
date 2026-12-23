@@ -54,13 +54,20 @@ import { useToastStore } from './toastStore.js';
  * warning, the status read again, and nothing was closed. `later()` is Later
  * and Escape: the update stays ready, and so do its entry in the
  * notification center and the status bar's 'Update ready'. No mode restarts
- * on its own: Install stops at 'ready'.
+ * on its own: Install stops at 'ready'. That entry, and the toast that
+ * offers the restart, last no longer than 'ready' does: a status that says
+ * otherwise (a refused install found nothing downloaded, say) takes both
+ * down, and an update that can still be downloaded is offered in the
+ * notification center again (`settleReady`). An error that took the entry's
+ * place before that stays, and the toast goes all the same.
  *
  * **Told once per version.** `updateActions` has no memory: in Check mode,
  * and for the kinds NexTerm does not update itself in Install mode too, every
  * 24 h check would tell of the same version again. A check of its own tells
  * of a version only when it is newer than the last one told
- * (`notifiedVersion`); a check the user asked for always answers.
+ * (`notifiedVersion`); a check the user asked for always answers. A ready
+ * update that is gone altogether is forgotten there too, so the check that
+ * finds it again tells of it.
  *
  * The automatic checks run while `startUpdates()` is on (App.jsx starts it
  * once, and stops it on unmount): one scheduler (`createUpdateScheduler`), its
@@ -274,6 +281,12 @@ export function setUpdateOpener(open) {
 let session = null;
 /** The check or download out now, so a second ask waits on it instead of asking again. */
 let inFlight = null;
+/**
+ * The id of the last 'Restart to finish updating' toast, still up or not;
+ * null before the first, and once a status said its update is ready no more
+ * (`settleReady`).
+ */
+let readyToast = null;
 
 const toast = (t) => useToastStore.getState().show(t);
 
@@ -321,6 +334,7 @@ export const useUpdateStore = create((set, get) => {
           : null,
       ...extra,
     });
+    settleReady(status);
   };
 
   /** `update_status`, taken in; null (and nothing changed) when it cannot be asked. */
@@ -337,11 +351,12 @@ export const useUpdateStore = create((set, get) => {
 
   /**
    * The notification center's entry; a 'ready' one is kept until the
-   * restart. The same entry posted again (the same id: the same version's
-   * offer after another check the user asked for, or its ready entry after
-   * Later or Cancel) keeps whether it was read and when it came, so the bell
-   * does not show it as new; another version or another step is new, and
-   * unread. An error is news each time it happens: always unread.
+   * restart, or until the update is ready no more (`settleReady`). The same
+   * entry posted again (the same id: the same version's offer after another
+   * check the user asked for, or its ready entry after Later or Cancel)
+   * keeps whether it was read and when it came, so the bell does not show it
+   * as new; another version or another step is new, and unread. An error is
+   * news each time it happens: always unread.
    */
   const post = (entry) => {
     const before = get().entry;
@@ -349,16 +364,21 @@ export const useUpdateStore = create((set, get) => {
     set({ entry: { ...entry, kind: 'update', read: same ? before.read === true : false, at: same ? before.at : Date.now() } });
   };
 
-  const notifyAvailable = (byUser) => {
-    const { status, notifiedVersion } = get();
-    const version = status?.version;
-    if (typeof version !== 'string' || !version) return;
-    if (!byUser && notifiedVersion !== null && compareVersions(version, notifiedVersion) <= 0) return;
+  /** The version `status` offers, or null. */
+  const offeredVersion = (status) => (typeof status?.version === 'string' && status.version ? status.version : null);
+
+  /**
+   * The entry that offers `status`'s version, and that version counted as
+   * told of (`notifiedVersion`, raised to it, never lowered). No toast.
+   * Returns the words and the label a toast of it has.
+   */
+  const postAvailable = (status) => {
+    const version = offeredVersion(status);
+    const { notifiedVersion } = get();
     if (notifiedVersion === null || compareVersions(version, notifiedVersion) > 0) set({ notifiedVersion: version });
     const offer = offerFor(status);
     const label = UPDATE_OFFER_LABELS[offer];
     const title = `NexTerm ${version} is available`;
-    toast({ text: title, action: { label, run: () => get().download() } });
     post({
       id: `update-available-${version}`,
       update: offer === 'download-and-install' ? 'available' : 'manual',
@@ -370,12 +390,47 @@ export const useUpdateStore = create((set, get) => {
       action: label,
       keep: false,
     });
+    return { title, label };
+  };
+
+  const notifyAvailable = (byUser) => {
+    const { status, notifiedVersion } = get();
+    const version = offeredVersion(status);
+    if (version === null) return;
+    if (!byUser && notifiedVersion !== null && compareVersions(version, notifiedVersion) <= 0) return;
+    const { title, label } = postAvailable(status);
+    toast({ text: title, action: { label, run: () => get().download() } });
+  };
+
+  /**
+   * After a status was taken in: a 'ready' entry whose update is ready no
+   * more would offer a restart that does nothing, and could not be dismissed.
+   * One that can be downloaded again is offered for that, with no toast (it
+   * was told of before); with nothing to offer the entry goes, and what was
+   * told of is forgotten, so the check that finds the update again tells of
+   * it. Any other entry is left alone: an error that took the ready one's
+   * place (a check the user asked for failed) is the latest news. Then what
+   * was told of is forgotten when a ready update was announced and not
+   * settled since (`readyToast`), and no version is on offer.
+   * The toast that offers the restart goes in every case, and no other.
+   * While installing, the page's state is still 'ready' (`updateStateOf`),
+   * and nothing changes.
+   */
+  const settleReady = (status) => {
+    const { entry, state } = get();
+    if (state === 'ready') return;
+    if (entry?.update === 'ready') {
+      if (status?.state === 'available' && offeredVersion(status) !== null) postAvailable(status);
+      else set({ entry: null, notifiedVersion: null });
+    } else if (readyToast !== null && offeredVersion(status) === null) set({ notifiedVersion: null });
+    if (readyToast !== null) useToastStore.getState().dismiss(readyToast);
+    readyToast = null;
   };
 
   const notifyReady = ({ withToast }) => {
     const { version } = get();
     const title = 'Restart to finish updating';
-    if (withToast) toast({ text: title, action: { label: UPDATE_OFFER_LABELS.restart, run: () => get().requestRestart() } });
+    if (withToast) readyToast = toast({ text: title, action: { label: UPDATE_OFFER_LABELS.restart, run: () => get().requestRestart() } });
     post({
       id: `update-ready-${version ?? 'unknown'}`,
       update: 'ready',
@@ -637,7 +692,7 @@ export const useUpdateStore = create((set, get) => {
       if (entry && entry.read !== true) set({ entry: { ...entry, read: true } });
     },
 
-    /** The entry's ✕, and Clear all: gone — but a 'ready' one stays until the restart. */
+    /** The entry's ✕, and Clear all: gone — but a 'ready' one stays while the update is ready. */
     dismissEntry: () => {
       const entry = get().entry;
       if (entry && !entry.keep) set({ entry: null });
@@ -717,6 +772,7 @@ export function resetUpdateStore() {
     session = null;
   }
   inFlight = null;
+  readyToast = null;
   opener = null;
   preparer = null;
   useUpdateStore.setState({ ...INITIAL });

@@ -79,6 +79,11 @@
 //!   new version once the loop has ended (app.rs:1434). Not `restart`: on the
 //!   main thread it skips `RunEvent::Exit` and that cleanup altogether, and
 //!   anywhere else it never returns, so this command would never answer.
+//! - A panic in that last step, the restart after an install that went
+//!   through, is not put back to `ready`: the new version is in place, and
+//!   there is nothing to install again. The session stays `installing` until
+//!   NexTerm is restarted, any further install is `busy`, and the command
+//!   answers `install-failed`, although the install went through.
 
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -405,7 +410,9 @@ impl<U> Drop for Running<'_, U> {
 /// same offer and download) if it is dropped armed — the install panicked,
 /// or failed before the hook — so a session is never stuck `busy`. Not once
 /// the installer's hook ran ([`Session::cleaned_up`]): the app is shut down
-/// for the installer then, and is never `ready` again (module docs).
+/// for the installer then, and is never `ready` again; and not once the
+/// install went through ([`Installing::finish`]), whatever the restart does
+/// (module docs).
 struct Installing<'a, U> {
     session: &'a Session<U>,
     undo: Option<Stage<U>>,
@@ -486,10 +493,16 @@ where
             Stage::Ready(..) => return Ok(None),
             Stage::Available(offer) => offer.clone(),
         };
-        *stage = Stage::Downloading { offer: offer.clone(), downloaded: 0, total: None };
+        // Every copy is made while the update is still `available`: one that
+        // panicked after the stage is set, before `running` is there to undo
+        // it, would leave the session `busy` for good.
+        let update = offer.update.clone();
+        let undo = Stage::Available(offer.clone());
+        let next = Stage::Downloading { offer: offer.clone(), downloaded: 0, total: None };
+        *stage = next;
         drop(stage);
-        let running = Running { session, undo: Some(Stage::Available(offer.clone())) };
-        Ok(Some((running, offer.clone(), fetch(offer.update))))
+        let running = Running { session, undo: Some(undo) };
+        Ok(Some((running, offer, fetch(update))))
     })??;
     let Some((running, offer, fetching)) = begun else {
         return Ok(());
@@ -510,7 +523,10 @@ where
 /// for the installer — and is never `ready` again (module docs). The same
 /// holds for an install that panics: before the hook, the download is put
 /// back ([`Installing`]); after it, the session stays `installing` and the
-/// command's JoinError branch ends the process.
+/// command's JoinError branch ends the process. A panic in `then`, after the
+/// install went through, puts nothing back either: the session stays
+/// `installing` until NexTerm is restarted, further installs are `busy`, and
+/// the command answers `install-failed` although the install went through.
 pub fn install<U, I, T, G>(updates: &Updates, session: &Session<U>, install: I, then: T, gone: G) -> Result<(), UpdateError>
 where
     U: Clone,
@@ -518,7 +534,7 @@ where
     T: FnOnce(),
     G: FnOnce(&str),
 {
-    let (offer, bytes) = updates.installing(|_target| {
+    let (installing, offer, bytes) = updates.installing(|_target| {
         let mut stage = session.stage.lock();
         let (offer, bytes) = match &*stage {
             Stage::Ready(offer, bytes) => (offer.clone(), bytes.clone()),
@@ -527,11 +543,17 @@ where
                 return Err(UpdateError::new(Code::NotDownloaded))
             }
         };
-        *stage = Stage::Installing(offer.clone(), bytes.clone());
-        Ok((offer, bytes))
+        // Every copy is made while the session is still `ready`, as in
+        // `download`: nothing is left to copy between the stage and its guard.
+        let undo = Stage::Ready(offer.clone(), bytes.clone());
+        let next = Stage::Installing(offer.clone(), bytes.clone());
+        *stage = next;
+        drop(stage);
+        // Should `install` panic, dropping this puts the download back. Made
+        // with the stage unlocked: its drop locks it.
+        let installing = Installing { session, undo: Some(undo) };
+        Ok((installing, offer, bytes))
     })??;
-    // Should `install` panic, dropping this puts the download back.
-    let installing = Installing { session, undo: Some(Stage::Ready(offer.clone(), bytes.clone())) };
     if let Err(detail) = install(&offer.update, &bytes) {
         if session.cleaned_up() {
             // The hook ran, then the installer did not start: the app is shut
@@ -685,8 +707,10 @@ pub async fn update_install_and_restart(app: AppHandle) -> Result<(), String> {
     })
     .await
     .map_err(|e| {
-        // The install panicked: ended too if the app was shut down for it
-        // (otherwise `install` put the download back: `ready`).
+        // The install panicked: ended too if the app was shut down for it.
+        // Otherwise `install` put the download back (`ready`), unless it was
+        // the restart that panicked, after the install went through: then the
+        // session stays `installing` (module docs), and this is still said.
         if cleaned_up.load(Ordering::SeqCst) {
             std::process::exit(INSTALLER_NOT_STARTED_EXIT_CODE);
         }
@@ -700,10 +724,36 @@ mod tests {
     use super::*;
     use crate::updater::tests::{plugin_config, probe, well_formed_pubkey};
     use std::cell::Cell;
+    use std::rc::Rc;
     use tauri::utils::config::BundleType;
 
     #[derive(Clone, Debug, PartialEq, Eq)]
     struct Fake(&'static str);
+
+    /// An update whose copying can be made to panic: with its fuse at
+    /// `Some(n)`, the nth clone from then on does, and every one after it
+    /// until the fuse is off (`None`). [`Session::status`] copies too, so a
+    /// test turns the fuse off before it reads the state.
+    struct Fused(Rc<Cell<Option<u32>>>);
+
+    impl Clone for Fused {
+        fn clone(&self) -> Fused {
+            match self.0.get() {
+                Some(1) => panic!("the offer could not be copied"),
+                Some(n) => self.0.set(Some(n - 1)),
+                None => {}
+            }
+            Fused(self.0.clone())
+        }
+    }
+
+    fn fused_offer(fuse: &Rc<Cell<Option<u32>>>) -> Offer<Fused> {
+        Offer { update: Fused(fuse.clone()), version: "2.0.0".into(), notes: None }
+    }
+
+    /// More clones than an install or a download makes: the bound of the
+    /// tests that let each one panic in turn.
+    const CLONES_AT_MOST: u32 = 20;
 
     fn offer(version: &'static str) -> Offer<Fake> {
         Offer { update: Fake(version), version: version.to_string(), notes: Some(format!("notes {version}")) }
@@ -1134,6 +1184,125 @@ mod tests {
             joined.contains("if cleaned_up.load(Ordering::SeqCst) {\n            std::process::exit(INSTALLER_NOT_STARTED_EXIT_CODE);"),
             "{joined}"
         );
+    }
+
+    /// F-C2: every copy of the offer is made before the session is
+    /// `installing`, so a copy that panics — whichever it is — leaves it
+    /// `ready`, never `installing` with nobody to put it back (busy for
+    /// good). The installer did not run, and Restart Now can be tried again.
+    #[test]
+    fn update_install_with_an_offer_that_cannot_be_copied_stays_ready() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        let updates = configured(BundleType::Nsis, false);
+        let mut panics = 0;
+        let mut completed = false;
+        for n in 1..=CLONES_AT_MOST {
+            let fuse = Rc::new(Cell::new(None));
+            let session = Session::<Fused>::default();
+            *session.stage.lock() = Stage::Ready(fused_offer(&fuse), Arc::new(vec![1, 2, 3]));
+            let calls = Calls::default();
+            let restart_now = || {
+                install(
+                    &updates,
+                    &session,
+                    |_, _| {
+                        calls.installed.set(calls.installed.get() + 1);
+                        Ok(())
+                    },
+                    || calls.restarted.set(calls.restarted.get() + 1),
+                    |_| calls.ended.set(calls.ended.get() + 1),
+                )
+            };
+            fuse.set(Some(n));
+            let first = catch_unwind(AssertUnwindSafe(restart_now));
+            fuse.set(None);
+            if let Ok(answer) = first {
+                assert_eq!(answer, Ok(()), "an install that copied everything");
+                completed = true;
+                break;
+            }
+            panics += 1;
+            let left = state(&updates, &session);
+            assert_eq!(left, Phase::Ready, "copy {n} panicked and left {left:?}: busy until NexTerm restarts");
+            assert_eq!(calls.total(), 0, "copy {n} panicked and something ran");
+            assert_eq!(restart_now(), Ok(()), "copy {n}: Restart Now cannot be tried again");
+            assert_eq!((calls.installed.get(), calls.restarted.get(), calls.ended.get()), (1, 1, 0));
+        }
+        assert!(completed, "no install went through in {CLONES_AT_MOST} tries");
+        assert!(panics > 0, "no copy panicked: nothing was tested");
+    }
+
+    /// F-C2, the same for a download: whichever copy of the offer panics,
+    /// the update is still `available`, nothing was fetched, and the download
+    /// can be tried again.
+    #[test]
+    fn update_download_with_an_offer_that_cannot_be_copied_stays_available() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        let updates = configured(BundleType::Nsis, false);
+        let mut panics = 0;
+        let mut completed = false;
+        for n in 1..=CLONES_AT_MOST {
+            let fuse = Rc::new(Cell::new(None));
+            let session = Session::<Fused>::default();
+            *session.stage.lock() = Stage::Available(fused_offer(&fuse));
+            let calls = Calls::default();
+            let fetch_it = || {
+                block_on(download(&updates, &session, |_| {
+                    calls.fetched.set(calls.fetched.get() + 1);
+                    async { Ok(vec![7; 5]) }
+                }))
+            };
+            fuse.set(Some(n));
+            let first = catch_unwind(AssertUnwindSafe(fetch_it));
+            fuse.set(None);
+            if let Ok(answer) = first {
+                assert_eq!(answer, Ok(()), "a download that copied everything");
+                completed = true;
+                break;
+            }
+            panics += 1;
+            let left = state(&updates, &session);
+            assert_eq!(left, Phase::Available, "copy {n} panicked and left {left:?}: busy until NexTerm restarts");
+            assert_eq!(calls.total(), 0, "copy {n} panicked and something was fetched");
+            assert_eq!(fetch_it(), Ok(()), "copy {n}: the download cannot be tried again");
+            assert_eq!(calls.fetched.get(), 1);
+            let status = session.status(&updates, "1.0.0");
+            assert_eq!((status.state, status.downloaded, status.version.as_deref()), (Phase::Ready, 5, Some("2.0.0")));
+        }
+        assert!(completed, "no download went through in {CLONES_AT_MOST} tries");
+        assert!(panics > 0, "no copy panicked: nothing was tested");
+    }
+
+    /// F-C4, as the module docs say it: a panic in the restart, after the
+    /// install went through, is not put back. The session stays `installing`
+    /// (the new version is in place: there is nothing to install again) until
+    /// NexTerm is restarted, another Restart Now is `busy`, and nothing is
+    /// ended: the app was not shut down for an installer.
+    #[test]
+    fn update_install_panicking_in_the_restart_stays_installing() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        let updates = configured(BundleType::AppImage, false);
+        let session = Session::<Fake>::default();
+        let calls = Calls::default();
+        at(&session, ready("2.0.0"));
+        let panicked = catch_unwind(AssertUnwindSafe(|| {
+            install(
+                &updates,
+                &session,
+                |_, _| {
+                    calls.installed.set(calls.installed.get() + 1);
+                    Ok(())
+                },
+                || panic!("the restart could not be asked for"),
+                |_| calls.ended.set(calls.ended.get() + 1),
+            )
+        }));
+        assert!(panicked.is_err(), "the restart did not panic");
+        assert_eq!(state(&updates, &session), Phase::Installing);
+        assert!(!session.cleaned_up(), "taken for an app shut down for an installer");
+        assert_eq!((calls.installed.get(), calls.ended.get()), (1, 0));
+        assert_eq!(code(calls.install(&updates, &session, Ok(()))), "busy");
+        assert_eq!((calls.installed.get(), calls.restarted.get(), calls.ended.get()), (1, 0, 0), "a second install ran");
     }
 
     /// A failed check puts back what was found before; a failed download

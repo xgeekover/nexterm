@@ -66,8 +66,9 @@ this section lists what stays.
 - **A TARGET** is `self` (the calling terminal), a tab id from `list`, or
   `child:<id>` for a terminal the caller opened with `new-split`
   (`src-tauri/cli/src/usage.rs:38-39`).
-- **A `wait --timeout`** is `90` (seconds), `30s`, `5m` or `1h`, at most
-  `24h`, and `0` for no limit (`src-tauri/cli/src/usage.rs:205-206`).
+- **A `wait --timeout`** is `90` (seconds), `30s`, `5m` or `1h`, and `0` for
+  no limit (`src-tauri/cli/src/usage.rs:205-206`). The longest one it takes
+  is today's value, not a promise (see *Not stable*).
 
 **Exit codes.** Scripts branch on these, so they keep their numbers and
 their meanings (`src-tauri/cli/src/usage.rs:49-60`,
@@ -169,11 +170,13 @@ not:
   `src-tauri/src/control/server.rs:576`).
 - **Keys a later 1.x adds.** An earlier 1.x refuses with `bad_request` a
   request key that a later 1.x adds, and a key of a command's `args` too:
-  neither is ignored (`src-tauri/src/control/protocol.rs:219-221`,
-  `src/lib/controlScope.js:113-117`, checked for every request at
-  `src/lib/controlDispatcher.js:705`). To work with older 1.x releases as
-  well, a program sends only the five keys above and the `args` that the
-  oldest release it supports takes, as for `.nexterm/commands.json` below.
+  neither is ignored (`src-tauri/src/control/protocol.rs:219-221`, and for
+  `args` `src/lib/controlScope.js:113-117`, checked at
+  `src/lib/controlDispatcher.js:705`). A request refused before that check is
+  reached gets that refusal's code instead, such as `unauthorized`,
+  `rate_limited` or `disabled`. To work with older 1.x releases as well, a
+  program sends only the five keys above and the `args` that the oldest
+  release it supports takes, as for `.nexterm/commands.json` below.
 
 **Error codes.** `error.code` is one of these, and `nexterm-cli` exits as
 shown (`src-tauri/src/control/protocol.rs:82-97`,
@@ -338,9 +341,11 @@ These may change in any release, 1.x included. Do not build on them.
   NexTerm answers the OSC 7501 probe
   (`src-tauri/src/pty/program_status.rs:69`), the sizes an OSC 7501 report
   may have: its body and its `app`, `id`, `msg` and `title`
-  (`src-tauri/src/pty/program_status.rs:55-64`), and how often
-  `nexterm-cli wait` asks for `list` (`src-tauri/cli/src/wait.rs:29`). What
-  stays is how a limit says no: `rate_limited` or `too_large`.
+  (`src-tauri/src/pty/program_status.rs:55-64`), how often
+  `nexterm-cli wait` asks for `list` (`src-tauri/cli/src/wait.rs:29`), and
+  the longest `nexterm-cli wait --timeout`, today `24h`
+  (`src-tauri/cli/src/args.rs:30`). What stays is how NexTerm refuses a
+  request over a limit: `rate_limited` or `too_large`.
 - **Where the socket or the pipe is.** Its folder and its name are new at
   every start (`src-tauri/src/control/mod.rs:8-18`); read them from
   `NEXTERM_CONTROL`.

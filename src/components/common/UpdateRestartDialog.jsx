@@ -4,7 +4,7 @@ import { useTerminalStore } from '../../stores/terminalStore.js';
 import { useEditorStore } from '../../stores/editorStore.js';
 import { useSettingsStore } from '../../stores/settingsStore.js';
 import { canInstallUpdate, updateErrorText, useUpdateStore } from '../../stores/updateStore.js';
-import { RESTART_NOT_READY_TEXT, RESTART_PHASE_TEXT, restartErrorText, restartImpact, restartWording } from '../../lib/updateRestart.js';
+import { RESTART_PHASE_TEXT, restartErrorText, restartImpact, restartNotReadyText, restartWording } from '../../lib/updateRestart.js';
 import { holdModal } from '../../lib/modalLock.js';
 import { focusWorkspace } from '../../lib/workspaceFocus.js';
 
@@ -28,12 +28,15 @@ import { focusWorkspace } from '../../lib/workspaceFocus.js';
  * then `update_install_and_restart`. While that runs, Later waits; a failure
  * is said here, with nothing closed. Restart Now is off, with why, while
  * there is nothing to install (`canInstallUpdate`, F-B5): after a refusal
- * that left the update not ready, `not-downloaded` say. Drawn in the app's
+ * that left the update not ready, `not-downloaded` say. Why follows the
+ * status then (`restartNotReadyText`, F-C3): already installing, still
+ * downloading, checking, or to be downloaded again. Drawn in the app's
  * tree, not a portal, so the render suite draws it.
  */
 function RestartWarning({ dialog }) {
   const version = useUpdateStore((s) => s.version);
   const canInstall = useUpdateStore((s) => canInstallUpdate(s.mode, s.status));
+  const notReadyText = useUpdateStore((s) => restartNotReadyText(s.status));
   const confirmRestart = useUpdateStore((s) => s.confirmRestart);
   const later = useUpdateStore((s) => s.later);
   const tabs = useTerminalStore((s) => s.tabs);
@@ -81,7 +84,7 @@ function RestartWarning({ dialog }) {
       cancelLabel="Later"
       initialFocus="cancel"
       confirmDisabled={busy || !canInstall}
-      confirmDisabledReason={busy ? RESTART_PHASE_TEXT[dialog.phase] : canInstall ? null : RESTART_NOT_READY_TEXT}
+      confirmDisabledReason={busy ? RESTART_PHASE_TEXT[dialog.phase] : canInstall ? null : notReadyText}
       onConfirm={() => {
         confirmRestart();
       }}

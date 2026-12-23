@@ -145,15 +145,21 @@ warning says why and that nothing was closed, and offers Restart Now again.
 The one exception is on Windows: if the installer cannot be started after
 NexTerm has closed for it, NexTerm quits (see above).
 
+If it turns out that the update is not downloaded any more, Restart Now is
+off, and its tooltip says why. The "Restart to finish updating" toast goes
+away, and the entry in the bell's list offers the download again, or goes
+away too until a check finds the update.
+
 What comes back is what comes back after a quit; see
 [Sessions: what comes back](sessions-what-comes-back.md#sessions-what-comes-back)
 and [Output after a restart](sessions-what-comes-back.md#output-after-a-restart).
 
 **Later** leaves the update downloaded and ready. *Update ready* stays in
 the status bar, and its entry stays in the bell's list. That entry has no ✕
-and stays through *Clear all*, until the restart. NexTerm never installs
-when you quit. The downloaded update is kept only while NexTerm runs; after
-a quit, the next check finds it again, and Install downloads it again.
+and stays through *Clear all*, until the restart or until the update is not
+downloaded any more. NexTerm never installs when you quit. The downloaded
+update is kept only while NexTerm runs; after a quit, the next check finds it
+again, and Install downloads it again.
 
 ## What is asked, and when
 

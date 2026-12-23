@@ -125,6 +125,11 @@ async function reachedSoon(gate, what) {
 /** Nothing ever installed or restarted: the counters the mock keeps. */
 function neverInstalled() {
   assert.equal(mockBridge.updateRequests.install, 0, 'update_install_and_restart was called');
+  neverRestarted();
+}
+
+/** Nothing ever restarted, for the cases whose install is asked for and refused. */
+function neverRestarted() {
   assert.equal(mockBridge.updateRestarts, 0, 'NexTerm was restarted');
 }
 
@@ -724,5 +729,237 @@ describe('Update store: Restart Now, Later and the restart (P6, AC9)', () => {
     const own = source('../../src/stores/updateStore.js');
     const confirm = own.slice(own.indexOf('confirmRestart: async () => {'));
     assert.match(confirm, /^confirmRestart: async \(\) => \{\n(?:.*\n){2}\s+if \(!canInstallUpdate\(get\(\)\.mode, get\(\)\.status\)\) return 'not-ready';\n/);
+  });
+
+  /** The toast that offers the restart, or null. */
+  const readyToast = () => useToastStore.getState().toasts.find((t) => t.text === 'Restart to finish updating') ?? null;
+  const toastIds = () => useToastStore.getState().toasts.map((t) => t.id);
+  /** No toast up, and still no real timer behind one. */
+  const clearToasts = () => {
+    resetToasts();
+    setToastTimers(NO_TIMERS);
+  };
+  /** What the bell shows of the update entry. */
+  const entryNow = () => {
+    const { id, update, keep, action, read } = store().entry ?? {};
+    return store().entry && { id, update, keep, action, read };
+  };
+  /** The backend no longer has the download, and still knows the version (its last check's offer). */
+  const loseDownload = () => {
+    mockBridge.updateStage = { ...mockBridge.updateStage, state: 'available', downloaded: 0, total: null };
+  };
+  const loseEverything = () => {
+    mockBridge.updateStage = { state: 'idle', offer: null, downloaded: 0, total: null };
+  };
+  const OFFERED = Object.freeze({ id: 'update-available-2.0.0', update: 'available', keep: false, action: 'Download and Install…', read: false });
+
+  test('US-32 a refusal that leaves the update available: the ready entry becomes the offer to download it, quietly, the ready toast goes with it, and acting on the entry gets back to ready (F-C1)', async () => {
+    await readyNsis();
+    setRestartPreparer(async () => true);
+    const ready = readyToast();
+    const before = toastIds();
+    assert.ok(ready && before.length > 1, 'precondition: the ready toast is up, and not alone');
+    loseDownload();
+    assert.equal(await store().confirmRestart(), 'failed');
+    assert.deepEqual(store().restartDialog, { phase: 'failed', error: 'not-downloaded' });
+    assert.equal(store().state, 'available');
+    assert.deepEqual(entryNow(), OFFERED, 'the bell still offers a restart into an update that is not downloaded');
+    assert.deepEqual(toastIds(), before.filter((id) => id !== ready.id), 'only the ready toast goes, and none is added');
+    assert.equal(store().notifiedVersion, '2.0.0');
+
+    // Later, and Clear all: an offer like any other, not kept.
+    assert.equal(store().later(), true);
+    assert.deepEqual(entryNow(), OFFERED, 'Later put the ready entry back');
+
+    // The schedule has told of 2.0.0 already.
+    clearToasts();
+    await store().checkNow({ byUser: false });
+    assert.equal(mockBridge.updateRequests.check, 2, 'precondition: the scheduled check asked');
+    assert.deepEqual(toastTexts(), [], 'told of the same version again');
+    assert.deepEqual(entryNow(), OFFERED);
+
+    // Its own control works: Download and Install….
+    store().actOnEntry();
+    await settle();
+    assert.equal(mockBridge.updateRequests.download, 2, 'the entry did not download');
+    assert.equal(store().state, 'ready');
+    assert.deepEqual(entryNow(), { id: 'update-ready-2.0.0', update: 'ready', keep: true, action: 'Restart Now…', read: false });
+    assert.ok(readyToast(), 'ready again, and not said');
+
+    // Install mode never told of the version, only of ready: the offer raises
+    // what was told, so a change to Check is not told of it again.
+    clearToasts();
+    resetUpdateStore();
+    configuredNsis();
+    loseEverything();
+    store().setMode('install');
+    await store().checkNow({ byUser: false });
+    assert.deepEqual([store().state, store().notifiedVersion], ['ready', null], 'precondition: fetched in the background');
+    setRestartPreparer(async () => true);
+    loseDownload();
+    assert.equal(await store().confirmRestart(), 'failed');
+    assert.deepEqual(entryNow(), OFFERED);
+    assert.equal(store().notifiedVersion, '2.0.0');
+    assert.deepEqual(toastTexts(), []);
+    store().dismissEntry();
+    assert.equal(store().entry, null, 'the offer cannot be dismissed');
+    neverRestarted();
+  });
+
+  test('US-33 a refusal that leaves nothing to download: the ready entry and its toast go, and the next check that finds the version tells of it once (F-C1)', async () => {
+    await readyNsis();
+    setRestartPreparer(async () => true);
+    // Asked again while ready: the same toast, shown anew under another id.
+    const first = readyToast();
+    await store().checkNow({ byUser: true });
+    const ready = readyToast();
+    assert.notEqual(ready.id, first.id, 'precondition: the ready toast was shown again');
+    const before = toastIds();
+    loseEverything();
+    assert.equal(await store().confirmRestart(), 'failed');
+    assert.deepEqual(store().restartDialog, { phase: 'failed', error: 'not-downloaded' });
+    assert.equal(store().state, 'idle');
+    assert.equal(store().entry, null, 'an entry that cannot be used or dismissed is left in the bell');
+    assert.equal(store().notifiedVersion, null, 'the version would never be told of again');
+    assert.deepEqual(toastIds(), before.filter((id) => id !== ready.id), 'only the ready toast goes, and none is added');
+
+    // Check mode's next checks: told once, then quiet.
+    assert.equal(store().mode, 'check', 'precondition');
+    clearToasts();
+    await store().checkNow({ byUser: false });
+    assert.deepEqual(toastTexts(), ['NexTerm 2.0.0 is available']);
+    assert.deepEqual(entryNow(), OFFERED);
+    clearToasts();
+    await store().checkNow({ byUser: false });
+    assert.equal(mockBridge.updateRequests.check, 3, 'precondition: both scheduled checks asked');
+    assert.deepEqual(toastTexts(), [], 'the same version told again by the schedule');
+    assert.deepEqual(entryNow(), OFFERED);
+
+    // With the ready toast already used or dismissed, no other toast is touched.
+    await store().download();
+    assert.equal(store().state, 'ready', 'precondition: ready again');
+    useToastStore.getState().dismiss(readyToast().id);
+    const other = useToastStore.getState().show({ kind: 'error', text: 'Something else' });
+    store().later();
+    store().requestRestart();
+    loseEverything();
+    assert.equal(await store().confirmRestart(), 'failed');
+    assert.equal(store().entry, null);
+    assert.deepEqual(toastIds(), [other]);
+    neverRestarted();
+  });
+
+  test('US-34 the ready entry and its toast stay while the update is ready or installing, and when the status cannot be read; a check that finds nothing drops a stale one (F-C1)', async () => {
+    await readyNsis();
+    setRestartPreparer(async () => true);
+    const READY = { id: 'update-ready-2.0.0', update: 'ready', keep: true, action: 'Restart Now…', read: false };
+    const before = toastIds();
+    const kept = (what) => {
+      assert.deepEqual(entryNow(), READY, `${what}: the ready entry is gone or changed`);
+      assert.deepEqual(toastIds(), before, `${what}: the toasts changed`);
+      assert.equal(store().notifiedVersion, '2.0.0', what);
+    };
+    mockBridge.updateFailure = { install: 'disk full' };
+    assert.equal(await store().confirmRestart(), 'failed');
+    assert.equal(store().status.state, 'ready', 'precondition');
+    kept('install-failed');
+
+    mockBridge.updateFailure = null;
+    mockBridge.updateStage = { ...mockBridge.updateStage, state: 'installing' };
+    assert.equal(await store().confirmRestart(), 'failed');
+    assert.deepEqual(store().restartDialog, { phase: 'failed', error: 'busy' });
+    assert.equal(store().status.state, 'installing', 'precondition');
+    kept('busy');
+
+    // update_status itself fails: nothing new is known.
+    mockBridge.updateStatus = () => {
+      throw new Error('no answer');
+    };
+    try {
+      assert.equal(await store().refresh(), null, 'precondition: the status was read');
+    } finally {
+      delete mockBridge.updateStatus;
+    }
+    kept('an unread status');
+
+    // A stale page: ready here, nothing there, and nothing newer published.
+    useUpdateStore.setState({ status: { ...store().status, state: 'ready' } });
+    store().later();
+    kept('Later');
+    loseEverything();
+    mockBridge.updateRelease = null;
+    assert.equal(await store().checkNow({ byUser: true }), 'idle');
+    assert.equal(store().entry, null, 'a restart into an update that is gone is still offered');
+    assert.equal(store().notifiedVersion, null);
+    assert.equal(readyToast(), null, 'the ready toast outlived the update');
+    assert.equal(toastTexts().at(-1), 'NexTerm is up to date');
+    neverRestarted();
+  });
+
+  test('US-35 an error in the ready entry\'s place: the next status that is not ready still takes the ready toast down, and no other; with no version on offer the version is told of again once it is found (F-C1)', async () => {
+    /**
+     * Ready, its toast above one that is not an update's; then the backend
+     * loses the update (`lose`) and a check the user asks for fails. Returns
+     * the error entry and the ids of the toasts that have to stay.
+     */
+    const readyThenFailedCheck = async (lose) => {
+      mockBridge.resetUpdates();
+      resetUpdateStore();
+      await readyNsis();
+      store().later();
+      clearToasts();
+      const other = useToastStore.getState().show({ kind: 'error', text: 'Something else' });
+      await store().checkNow({ byUser: true });
+      const ready = readyToast();
+      lose();
+      mockBridge.updateFailure = { check: 'offline' };
+      assert.equal(await store().checkNow({ byUser: true }), 'error', 'precondition: the check failed');
+      mockBridge.updateFailure = null;
+      const failed = entryNow();
+      assert.equal(failed.id, 'update-error-check-failed', 'precondition: the error took the entry\'s place');
+      const up = toastIds();
+      assert.equal(up.length, 3, 'precondition: the other toast, the ready one and the error');
+      assert.deepEqual(up.slice(0, 2), [other, ready.id], 'precondition');
+      return { failed, others: up.filter((id) => id !== ready.id) };
+    };
+
+    // (a) The next check finds the version: told, as the user asked.
+    const a = await readyThenFailedCheck(loseDownload);
+    assert.equal(await store().checkNow({ byUser: true }), 'available');
+    assert.equal(readyToast(), null, 'available: a restart that does nothing is still offered');
+    assert.deepEqual(toastIds().slice(0, -1), a.others, 'available: another toast was taken down');
+    assert.equal(toastTexts().at(-1), 'NexTerm 2.0.0 is available');
+    assert.deepEqual(entryNow(), OFFERED);
+
+    // (b) It finds nothing: the error stays the latest news, the version is forgotten.
+    const b = await readyThenFailedCheck(loseEverything);
+    mockBridge.updateRelease = null;
+    assert.equal(await store().checkNow({ byUser: true }), 'idle');
+    assert.equal(readyToast(), null, 'idle: a restart that does nothing is still offered');
+    assert.deepEqual(toastIds().slice(0, -1), b.others, 'idle: another toast was taken down');
+    assert.equal(toastTexts().at(-1), 'NexTerm is up to date');
+    assert.deepEqual(entryNow(), b.failed, 'idle: the error entry is gone or changed');
+    assert.equal(store().notifiedVersion, null, 'idle: the version would never be told of again');
+    // Published again: the schedule tells of it once.
+    configuredNsis();
+    clearToasts();
+    await store().checkNow({ byUser: false });
+    assert.deepEqual(toastTexts(), ['NexTerm 2.0.0 is available']);
+    assert.deepEqual(entryNow(), OFFERED);
+    clearToasts();
+    await store().checkNow({ byUser: false });
+    assert.deepEqual(toastTexts(), [], 'the same version told again by the schedule');
+
+    // (c) The status is only read, after a refused restart, and still offers
+    // the version: nothing is said, and what was told of stays told.
+    const c = await readyThenFailedCheck(loseDownload);
+    setRestartPreparer(async () => true);
+    assert.equal(store().requestRestart(), true, 'precondition: the page still takes the update for ready');
+    assert.equal(await store().confirmRestart(), 'failed');
+    assert.equal(store().state, 'available', 'precondition');
+    assert.deepEqual(toastIds(), c.others, 'read: only the ready toast goes, and none is added');
+    assert.deepEqual(entryNow(), c.failed, 'read: the error entry is gone or changed');
+    assert.equal(store().notifiedVersion, '2.0.0', 'read: a version on offer was forgotten');
+    neverRestarted();
   });
 });

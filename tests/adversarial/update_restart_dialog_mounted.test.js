@@ -341,4 +341,38 @@ describe('Restart warning, mounted (AC9)', () => {
       assert.equal(installs(), 1);
     });
   });
+
+  test('UD-08 a refusal that leaves the update installing, or downloading: Restart Now off with that as why, not that it has to be downloaded again; Escape is Later (F-C3)', async () => {
+    for (const [left, code, why] of [
+      ['installing', 'busy', 'The update is already being installed'],
+      ['downloading', 'not-downloaded', 'The update is still downloading'],
+    ]) {
+      await fresh();
+      await onPage(async (p) => {
+        ui.control.install = async () => {
+          log.push('command');
+          ui.control.status = left;
+          throw new Error(code);
+        };
+        await open(p);
+        press(p, button(p, 'Restart Now'));
+        guard.resolve('save');
+        flush.resolve();
+        await letItRun();
+        assert.equal(installs(), 1);
+        assert.equal(p.document.querySelector('[data-restart-error]')?.getAttribute('data-restart-error'), code);
+        assert.equal(ui.useUpdateStore.getState().status?.state, left, 'the status was not read again');
+        const restart = button(p, 'Restart Now');
+        assert.equal(restart.hasAttribute('disabled'), true, `${left}: a dead Restart Now is offered`);
+        assert.equal(restart.getAttribute('title'), why, left);
+        press(p, restart);
+        await letItRun();
+        assert.equal(installs(), 1, `${left}: a second update_install_and_restart`);
+        p.keydown('Escape');
+        await letItRun();
+        assert.equal(isOpen(p), false, `${left}: Escape is not Later`);
+        assert.equal(installs(), 1);
+      });
+    }
+  });
 });

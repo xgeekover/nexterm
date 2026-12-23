@@ -3,13 +3,14 @@
  * step P6; AC9): src/lib/updateRestart.js counted from terminalStore and
  * editorStore fixtures — terminals, agents working, waiting and idle,
  * unsaved tabs — zero, one and many; the warning's words, which promise only
- * what comes back; and `prepareRestart` (src/hooks/useUnsavedGuard.js): the
+ * what comes back, and why Restart Now is off (T-20261223-114647-7593,
+ * F-C3); and `prepareRestart` (src/hooks/useUnsavedGuard.js): the
  * unsaved prompt first, the scrollback flush only after it, nothing flushed
  * on Cancel — on stand-ins and on the real editor store (kind 'restart').
  */
 import { readFileSync } from 'node:fs';
 import { describe, test, beforeEach, afterEach, assert } from '../e2e/harness/testFramework.js';
-import { restartErrorText, restartImpact, restartWording } from '../../src/lib/updateRestart.js';
+import { RESTART_NOT_READY_TEXT, restartErrorText, restartImpact, restartNotReadyText, restartWording } from '../../src/lib/updateRestart.js';
 import { prepareRestart } from '../../src/hooks/useUnsavedGuard.js';
 import { useEditorStore, isPreviewTab } from '../../src/stores/editorStore.js';
 import { useTerminalStore } from '../../src/stores/terminalStore.js';
@@ -136,6 +137,16 @@ describe('Restart impact: the words (AC9)', () => {
   test('UR-12 a failure says nothing was closed', () => {
     assert.equal(restartErrorText('install-failed', 'The update could not be installed (install-failed)'), 'The update could not be installed (install-failed). NexTerm did not restart: everything is still open.');
     assert.equal(restartErrorText('unsaved-check-failed', 'x'), 'Could not check for unsaved changes. NexTerm did not restart: everything is still open.');
+  });
+
+  test('UR-13 why Restart Now is off follows the status: the step under way, else that the update has to be downloaded again (F-C3)', () => {
+    assert.equal(restartNotReadyText({ state: 'installing' }), 'The update is already being installed');
+    assert.equal(restartNotReadyText({ state: 'downloading' }), 'The update is still downloading');
+    assert.equal(restartNotReadyText({ state: 'checking' }), 'NexTerm is checking for updates');
+    assert.equal(RESTART_NOT_READY_TEXT, 'The update has to be downloaded again before NexTerm can restart into it');
+    for (const status of [{ state: 'idle' }, { state: 'available' }, null, undefined, {}, { state: 7 }, { state: 'a later step' }]) {
+      assert.equal(restartNotReadyText(status), RESTART_NOT_READY_TEXT, JSON.stringify(status));
+    }
   });
 });
 

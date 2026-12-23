@@ -2239,6 +2239,20 @@ taken out of a scratch copy of the page):
   still has the pages the texts name. usage.rs's help test asserts the new
   Control path.
 
+Added by T-20261223-114647-7593 (each shown red with the wording it pins
+changed in a scratch copy of the page):
+
+- **CC-07, F-C5:** the control API section says that a request refused
+  before the check of its `args` keys gets that refusal's code, such as
+  `unauthorized`, `rate_limited` or `disabled`; the page never says that the
+  keys are "checked for every request".
+- **CC-07, F-C6:** the nexterm-cli section has the format of
+  `wait --timeout`, with `0` for no limit, and says that its longest value is
+  today's, not a promise; no `24h` in the stable part. The unstable limits
+  name the longest `wait --timeout`, and its hours are compared with
+  `MAX_WAIT_TIMEOUT` read from src-tauri/cli/src/args.rs. Their last sentence
+  says how NexTerm refuses a request over a limit.
+
 ### Windows line endings in source-reading tests (T-20261220-192319-d037)
 
 A Windows checkout has CRLF line endings (git's autocrlf). A test that
@@ -2323,6 +2337,14 @@ and `cargo test --locked update_` run them alone):
   panic after the hook ran leaves `installing`, a second install is `busy`,
   and `update_install_and_restart`'s JoinError branch still ends the process
   (read from the source, as the gate test reads it).
+  `update_install_with_an_offer_that_cannot_be_copied_stays_ready` and
+  `update_download_with_an_offer_that_cannot_be_copied_stays_available`
+  (T-20261223-114647-7593, F-C2): an offer whose nth clone panics, for each n
+  until the step goes through: the session is still `ready` (`available`),
+  nothing was installed or fetched, and a retry succeeds.
+  `update_install_panicking_in_the_restart_stays_installing` (F-C4): a panic
+  in the restart, after the install went through, leaves `installing`, with
+  nothing ended and another install `busy`. It pins what was there already.
 - `release_on_exit` in main.rs: power.rs's `the_quit_path_calls_release` and
   shell_integration.rs's `the_exit_event_removes_the_process_folder` now
   follow the exit arm into it.
@@ -2366,7 +2388,7 @@ and `cargo test --locked update_` run them alone):
   each mode's description and the line about this build from
   `update_status`). settings_window's buildItems signature check now
   includes `{ updates }`.
-- **`update_store.test.js`** (US-01 to US-11, US-20 to US-31):
+- **`update_store.test.js`** (US-01 to US-11, US-20 to US-35):
   src/stores/updateStore.js through every state against the mock: idle,
   checking, available, downloading, ready, error, not-configured and
   manual; told once per version; "NexTerm is up to date" only when asked;
@@ -2384,15 +2406,28 @@ and `cargo test --locked update_` run them alone):
   refusal leaves the update idle, and `confirmRestart` then answers
   `not-ready` without running the restart preparer or the install; its
   source check pins that `confirmRestart` asks `canInstallUpdate`.
-- **`update_restart.test.js`** (UR-01 to UR-04, UR-10 to UR-12, UR-20 to
+  US-32 to US-35 (T-20261223-114647-7593, F-C1): the ready entry and the
+  "Restart to finish updating" toast do not outlive a ready update. After a
+  refusal that leaves the update available the entry is its download offer,
+  with no toast added, and acting on it gets back to ready (US-32); after one
+  that leaves it idle the entry is gone, and the next scheduled check that
+  finds the version tells of it once (US-33); in both only the ready toast is
+  taken down, by its id. Both stay while the update is ready or installing
+  and when the status cannot be read; a user's check that finds nothing drops
+  a stale one (US-34). When a failed check has put its error in the ready
+  entry's place, the next status that is not ready still takes the ready
+  toast down, leaves the error entry alone, and with no version on offer
+  lets the schedule tell of the version once more (US-35).
+- **`update_restart.test.js`** (UR-01 to UR-04, UR-10 to UR-13, UR-20 to
   UR-23): src/lib/updateRestart.js counting terminals, agents working,
   waiting and idle, and unsaved tabs from store fixtures (an agent only
   offered back, an exited shell and a preview tab not counted); the words,
   which promise only what the two Restore settings bring back; and
   `prepareRestart` (src/hooks/useUnsavedGuard.js): the unsaved prompt
   (kind 'restart') first, the flush only after it, nothing flushed on
-  Cancel.
-- **`update_restart_dialog_mounted.test.js`** (UD-01 to UD-07): the warning
+  Cancel. UR-13 (T-20261223-114647-7593, F-C3): `restartNotReadyText`, why
+  Restart Now is off, for each status.
+- **`update_restart_dialog_mounted.test.js`** (UD-01 to UD-08): the warning
   mounted with the real store and `prepareRestart`: the counts, Later
   focused and the app held; Escape, Later and the ✕ never reach the
   command; Restart Now only after the prompt and the flush; Cancel installs
@@ -2402,7 +2437,9 @@ and `cargo test --locked update_` run them alone):
   the update idle, the refusal is shown, Restart Now is disabled with the
   reason (download it again), a key on it sends nothing and Escape is
   Later. The stand-in `update_status` answers what the test sets
-  (`ready` by default, reset for each test).
+  (`ready` by default, reset for each test). UD-08 (T-20261223-114647-7593,
+  F-C3): after a refusal that leaves the update installing, or downloading,
+  Restart Now is disabled with that as the reason, and Escape is Later.
 - **`about_dialog_mounted.test.js`** AB-40 and AB-41: the status line for
   each state, as a polite live region, and Check for Updates running the
   user's check once and keeping the keyboard in the dialog (the second Tab
